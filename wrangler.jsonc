@@ -14,21 +14,18 @@
     {
       "binding": "DB",
       "database_name": "bdg-hub-db",
-      "database_id": "local-placeholder-replace-on-deploy",
+      "database_id": "6a891639-fbed-4380-851f-fcc7131710d2",
       "migrations_dir": "migrations"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "FILES",
-      "bucket_name": "bdg-hub-files"
-    }
-  ],
+  // Optional: enable R2 in Cloudflare Dashboard and uncomment to archive PDFs in R2
+  // "r2_buckets": [
+  //   {
+  //     "binding": "FILES",
+  //     "bucket_name": "bdg-hub-files"
+  //   }
+  // ],
   "vars": {
-    "APP_NAME": "BDG Hub",
-    "SENDER_EMAIL": "billing@example.com",
-    "SENDER_NAME": "Agency Hub",
-    "STAGING_MODE": "true",
-    "STAGING_TEST_EMAIL": "test@example.com"
+    "STAGING_MODE": "true"
   }
 }

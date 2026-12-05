@@ -4,13 +4,43 @@ import { generateInvoicePdf, type PdfInvoiceItem, type PdfInvoiceRecord } from '
 import { renderDashboardHtml } from './ui';
 
 type AppEnv = Env & {
+  FILES?: R2Bucket;
   API_TOKEN?: string;
+  ADMIN_PASSWORD?: string;
   N8N_SHEET_SYNC_WEBHOOK_URL?: string;
 };
 
 const app = new Hono<{ Bindings: AppEnv }>();
 
 app.use('/api/*', cors());
+
+// Protect UI & API when ADMIN_PASSWORD or API_TOKEN is configured (production edge safety)
+app.use('*', async (c, next) => {
+  if (c.req.path === '/api/health') return next();
+  const adminPass = c.env.ADMIN_PASSWORD?.trim();
+  const apiToken = c.env.API_TOKEN?.trim();
+  if (!adminPass && !apiToken) return next(); // local dev without auth secrets
+
+  const auth = c.req.header('Authorization') || '';
+  if (apiToken && auth.startsWith('Bearer ')) {
+    const token = auth.slice(7).trim();
+    if (token && timingSafeMatch(token, apiToken)) return next();
+  }
+  if (adminPass && auth.startsWith('Basic ')) {
+    try {
+      const decoded = atob(auth.slice(6).trim());
+      const idx = decoded.indexOf(':');
+      const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
+      if (pass && timingSafeMatch(pass, adminPass)) return next();
+    } catch {
+      // fall through to 401
+    }
+  }
+  return new Response('Authentication required', {
+    status: 401,
+    headers: { 'WWW-Authenticate': 'Basic realm="BDG Hub Admin"' },
+  });
+});
 
 function timingSafeMatch(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -68,8 +98,7 @@ app.get('/', (c) => {
 });
 
 app.get('/api/health', async (c) => {
-  const row = await c.env.DB.prepare('SELECT COUNT(*) as clients FROM clients').first<{ clients: number }>();
-  return c.json({ ok: true, service: 'bdg-hub', clients: row?.clients ?? 0, timestamp: new Date().toISOString() });
+  return c.json({ ok: true, service: 'bdg-hub', timestamp: new Date().toISOString() });
 });
 
 // === Dashboard KPIs ===
@@ -328,12 +357,14 @@ app.get('/api/invoices/:id/pdf', async (c) => {
     .all<PdfInvoiceItem>();
 
   const pdfBytes = await generateInvoicePdf(invoice, results);
-  const key = `invoices/invoice-${invoice.invoice_no}.pdf`;
-  c.executionCtx.waitUntil(
-    c.env.FILES.put(key, pdfBytes, { httpMetadata: { contentType: 'application/pdf' } }).then(() =>
-      c.env.DB.prepare('UPDATE invoices SET r2_pdf_key = ? WHERE id = ?').bind(key, id).run()
-    )
-  );
+  if (c.env.FILES) {
+    const key = `invoices/invoice-${invoice.invoice_no}.pdf`;
+    c.executionCtx.waitUntil(
+      c.env.FILES.put(key, pdfBytes, { httpMetadata: { contentType: 'application/pdf' } }).then(() =>
+        c.env.DB.prepare('UPDATE invoices SET r2_pdf_key = ? WHERE id = ?').bind(key, id).run()
+      )
+    );
+  }
 
   return new Response(pdfBytes, {
     headers: {
