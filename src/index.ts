@@ -1,0 +1,593 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { generateInvoicePdf, type PdfInvoiceItem, type PdfInvoiceRecord } from './pdf';
+import { renderDashboardHtml } from './ui';
+
+type AppEnv = Env & {
+  API_TOKEN?: string;
+  N8N_SHEET_SYNC_WEBHOOK_URL?: string;
+};
+
+const app = new Hono<{ Bindings: AppEnv }>();
+
+app.use('/api/*', cors());
+
+function timingSafeMatch(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.byteLength !== bb.byteLength) return false;
+  return crypto.subtle.timingSafeEqual(ab, bb);
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function parseEmailList(raw: string | undefined): Array<{ email: string }> {
+  if (!raw) return [];
+  return raw
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s))
+    .map((email) => ({ email }));
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Protect webhook / external mutation routes when API_TOKEN is configured
+async function checkWebhookAuth(req: Request, env: AppEnv): Promise<boolean> {
+  const expected = env.API_TOKEN?.trim();
+  if (!expected) return true; // local dev without token configured
+  const header = req.headers.get('Authorization') || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return false;
+  return timingSafeMatch(token, expected);
+}
+
+// === UI ===
+app.get('/', (c) => {
+  return c.html(
+    renderDashboardHtml({
+      appName: c.env.APP_NAME || 'BDG Hub',
+      stagingMode: c.env.STAGING_MODE === 'true',
+      stagingTestEmail: c.env.STAGING_TEST_EMAIL || 'test@example.com',
+    })
+  );
+});
+
+app.get('/api/health', async (c) => {
+  const row = await c.env.DB.prepare('SELECT COUNT(*) as clients FROM clients').first<{ clients: number }>();
+  return c.json({ ok: true, service: 'bdg-hub', clients: row?.clients ?? 0, timestamp: new Date().toISOString() });
+});
+
+// === Dashboard KPIs ===
+app.get('/api/dashboard', async (c) => {
+  const year = c.req.query('year') || '2026';
+  const [rev, exp, contractor, unpaid, billable, siteStats, upcoming, byCat] = await Promise.all([
+    c.env.DB.prepare("SELECT COALESCE(SUM(amount),0) as total, COUNT(*) as cnt FROM transactions WHERE type='revenue' AND tx_date LIKE ?")
+      .bind(`${year}-%`)
+      .first<{ total: number; cnt: number }>(),
+    c.env.DB.prepare("SELECT COALESCE(SUM(amount),0) as total, COUNT(*) as cnt FROM transactions WHERE type='expense' AND tx_date LIKE ?")
+      .bind(`${year}-%`)
+      .first<{ total: number; cnt: number }>(),
+    c.env.DB.prepare("SELECT COALESCE(SUM(amount),0) as total FROM transactions WHERE type='expense' AND category='contractor' AND tx_date LIKE ?")
+      .bind(`${year}-%`)
+      .first<{ total: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(payable_amount),0) as total FROM invoices WHERE status IN ('unpaid','sent') AND is_deleted=0")
+      .first<{ cnt: number; total: number }>(),
+    c.env.DB.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(amount),0) as total FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL')
+      .first<{ cnt: number; total: number }>(),
+    c.env.DB.prepare('SELECT COUNT(*) as total, SUM(CASE WHEN cdn_provider="cloudflare" THEN 1 ELSE 0 END) as cf_cdn, SUM(CASE WHEN uptime_status="down" THEN 1 ELSE 0 END) as down FROM sites')
+      .first<{ total: number; cf_cdn: number; down: number }>(),
+    c.env.DB.prepare("SELECT id, name, billing_cadence, recurring_amount, next_billing_date, payment_method, status FROM clients WHERE status IN ('active','retiring') AND next_billing_date IS NOT NULL ORDER BY next_billing_date ASC LIMIT 8")
+      .all(),
+    c.env.DB.prepare("SELECT category, ROUND(SUM(amount),2) as total, COUNT(*) as cnt FROM transactions WHERE type='expense' AND tx_date LIKE ? GROUP BY category ORDER BY total DESC")
+      .bind(`${year}-%`)
+      .all(),
+  ]);
+
+  const revenue = Number((rev?.total ?? 0).toFixed(2));
+  const expenses = Number((exp?.total ?? 0).toFixed(2));
+  const net = Number((revenue - expenses).toFixed(2));
+  const marginPct = revenue > 0 ? Number(((net / revenue) * 100).toFixed(2)) : 0;
+
+  return c.json({
+    year,
+    kpis: {
+      revenue,
+      revenueCount: rev?.cnt ?? 0,
+      expenses,
+      expenseCount: exp?.cnt ?? 0,
+      net,
+      marginPct,
+      contractorTotal: Number((contractor?.total ?? 0).toFixed(2)),
+      unpaidCount: unpaid?.cnt ?? 0,
+      unpaidTotal: Number((unpaid?.total ?? 0).toFixed(2)),
+      unbilledPassThroughCount: billable?.cnt ?? 0,
+      unbilledPassThroughTotal: Number((billable?.total ?? 0).toFixed(2)),
+      sitesTotal: siteStats?.total ?? 0,
+      sitesCloudflareCdn: siteStats?.cf_cdn ?? 0,
+      sitesDown: siteStats?.down ?? 0,
+    },
+    upcomingBilling: upcoming.results,
+    expensesByCategory: byCat.results,
+  });
+});
+
+// === Clients ===
+app.get('/api/clients', async (c) => {
+  const { results } = await c.env.DB.prepare(`
+    SELECT c.*,
+      (SELECT COUNT(*) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0) AS invoice_count,
+      (SELECT COALESCE(SUM(i.payable_amount),0) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid','sent')) AS open_balance,
+      (SELECT COUNT(*) FROM sites s WHERE s.client_id = c.id) AS site_count
+    FROM clients c
+    ORDER BY CASE c.status WHEN 'active' THEN 0 WHEN 'retiring' THEN 1 ELSE 2 END, c.name ASC
+  `).all();
+  return c.json({ clients: results });
+});
+
+app.post('/api/clients', async (c) => {
+  const body = await c.req.json<Record<string, unknown>>();
+  const name = String(body.name || '').trim();
+  if (!name) return c.json({ error: 'Client name is required' }, 400);
+  const res = await c.env.DB.prepare(
+    `INSERT INTO clients (name, status, billing_email, billing_cc, payment_method, billing_cadence, recurring_amount, next_billing_date, platform, vault_item_id, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      name,
+      String(body.status || 'active'),
+      String(body.billing_email || ''),
+      String(body.billing_cc || ''),
+      String(body.payment_method || 'ach'),
+      String(body.billing_cadence || 'ad_hoc'),
+      Number(body.recurring_amount || 0),
+      body.next_billing_date ? String(body.next_billing_date) : null,
+      String(body.platform || ''),
+      String(body.vault_item_id || ''),
+      String(body.notes || '')
+    )
+    .run();
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+// === Invoices ===
+app.get('/api/invoices', async (c) => {
+  const clientId = c.req.query('client_id');
+  const status = c.req.query('status');
+  const clauses = ['i.is_deleted = 0'];
+  const binds: unknown[] = [];
+  if (clientId) {
+    clauses.push('i.client_id = ?');
+    binds.push(Number(clientId));
+  }
+  if (status && status !== 'all') {
+    clauses.push('i.status = ?');
+    binds.push(status);
+  }
+  const sql = `
+    SELECT i.*, c.name AS client_name, c.billing_email, c.billing_cc
+    FROM invoices i
+    JOIN clients c ON c.id = i.client_id
+    WHERE ${clauses.join(' AND ')}
+    ORDER BY i.invoice_date DESC, i.id DESC
+    LIMIT 200
+  `;
+  const { results } = await c.env.DB.prepare(sql).bind(...binds).all();
+  return c.json({ invoices: results });
+});
+
+app.get('/api/invoices/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const invoice = await c.env.DB.prepare(
+    `SELECT i.*, c.name AS client_name, c.billing_email, c.billing_cc
+     FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = ?`
+  )
+    .bind(id)
+    .first();
+  if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
+  const items = await c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC').bind(id).all();
+  const logs = await c.env.DB.prepare('SELECT * FROM email_logs WHERE invoice_id = ? ORDER BY id DESC LIMIT 10').bind(id).all();
+  return c.json({ invoice, items: items.results, emailLogs: logs.results });
+});
+
+app.post('/api/invoices', async (c) => {
+  const body = await c.req.json<{
+    client_id: number;
+    invoice_date?: string;
+    billing_address?: string;
+    tax_rate?: number;
+    remark?: string;
+    items: Array<{ entry_date?: string; description: string; qty: number; unit_price: number; is_taxable?: number; source_transaction_id?: number }>;
+  }>();
+
+  if (!body.client_id || !Array.isArray(body.items) || body.items.length === 0) {
+    return c.json({ error: 'client_id and at least one line item are required' }, 400);
+  }
+  const invoiceDate = body.invoice_date || new Date().toISOString().slice(0, 10);
+  const taxRate = Number(body.tax_rate || 0);
+  let subtotal = 0;
+  let taxAmount = 0;
+  for (const item of body.items) {
+    const lt = Number(item.qty || 1) * Number(item.unit_price || 0);
+    subtotal += lt;
+    if (item.is_taxable) taxAmount += (lt * taxRate) / 100;
+  }
+  subtotal = Number(subtotal.toFixed(2));
+  taxAmount = Number(taxAmount.toFixed(2));
+  const payable = Number((subtotal + taxAmount).toFixed(2));
+  const invoiceNo = `BDG-${Date.now().toString().slice(-8)}`;
+
+  const ins = await c.env.DB.prepare(
+    `INSERT INTO invoices (client_id, invoice_no, invoice_date, billing_address, shipping_address, subtotal, tax_rate, tax_amount, payable_amount, status, remark)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?)`
+  )
+    .bind(
+      body.client_id,
+      invoiceNo,
+      invoiceDate,
+      body.billing_address || '',
+      body.billing_address || '',
+      subtotal,
+      taxRate,
+      taxAmount,
+      payable,
+      body.remark || ''
+    )
+    .run();
+
+  const invoiceId = Number(ins.meta.last_row_id);
+  for (const item of body.items) {
+    const lt = Number((Number(item.qty || 1) * Number(item.unit_price || 0)).toFixed(2));
+    await c.env.DB.prepare(
+      `INSERT INTO invoice_items (invoice_id, entry_date, description, qty, unit_price, is_taxable, line_total, source_transaction_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        invoiceId,
+        item.entry_date || invoiceDate,
+        item.description,
+        Number(item.qty || 1),
+        Number(item.unit_price || 0),
+        item.is_taxable ? 1 : 0,
+        lt,
+        item.source_transaction_id || null
+      )
+      .run();
+    if (item.source_transaction_id) {
+      await c.env.DB.prepare('UPDATE transactions SET billed_invoice_id = ? WHERE id = ?')
+        .bind(invoiceId, item.source_transaction_id)
+        .run();
+    }
+  }
+
+  return c.json({ ok: true, id: invoiceId, invoice_no: invoiceNo, payable_amount: payable }, 201);
+});
+
+app.patch('/api/invoices/:id/status', async (c) => {
+  const id = Number(c.req.param('id'));
+  const { status, payment_ref, log_revenue } = await c.req.json<{ status: string; payment_ref?: string; log_revenue?: boolean }>();
+  if (!['unpaid', 'sent', 'paid', 'closed'].includes(status)) {
+    return c.json({ error: 'Invalid status' }, 400);
+  }
+  const paidAt = status === 'paid' ? new Date().toISOString() : null;
+  await c.env.DB.prepare(
+    `UPDATE invoices SET status = ?, paid_at = COALESCE(?, paid_at), payment_ref = COALESCE(?, payment_ref), updated_at = datetime('now') WHERE id = ?`
+  )
+    .bind(status, paidAt, payment_ref ?? null, id)
+    .run();
+
+  if (status === 'paid' && log_revenue) {
+    const inv = await c.env.DB.prepare(
+      'SELECT i.invoice_no, i.payable_amount, i.client_id, c.name AS client_name FROM invoices i JOIN clients c ON c.id=i.client_id WHERE i.id=?'
+    )
+      .bind(id)
+      .first<{ invoice_no: string; payable_amount: number; client_id: number; client_name: string }>();
+    if (inv) {
+      await c.env.DB.prepare(
+        `INSERT INTO transactions (tx_date, type, category, description, amount, client_id, invoice_id, payment_source, external_source_id)
+         VALUES (?, 'revenue', 'client_payment', ?, ?, ?, ?, 'other', ?) ON CONFLICT(external_source_id) DO NOTHING`
+      )
+        .bind(
+          new Date().toISOString().slice(0, 10),
+          `${inv.client_name} — Invoice #${inv.invoice_no}`,
+          inv.payable_amount,
+          inv.client_id,
+          id,
+          `inv-paid-${inv.invoice_no}`
+        )
+        .run();
+    }
+  }
+  return c.json({ ok: true, id, status });
+});
+
+app.get('/api/invoices/:id/pdf', async (c) => {
+  const id = Number(c.req.param('id'));
+  const invoice = await c.env.DB.prepare(
+    `SELECT i.*, c.name AS client_name FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = ?`
+  )
+    .bind(id)
+    .first<PdfInvoiceRecord>();
+  if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
+    .bind(id)
+    .all<PdfInvoiceItem>();
+
+  const pdfBytes = await generateInvoicePdf(invoice, results);
+  const key = `invoices/invoice-${invoice.invoice_no}.pdf`;
+  c.executionCtx.waitUntil(
+    c.env.FILES.put(key, pdfBytes, { httpMetadata: { contentType: 'application/pdf' } }).then(() =>
+      c.env.DB.prepare('UPDATE invoices SET r2_pdf_key = ? WHERE id = ?').bind(key, id).run()
+    )
+  );
+
+  return new Response(pdfBytes, {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="invoice-${invoice.invoice_no}.pdf"`,
+    },
+  });
+});
+
+app.post('/api/invoices/:id/send', async (c) => {
+  const id = Number(c.req.param('id'));
+  const apiKey = c.env.BREVO_API_KEY?.trim();
+  if (!apiKey) {
+    return c.json({ error: 'BREVO_API_KEY secret is not configured. Add it to .dev.vars or `wrangler secret put BREVO_API_KEY`.' }, 400);
+  }
+  const body = await c.req.json<{
+    to_emails?: string;
+    cc_emails?: string;
+    bcc_emails?: string;
+    subject?: string;
+    message?: string;
+    test_mode?: boolean;
+  }>();
+
+  const invoice = await c.env.DB.prepare(
+    `SELECT i.*, c.name AS client_name, c.billing_email, c.billing_cc
+     FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = ?`
+  )
+    .bind(id)
+    .first<PdfInvoiceRecord & { billing_email: string; billing_cc: string }>();
+  if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
+
+  const { results: items } = await c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
+    .bind(id)
+    .all<PdfInvoiceItem>();
+
+  const isTestMode = body.test_mode !== undefined ? Boolean(body.test_mode) : c.env.STAGING_MODE === 'true';
+  const testEmail = c.env.STAGING_TEST_EMAIL || 'test@example.com';
+  const toList = isTestMode ? [{ email: testEmail }] : parseEmailList(body.to_emails || invoice.billing_email);
+  const ccList = isTestMode ? [] : parseEmailList(body.cc_emails ?? invoice.billing_cc);
+  const bccList = isTestMode ? [] : parseEmailList(body.bcc_emails || testEmail);
+
+  if (toList.length === 0) return c.json({ error: 'At least one valid recipient email is required' }, 400);
+
+  let subject = (body.subject || `Bootstrap Digital Group Invoice #${invoice.invoice_no} — ${invoice.client_name}`).trim();
+  if (isTestMode && !subject.toUpperCase().includes('[TEST]')) subject = `[TEST] ${subject}`;
+
+  const plainBody = (
+    body.message ||
+    `Hi ${invoice.client_name} team,\n\nPlease find attached Invoice #${invoice.invoice_no} dated ${invoice.invoice_date} in the amount of $${Number(invoice.payable_amount).toFixed(2)} from ${c.env.SENDER_NAME}.\n\nBest,\n${c.env.SENDER_NAME}`
+  ).trim();
+
+  let htmlContent = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1e293b;">${escapeHtml(plainBody).replace(/\n/g, '<br>')}</div>`;
+  if (isTestMode) {
+    htmlContent = `<p style="background:#fef3c7;border:1px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:12px;"><strong>STAGING TEST MODE</strong> — Intended To: ${escapeHtml(body.to_emails || invoice.billing_email || '(none)')}</p>${htmlContent}`;
+  }
+
+  const pdfBytes = await generateInvoicePdf(invoice, items);
+  const brevoPayload: Record<string, unknown> = {
+    sender: { email: c.env.SENDER_EMAIL, name: c.env.SENDER_NAME },
+    replyTo: { email: c.env.SENDER_EMAIL, name: c.env.SENDER_NAME },
+    to: toList,
+    subject,
+    htmlContent,
+    textContent: plainBody,
+    attachment: [{ name: `invoice-${invoice.invoice_no}.pdf`, content: uint8ToBase64(pdfBytes) }],
+    tags: isTestMode ? ['bdg-invoice', 'staging-test'] : ['bdg-invoice'],
+  };
+  if (ccList.length > 0) brevoPayload.cc = ccList;
+  if (bccList.length > 0) brevoPayload.bcc = bccList;
+
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(brevoPayload),
+  });
+  const respData = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+  const sentToStr = toList.map((t) => t.email).join(', ');
+
+  await c.env.DB.prepare(
+    `INSERT INTO email_logs (invoice_id, to_emails, cc_emails, subject, is_test_mode, brevo_message_id, http_status, error_message)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      id,
+      sentToStr,
+      ccList.map((x) => x.email).join(', '),
+      subject,
+      isTestMode ? 1 : 0,
+      respData.messageId || '',
+      resp.status,
+      resp.ok ? '' : respData.message || `HTTP ${resp.status}`
+    )
+    .run();
+
+  if (!resp.ok) {
+    return c.json({ error: respData.message || `Brevo returned HTTP ${resp.status}` }, 502);
+  }
+
+  if (!isTestMode) {
+    await c.env.DB.prepare(
+      `UPDATE invoices SET status = CASE WHEN status='unpaid' THEN 'sent' ELSE status END, sent_at = datetime('now'), sent_to = ?, brevo_message_id = ?, updated_at = datetime('now') WHERE id = ?`
+    )
+      .bind(sentToStr, respData.messageId || '', id)
+      .run();
+  }
+
+  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode });
+});
+
+// === Financial Ledger (NEEDs 5, 9, 10) ===
+app.get('/api/transactions', async (c) => {
+  const year = c.req.query('year') || '2026';
+  const type = c.req.query('type');
+  const billableOnly = c.req.query('billable') === '1';
+  const clauses = ['t.tx_date LIKE ?'];
+  const binds: unknown[] = [`${year}-%`];
+  if (type && type !== 'all') {
+    clauses.push('t.type = ?');
+    binds.push(type);
+  }
+  if (billableOnly) {
+    clauses.push('t.is_billable = 1 AND t.billed_invoice_id IS NULL');
+  }
+  const { results } = await c.env.DB.prepare(`
+    SELECT t.*, c.name AS client_name
+    FROM transactions t
+    LEFT JOIN clients c ON c.id = t.client_id
+    WHERE ${clauses.join(' AND ')}
+    ORDER BY t.tx_date DESC, t.id DESC
+    LIMIT 300
+  `)
+    .bind(...binds)
+    .all();
+  return c.json({ transactions: results });
+});
+
+app.post('/api/transactions', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const body = await c.req.json<Record<string, unknown>>();
+  const txDate = String(body.tx_date || new Date().toISOString().slice(0, 10));
+  const type = body.type === 'revenue' ? 'revenue' : 'expense';
+  const desc = String(body.description || '').trim();
+  const amount = Number(body.amount || 0);
+  if (!desc || !amount) return c.json({ error: 'description and non-zero amount are required' }, 400);
+
+  const extId = body.external_source_id ? String(body.external_source_id) : `manual-${crypto.randomUUID()}`;
+  const res = await c.env.DB.prepare(
+    `INSERT INTO transactions (tx_date, type, category, description, amount, client_id, invoice_id, payment_source, is_billable, external_source_id, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(external_source_id) DO NOTHING`
+  )
+    .bind(
+      txDate,
+      type,
+      String(body.category || 'other'),
+      desc,
+      amount,
+      body.client_id ? Number(body.client_id) : null,
+      body.invoice_id ? Number(body.invoice_id) : null,
+      String(body.payment_source || 'other'),
+      body.is_billable ? 1 : 0,
+      extId,
+      String(body.notes || '')
+    )
+    .run();
+
+  // Optional async forward to bootpie n8n Google Sheet sync webhook
+  const syncUrl = c.env.N8N_SHEET_SYNC_WEBHOOK_URL?.trim();
+  if (syncUrl && res.meta.changes > 0) {
+    c.executionCtx.waitUntil(
+      fetch(syncUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: res.meta.last_row_id, tx_date: txDate, type, description: desc, amount, category: body.category || 'other' }),
+      }).catch(() => {})
+    );
+  }
+
+  return c.json({ ok: true, id: res.meta.last_row_id, inserted: res.meta.changes > 0 }, 201);
+});
+
+// === Bank Deposit Auto-Reconciliation Webhook (NEED 10) ===
+app.post('/api/webhooks/payment', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const { amount, payer, tx_date, payment_source, external_source_id } = await c.req.json<{
+    amount: number;
+    payer?: string;
+    tx_date?: string;
+    payment_source?: string;
+    external_source_id?: string;
+  }>();
+  const amt = Number(amount || 0);
+  if (!amt) return c.json({ error: 'amount is required' }, 400);
+
+  const { results: matches } = await c.env.DB.prepare(
+    `SELECT i.id, i.invoice_no, i.client_id, i.payable_amount, c.name AS client_name
+     FROM invoices i JOIN clients c ON c.id = i.client_id
+     WHERE i.is_deleted = 0 AND i.status IN ('unpaid', 'sent') AND ABS(i.payable_amount - ?) < 0.01`
+  )
+    .bind(amt)
+    .all<{ id: number; invoice_no: string; client_id: number; payable_amount: number; client_name: string }>();
+
+  const dateStr = tx_date || new Date().toISOString().slice(0, 10);
+  const extId = external_source_id || `pay-${dateStr}-${amt}-${crypto.randomUUID().slice(0, 8)}`;
+
+  if (matches.length === 1) {
+    const inv = matches[0];
+    await c.env.DB.prepare(
+      `UPDATE invoices SET status='paid', paid_at=?, payment_ref=?, updated_at=datetime('now') WHERE id=?`
+    )
+      .bind(dateStr, `${payment_source || 'bank'}:${payer || 'deposit'}`, inv.id)
+      .run();
+    await c.env.DB.prepare(
+      `INSERT INTO transactions (tx_date, type, category, description, amount, client_id, invoice_id, payment_source, external_source_id)
+       VALUES (?, 'revenue', 'client_payment', ?, ?, ?, ?, ?, ?) ON CONFLICT(external_source_id) DO NOTHING`
+    )
+      .bind(dateStr, `${inv.client_name} (Auto-matched Invoice #${inv.invoice_no})`, amt, inv.client_id, inv.id, payment_source || 'citibank', extId)
+      .run();
+    return c.json({ ok: true, matched: true, invoice_id: inv.id, invoice_no: inv.invoice_no, client_name: inv.client_name });
+  }
+
+  return c.json({ ok: true, matched: false, candidateCount: matches.length, candidates: matches });
+});
+
+// === Sites, Domains & SSL Registry (NEED 2) ===
+app.get('/api/sites', async (c) => {
+  const { results } = await c.env.DB.prepare(`
+    SELECT s.*, c.name AS client_name
+    FROM sites s
+    LEFT JOIN clients c ON c.id = s.client_id
+    ORDER BY s.domain ASC
+  `).all();
+  return c.json({ sites: results });
+});
+
+app.patch('/api/sites/:domain/health', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const domain = c.req.param('domain').toLowerCase();
+  const body = await c.req.json<{ uptime_status?: string; ssl_expires_at?: string; domain_expires_at?: string }>();
+  await c.env.DB.prepare(
+    `UPDATE sites SET
+      uptime_status = COALESCE(?, uptime_status),
+      ssl_expires_at = COALESCE(?, ssl_expires_at),
+      domain_expires_at = COALESCE(?, domain_expires_at),
+      last_checked_at = datetime('now'),
+      updated_at = datetime('now')
+     WHERE LOWER(domain) = ?`
+  )
+    .bind(body.uptime_status ?? null, body.ssl_expires_at ?? null, body.domain_expires_at ?? null, domain)
+    .run();
+  return c.json({ ok: true, domain });
+});
+
+export default app;

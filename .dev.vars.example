@@ -1,0 +1,5 @@
+# Copy to .dev.vars (gitignored) for local `npm run dev`
+# In production, set these with `npx wrangler secret put <NAME>`
+BREVO_API_KEY=xkeysib-your-brevo-key
+API_TOKEN=generate-a-long-random-token-for-n8n
+N8N_SHEET_SYNC_WEBHOOK_URL=http://192.168.50.128:5678/webhook/bdg-ledger-sync

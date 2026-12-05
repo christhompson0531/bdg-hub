@@ -1,0 +1,19 @@
+# Dependencies & build
+node_modules/
+.wrangler/
+dist/
+
+# Secrets & local env
+.dev.vars
+.env
+.env.*
+!.dev.vars.example
+
+# Real client/financial migration exports (keep private, NEVER commit!)
+data/
+*.dump.sql
+seeds/private*.sql
+*.csv
+
+# OS
+.DS_Store
