@@ -235,6 +235,11 @@ const stats = {
   expenseTotal: 0,
   billableFlagged: 0,
   sites: 0,
+  inquiries: 0,
+  inquiriesSpam: 0,
+  applicants: 0,
+  teamMembers: 0,
+  services: 0,
 };
 
 const parsedClients = [];
@@ -298,6 +303,69 @@ if (args.sql) {
       `${sqlVal(desc || '')}, ${sqlVal(qty || 1)}, ${sqlVal(unitPrice || 0)}, ${sqlVal(isTaxable || 0)}, ${sqlVal(lineTotal)});`
     );
     stats.invoiceItems++;
+  }
+
+  // 3b. Migrate legacy CRM parity tables (categories, services, team_members, applicants, inquiries)
+  const rolesRows = parseMysqlInserts(sqlText, 'roles');
+  const roleMap = new Map(rolesRows.map((r) => [Number(r[0]), String(r[1] || 'associate').toLowerCase()]));
+  const catRows = parseMysqlInserts(sqlText, 'categories');
+  const catMap = new Map(catRows.map((c) => [Number(c[0]), String(c[1] || 'General')]));
+  const svcRows = parseMysqlInserts(sqlText, 'services');
+  const userRows = parseMysqlInserts(sqlText, 'users');
+  const appRows = parseMysqlInserts(sqlText, 'applicants');
+  const contactRows = parseMysqlInserts(sqlText, 'contacts');
+
+  outLines.push('', '-- === 3b. Service Catalog (migrated from legacy `categories` & `services`) ===');
+  for (const s of svcRows) {
+    const [sid, cid, sname, sstatus] = s;
+    const cname = catMap.get(Number(cid)) || 'General';
+    outLines.push(
+      `INSERT INTO service_catalog (legacy_service_id, category_name, name, status) VALUES (` +
+      `${sqlVal(sid)}, ${sqlVal(cname)}, ${sqlVal(sname || '')}, ${Number(sstatus) === 1 ? "'active'" : "'inactive'"}) ON CONFLICT(legacy_service_id) DO NOTHING;`
+    );
+    stats.services++;
+  }
+
+  outLines.push('', '-- === 3c. Team Members (migrated from legacy `users`; passwords & hints intentionally omitted) ===');
+  for (const u of userRows) {
+    // [id, role_id, willing_role_id, assign_to, is_link_send, verify_link, username, password, name, mobile, email, city, state, address, profile_link, here_from, schedule, applicationids, query_from, comment, status, created, modified, hint]
+    const [uid, roleId, , , , , , , name, mobile, email, city, state, , profileLink, , , , , comment, ustatus, created] = u;
+    const roleName = roleMap.get(Number(roleId)) || 'associate';
+    const validRole = ['admin', 'director', 'partner', 'associate', 'candidate'].includes(roleName) ? roleName : 'associate';
+    outLines.push(
+      `INSERT INTO team_members (legacy_user_id, role, name, email, mobile, city, state, profile_link, notes, status, created_at) VALUES (` +
+      `${sqlVal(uid)}, ${sqlVal(validRole)}, ${sqlVal(name || '')}, ${sqlVal(email || '')}, ${sqlVal(mobile || '')}, ${sqlVal(city || '')}, ${sqlVal(state || '')}, ${sqlVal(profileLink || '')}, ${sqlVal(scrubSensitive(comment || ''))}, ${Number(ustatus) === 1 ? "'active'" : "'inactive'"}, ${sqlVal(created || new Date().toISOString())}) ON CONFLICT(legacy_user_id) DO NOTHING;`
+    );
+    stats.teamMembers++;
+  }
+
+  const spamRe = /guest\s*post|backlink|seo\s*service|first\s*page\s*of\s*google|domain\s*authority|link\s*building|sponsored\s*post|whatsapp|telegram|casino|crypto|web\s*traffic|digital\s*marketing\s*agency|outsourc/i;
+
+  outLines.push('', '-- === 3d. Applicants (migrated from legacy `applicants`) ===');
+  for (const a of appRows) {
+    // [id, is_link_send, is_email_verified, hashcode, name, mobile, email, city, state, address, profile_link, here_from, schedule, applicationids, query_from, comment, is_account_created, is_viewed, status, created, modified]
+    const [aid, , , , name, mobile, email, city, state, , profileLink, heardFrom, schedule, , , comment, , , astatus, created] = a;
+    const isSpam = spamRe.test(`${name || ''} ${comment || ''} ${heardFrom || ''}`);
+    const st = isSpam ? 'spam' : (Number(astatus) === 1 ? 'reviewing' : 'new');
+    outLines.push(
+      `INSERT INTO applicants (legacy_applicant_id, name, email, mobile, city, state, profile_link, heard_from, schedule, comment, status, created_at) VALUES (` +
+      `${sqlVal(aid)}, ${sqlVal(name || '')}, ${sqlVal(email || '')}, ${sqlVal(mobile || '')}, ${sqlVal(city || '')}, ${sqlVal(state || '')}, ${sqlVal(profileLink || '')}, ${sqlVal(heardFrom || '')}, ${sqlVal(schedule || '')}, ${sqlVal(scrubSensitive(comment || ''))}, ${sqlVal(st)}, ${sqlVal(created || new Date().toISOString())}) ON CONFLICT(legacy_applicant_id) DO NOTHING;`
+    );
+    stats.applicants++;
+  }
+
+  outLines.push('', '-- === 3e. Inquiries (migrated from legacy `contacts`) ===');
+  for (const c of contactRows) {
+    // [id, name, email, day_phone, requirement, query_from, assign_director_id, assign_associate_id, is_viewed, status, created, modified]
+    const [cid, name, email, phone, reqText, , , , isViewed, , created] = c;
+    const isSpam = spamRe.test(`${name || ''} ${email || ''} ${reqText || ''}`);
+    if (isSpam) stats.inquiriesSpam++;
+    const st = isSpam ? 'spam' : (Number(isViewed) === 1 ? 'reviewed' : 'new');
+    outLines.push(
+      `INSERT INTO inquiries (legacy_contact_id, name, email, phone, requirement, status, is_viewed, created_at) VALUES (` +
+      `${sqlVal(cid)}, ${sqlVal(name || '')}, ${sqlVal(email || '')}, ${sqlVal(phone || '')}, ${sqlVal(scrubSensitive(reqText || ''))}, ${sqlVal(st)}, ${Number(isViewed) ? 1 : 0}, ${sqlVal(created || new Date().toISOString())}) ON CONFLICT(legacy_contact_id) DO NOTHING;`
+    );
+    stats.inquiries++;
   }
 }
 

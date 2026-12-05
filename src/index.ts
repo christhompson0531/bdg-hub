@@ -1021,4 +1021,81 @@ app.post('/api/ecosystem/sync', async (c) => {
   return c.json({ ok: true, synced });
 });
 
+// === Cakeboot CRM Parity APIs (Inquiries, Applicants, Team/Partners, Services) ===
+app.get('/api/inquiries', async (c) => {
+  const status = c.req.query('status') || 'real';
+  let where = "status != 'spam'";
+  const binds: unknown[] = [];
+  if (status === 'all') where = '1=1';
+  else if (status !== 'real') {
+    where = 'status = ?';
+    binds.push(status);
+  }
+  const { results } = await c.env.DB.prepare(`SELECT * FROM inquiries WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT 200`)
+    .bind(...binds)
+    .all();
+  return c.json({ inquiries: results });
+});
+
+app.patch('/api/inquiries/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const { status } = await c.req.json<{ status: string }>();
+  if (!['new', 'reviewed', 'converted', 'spam', 'archived'].includes(status)) return c.json({ error: 'Invalid status' }, 400);
+  await c.env.DB.prepare('UPDATE inquiries SET status = ?, is_viewed = 1 WHERE id = ?').bind(status, id).run();
+  return c.json({ ok: true, id, status });
+});
+
+app.get('/api/applicants', async (c) => {
+  const status = c.req.query('status') || 'real';
+  let where = "status != 'spam'";
+  const binds: unknown[] = [];
+  if (status === 'all') where = '1=1';
+  else if (status !== 'real') {
+    where = 'status = ?';
+    binds.push(status);
+  }
+  const { results } = await c.env.DB.prepare(`SELECT * FROM applicants WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT 200`)
+    .bind(...binds)
+    .all();
+  return c.json({ applicants: results });
+});
+
+app.patch('/api/applicants/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const { status } = await c.req.json<{ status: string }>();
+  if (!['new', 'reviewing', 'hired', 'spam', 'archived'].includes(status)) return c.json({ error: 'Invalid status' }, 400);
+  await c.env.DB.prepare('UPDATE applicants SET status = ? WHERE id = ?').bind(status, id).run();
+  return c.json({ ok: true, id, status });
+});
+
+app.get('/api/team', async (c) => {
+  const role = c.req.query('role') || 'all';
+  const where = role !== 'all' ? 'WHERE role = ?' : '';
+  const binds = role !== 'all' ? [role] : [];
+  const { results } = await c.env.DB.prepare(
+    `SELECT * FROM team_members ${where} ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'director' THEN 1 WHEN 'partner' THEN 2 WHEN 'associate' THEN 3 ELSE 4 END, name ASC`
+  )
+    .bind(...binds)
+    .all();
+  return c.json({ team: results });
+});
+
+app.post('/api/team', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>();
+  const name = String(b.name || '').trim();
+  if (!name) return c.json({ error: 'Name is required' }, 400);
+  const role = ['admin', 'director', 'partner', 'associate', 'candidate'].includes(String(b.role)) ? String(b.role) : 'associate';
+  const res = await c.env.DB.prepare(
+    `INSERT INTO team_members (role, name, email, mobile, city, state, profile_link, notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+  )
+    .bind(role, name, String(b.email || ''), String(b.mobile || ''), String(b.city || ''), String(b.state || ''), String(b.profile_link || ''), String(b.notes || ''))
+    .run();
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.get('/api/services', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT * FROM service_catalog ORDER BY category_name ASC, name ASC').all();
+  return c.json({ services: results });
+});
+
 export default app;

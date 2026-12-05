@@ -20,7 +20,8 @@ export function renderDashboardHtml(opts: {
   aside { width: 235px; background: var(--surface); border-right: 1px solid var(--border); padding: 20px 14px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
   .brand { font-weight: 700; font-size: 16px; padding: 8px 10px 18px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
   .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; margin-top: 3px; }
-  .nav-btn { background: transparent; border: none; color: var(--muted); text-align: left; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 500; transition: all .15s; }
+  .nav-group { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #64748b; font-weight: 700; padding: 10px 10px 4px; margin-top: 4px; }
+  .nav-btn { background: transparent; border: none; color: var(--muted); text-align: left; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
   .nav-btn:hover { background: var(--surface-2); color: var(--text); }
   .nav-btn.active { background: rgba(59,130,246,.16); color: #93c5fd; }
   main { flex: 1; padding: 28px 32px; overflow-y: auto; max-width: 1400px; }
@@ -86,13 +87,21 @@ export function renderDashboardHtml(opts: {
 </head>
 <body>
 <aside>
-  <div class="brand">BDG Hub v2 <small>Cloudflare Edge · D1 + R2</small></div>
+  <div class="brand">Cakeboot v2.0 <small>Cloudflare Edge · D1 + n8n</small></div>
+  <div class="nav-group">Command Center</div>
   <button class="nav-btn active" onclick="showTab('overview', this)">Overview</button>
   <button class="nav-btn" onclick="showTab('ecosystem', this)">Ecosystem Map</button>
+  <div class="nav-group">Growth &amp; Finance</div>
+  <button class="nav-btn" onclick="showTab('leads', this)">Leads &amp; Outreach</button>
   <button class="nav-btn" onclick="showTab('invoices', this)">Invoices</button>
   <button class="nav-btn" onclick="showTab('ledger', this)">Financial Ledger</button>
-  <button class="nav-btn" onclick="showTab('clients', this)">Clients &amp; Billing</button>
-  <button class="nav-btn" onclick="showTab('leads', this)">Leads &amp; Outreach</button>
+  <div class="nav-group">CRM &amp; Workspace</div>
+  <button class="nav-btn" onclick="showTab('clients', this)">Projects &amp; Clients</button>
+  <button class="nav-btn" onclick="showTab('inquiries', this)">Inquiries</button>
+  <button class="nav-btn" onclick="showTab('applicants', this)">Applicants</button>
+  <button class="nav-btn" onclick="showTab('team', this)">Partners &amp; Team</button>
+  <button class="nav-btn" onclick="showTab('services', this)">Services</button>
+  <div class="nav-group">Infrastructure</div>
   <button class="nav-btn" onclick="showTab('sites', this)">Sites &amp; SSL Registry</button>
 </aside>
 
@@ -234,11 +243,85 @@ export function renderDashboardHtml(opts: {
   </section>
 
   <section id="tab-clients" class="tab">
-    <header><h1>Clients &amp; Recurring Billing</h1></header>
+    <header><h1>Projects &amp; Clients</h1></header>
     <div class="card" style="overflow-x:auto">
       <table>
-        <thead><tr><th>Client</th><th>Status</th><th>Billing Email</th><th>Payment</th><th>Cadence</th><th>Invoices</th><th>Open Balance</th></tr></thead>
+        <thead><tr><th>Client / Project</th><th>Status</th><th>Billing Email</th><th>Payment</th><th>Cadence</th><th>Invoices</th><th>Open Balance</th></tr></thead>
         <tbody id="clients-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-inquiries" class="tab">
+    <header>
+      <h1>Inquiries (Legacy Contacts)</h1>
+      <div class="toolbar" style="margin:0">
+        <select id="inq-filter" onchange="loadInquiries()">
+          <option value="real">Real Inquiries (Hide Spam)</option>
+          <option value="new">New Only</option>
+          <option value="reviewed">Reviewed</option>
+          <option value="spam">Flagged Spam</option>
+          <option value="all">All Inquiries</option>
+        </select>
+      </div>
+    </header>
+    <div class="card" style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Date</th><th>Name &amp; Contact</th><th>Requirement</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody id="inquiries-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-applicants" class="tab">
+    <header>
+      <h1>Applicants</h1>
+      <div class="toolbar" style="margin:0">
+        <select id="app-filter" onchange="loadApplicants()">
+          <option value="real">Real Applicants (Hide Spam)</option>
+          <option value="new">New</option>
+          <option value="reviewing">Reviewing</option>
+          <option value="hired">Hired</option>
+          <option value="spam">Flagged Spam</option>
+          <option value="all">All Applicants</option>
+        </select>
+      </div>
+    </header>
+    <div class="card" style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Date</th><th>Applicant</th><th>Location &amp; Schedule</th><th>Notes / Profile</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody id="applicants-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-team" class="tab">
+    <header>
+      <h1>Partners, Directors &amp; Associates</h1>
+      <div class="toolbar" style="margin:0">
+        <select id="team-role-filter" onchange="loadTeam()">
+          <option value="all">All Roles</option>
+          <option value="director">Directors</option>
+          <option value="partner">Partners</option>
+          <option value="associate">Associates</option>
+          <option value="admin">Admins</option>
+        </select>
+      </div>
+    </header>
+    <div class="card" style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Phone</th><th>Location</th><th>Status</th></tr></thead>
+        <tbody id="team-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-services" class="tab">
+    <header><h1>Service Catalog</h1></header>
+    <div class="card" style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Category</th><th>Service Name</th><th>Status</th></tr></thead>
+        <tbody id="services-body"></tbody>
       </table>
     </div>
   </section>
@@ -392,6 +475,10 @@ function showTab(name, btn) {
   if (name === 'invoices') loadInvoices();
   if (name === 'ledger') loadTransactions();
   if (name === 'clients') loadClients();
+  if (name === 'inquiries') loadInquiries();
+  if (name === 'applicants') loadApplicants();
+  if (name === 'team') loadTeam();
+  if (name === 'services') loadServices();
   if (name === 'leads') loadLeads();
   if (name === 'sites') loadSites();
 }
@@ -844,6 +931,67 @@ function copyEcosystemBrief() {
     ...(lastEcoData.processes || []).map(p => '- [' + p.department.toUpperCase() + '] ' + p.name + ' (' + p.status + ' / ' + p.autonomy + ') — ' + p.tool_stack + (p.schedule ? ' [' + p.schedule + ']' : ''))
   ];
   navigator.clipboard.writeText(lines.join('\\n')).then(() => toast('Live AI Ecosystem Brief copied to clipboard!'));
+}
+
+async function loadServices() {
+  const d = await fetch('/api/services').then(r => r.json());
+  document.getElementById('services-body').innerHTML = (d.services || []).map(s =>
+    '<tr><td><strong>' + esc(s.category_name) + '</strong></td><td>' + esc(s.name) + '</td><td><span class="badge b-' + esc(s.status) + '">' + esc(s.status) + '</span></td></tr>'
+  ).join('');
+}
+
+async function loadTeam() {
+  const role = document.getElementById('team-role-filter').value;
+  const d = await fetch('/api/team?role=' + encodeURIComponent(role)).then(r => r.json());
+  document.getElementById('team-body').innerHTML = (d.team || []).map(m =>
+    '<tr><td><strong>' + esc(m.name) + '</strong></td><td><span class="badge b-closed">' + esc(m.role) + '</span></td>' +
+    '<td>' + esc(m.email || '—') + '</td><td>' + esc(m.mobile || '—') + '</td>' +
+    '<td>' + esc([m.city, m.state].filter(Boolean).join(', ') || '—') + '</td>' +
+    '<td><span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span></td></tr>'
+  ).join('');
+}
+
+async function loadInquiries() {
+  const st = document.getElementById('inq-filter').value;
+  const d = await fetch('/api/inquiries?status=' + encodeURIComponent(st)).then(r => r.json());
+  document.getElementById('inquiries-body').innerHTML = (d.inquiries || []).map(q =>
+    '<tr><td style="white-space:nowrap">' + esc((q.created_at || '').slice(0, 10)) + '</td>' +
+    '<td><strong>' + esc(q.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(q.email) + (q.phone ? ' · ' + esc(q.phone) : '') + '</div></td>' +
+    '<td style="max-width:420px;font-size:12px;color:#cbd5e1">' + esc((q.requirement || '').slice(0, 180)) + ((q.requirement || '').length > 180 ? '…' : '') + '</td>' +
+    '<td><span class="badge b-' + (q.status === 'spam' ? 'unpaid' : q.status === 'reviewed' ? 'up' : 'sent') + '">' + esc(q.status) + '</span></td>' +
+    '<td style="display:flex;gap:6px">' +
+    (q.status !== 'reviewed' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'reviewed\\')">Reviewed</button>' : '') +
+    (q.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'spam\\')">Spam</button>' : '') +
+    '</td></tr>'
+  ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">No inquiries match this filter.</td></tr>';
+}
+
+async function setInqStatus(id, status) {
+  await fetch('/api/inquiries/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+  toast('Inquiry marked ' + status);
+  loadInquiries();
+}
+
+async function loadApplicants() {
+  const st = document.getElementById('app-filter').value;
+  const d = await fetch('/api/applicants?status=' + encodeURIComponent(st)).then(r => r.json());
+  document.getElementById('applicants-body').innerHTML = (d.applicants || []).map(a =>
+    '<tr><td style="white-space:nowrap">' + esc((a.created_at || '').slice(0, 10)) + '</td>' +
+    '<td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + (a.mobile ? ' · ' + esc(a.mobile) : '') + '</div></td>' +
+    '<td style="font-size:12px">' + esc([a.city, a.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(a.schedule || '') + '</div></td>' +
+    '<td style="max-width:340px;font-size:12px;color:#cbd5e1">' + esc((a.comment || '').slice(0, 140)) + (a.profile_link ? '<div><a href="' + esc(a.profile_link) + '" target="_blank" style="color:#60a5fa">Profile &#8599;</a></div>' : '') + '</td>' +
+    '<td><span class="badge b-' + (a.status === 'spam' ? 'unpaid' : a.status === 'hired' ? 'up' : 'sent') + '">' + esc(a.status) + '</span></td>' +
+    '<td style="display:flex;gap:6px">' +
+    (a.status !== 'reviewing' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'reviewing\\')">Review</button>' : '') +
+    (a.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'spam\\')">Spam</button>' : '') +
+    '</td></tr>'
+  ).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No applicants match this filter.</td></tr>';
+}
+
+async function setAppStatus(id, status) {
+  await fetch('/api/applicants/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+  toast('Applicant marked ' + status);
+  loadApplicants();
 }
 
 loadDashboard();
