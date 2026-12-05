@@ -74,6 +74,7 @@ export function renderDashboardHtml(opts: {
   <button class="nav-btn" onclick="showTab('invoices', this)">Invoices</button>
   <button class="nav-btn" onclick="showTab('ledger', this)">Financial Ledger</button>
   <button class="nav-btn" onclick="showTab('clients', this)">Clients &amp; Billing</button>
+  <button class="nav-btn" onclick="showTab('leads', this)">Leads &amp; Outreach</button>
   <button class="nav-btn" onclick="showTab('sites', this)">Sites &amp; SSL Registry</button>
 </aside>
 
@@ -152,6 +153,42 @@ export function renderDashboardHtml(opts: {
     </div>
   </section>
 
+  <section id="tab-leads" class="tab">
+    <header>
+      <h1>Leads &amp; Automated Outreach</h1>
+      <div class="toolbar" style="margin:0">
+        <select id="lead-campaign-filter" onchange="loadLeads()">
+          <option value="all">All Campaigns</option>
+          <option value="bdg-local">BDG Local (San Jose / South Bay)</option>
+          <option value="bdg-openclaw">BDG Recycled (OpenClaw)</option>
+          <option value="scr-dealers">SCR Dealers (Next)</option>
+        </select>
+        <select id="lead-status-filter" onchange="loadLeads()">
+          <option value="qualified">Qualified (Ready to Review)</option>
+          <option value="all">All Statuses</option>
+          <option value="new">New (No Email/Issues)</option>
+          <option value="sent">Sent</option>
+          <option value="replied">Replied</option>
+          <option value="won">Won</option>
+          <option value="dismissed">Dismissed</option>
+          <option value="do_not_contact">Do Not Contact</option>
+        </select>
+        <select id="lead-contact-filter" onchange="loadLeads()">
+          <option value="all">Email or Form</option>
+          <option value="email">Has Email</option>
+          <option value="form">Contact Form Only</option>
+        </select>
+      </div>
+    </header>
+    <div class="grid-4" id="lead-kpi-cards"></div>
+    <div class="card" style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Business &amp; Location</th><th>Score</th><th>Verified Website Bugs</th><th>Contact</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody id="leads-body"></tbody>
+      </table>
+    </div>
+  </section>
+
   <section id="tab-sites" class="tab">
     <header><h1>Sites, Domains &amp; SSL Registry</h1></header>
     <div class="card" style="overflow-x:auto">
@@ -181,6 +218,34 @@ export function renderDashboardHtml(opts: {
     <div style="display:flex;gap:10px;justify-content:flex-end;">
       <button class="btn btn-ghost" onclick="closeModal('send-modal')">Cancel</button>
       <button class="btn btn-green" onclick="submitSendInvoice()">Send PDF via Brevo</button>
+    </div>
+  </div>
+</div>
+
+<!-- Review & Send Lead Outreach Modal -->
+<div class="modal-bg" id="lead-modal">
+  <div class="modal" style="max-width:660px">
+    <h2 style="font-size:18px;margin-bottom:8px;" id="lead-modal-title">Review &amp; Send Outreach</h2>
+    <div id="lead-modal-bugs" style="margin-bottom:12px;font-size:12px;color:var(--muted);"></div>
+    <div class="alert alert-warn">
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
+        <input type="checkbox" id="lead-test-mode" ${opts.stagingMode ? 'checked' : ''} />
+        <span><strong>Outreach Test Mode:</strong> Send ONLY to <code>${opts.stagingTestEmail}</code> first to preview formatting. Uncheck to send live.</span>
+      </label>
+    </div>
+    <input type="hidden" id="lead-id" />
+    <div class="form-group"><label>Recipient Email</label><input id="lead-to" placeholder="owner@business.com (or use Contact Form button below)" /></div>
+    <div class="form-group"><label>Subject</label><input id="lead-subject" /></div>
+    <div class="form-group"><label>Personalized Pitch (Proof-Backed)</label><textarea id="lead-body" rows="8"></textarea></div>
+    <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;align-items:center;">
+      <div style="display:flex;gap:8px;">
+        <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" style="display:none">Open Contact Form</a>
+        <button class="btn btn-sm btn-ghost" onclick="copyLeadPitch()">Copy Pitch</button>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-ghost" onclick="closeModal('lead-modal')">Cancel</button>
+        <button class="btn btn-green" onclick="submitSendLead()">Approve &amp; Send via Brevo</button>
+      </div>
     </div>
   </div>
 </div>
@@ -235,6 +300,7 @@ function showTab(name, btn) {
   if (name === 'invoices') loadInvoices();
   if (name === 'ledger') loadTransactions();
   if (name === 'clients') loadClients();
+  if (name === 'leads') loadLeads();
   if (name === 'sites') loadSites();
 }
 
@@ -391,6 +457,115 @@ async function loadSites() {
     '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(s.cdn_provider) + '</span></td>' +
     '<td>' + esc(s.ssl_provider) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(s.uptime_status) + '</span></td></tr>'
   ).join('');
+}
+
+let currentLeadsCache = {};
+
+async function loadLeads() {
+  const camp = document.getElementById('lead-campaign-filter').value;
+  const st = document.getElementById('lead-status-filter').value;
+  const ct = document.getElementById('lead-contact-filter').value;
+  const [sumRes, listRes] = await Promise.all([
+    fetch('/api/leads/summary?campaign=' + encodeURIComponent(camp)).then(r => r.json()),
+    fetch('/api/leads?campaign=' + encodeURIComponent(camp) + '&status=' + encodeURIComponent(st) + '&contact=' + encodeURIComponent(ct)).then(r => r.json()),
+  ]);
+  const s = sumRes.summary || {};
+  document.getElementById('lead-kpi-cards').innerHTML = [
+    { l: 'Audited Domains', v: s.total || 0, s: 'Zero duplicates (UNIQUE domain)', c: 'blue' },
+    { l: 'Qualified Leads', v: s.qualified || 0, s: (s.ready_email || 0) + ' MX-verified email · ' + (s.form_only || 0) + ' form-only', c: 'green' },
+    { l: 'Outreach Sent', v: s.sent || 0, s: (s.replied || 0) + ' replied', c: 'amber' },
+    { l: 'Won Customers', v: s.won || 0, s: 'Converted to BDG Clients', c: 'green' },
+  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+
+  currentLeadsCache = {};
+  const leads = listRes.leads || [];
+  if (leads.length === 0) {
+    document.getElementById('leads-body').innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">No leads match this filter yet.</td></tr>';
+    return;
+  }
+  document.getElementById('leads-body').innerHTML = leads.map(l => {
+    currentLeadsCache[l.id] = l;
+    let issues = [];
+    try { issues = JSON.parse(l.issues_json || '[]'); } catch {}
+    const chips = [];
+    if (l.has_ssl_issue) chips.push('<span class="badge b-unpaid">SSL Issue</span>');
+    if (l.has_mobile_issue) chips.push('<span class="badge b-sent">Not Mobile</span>');
+    if (l.stale_copyright_year) chips.push('<span class="badge b-sent">&copy; ' + esc(l.stale_copyright_year) + '</span>');
+    if (l.broken_links_count > 0) chips.push('<span class="badge b-unpaid">' + l.broken_links_count + ' Broken Link(s)</span>');
+    if (l.ttfb_ms && l.ttfb_ms > 2500) chips.push('<span class="badge b-closed">Slow ' + (l.ttfb_ms / 1000).toFixed(1) + 's</span>');
+    const detailTxt = issues.slice(0, 2).map(x => esc(typeof x === 'string' ? x : (x.detail || x.code || ''))).join(' · ');
+    const contactHtml = l.contact_email
+      ? '<div><code>' + esc(l.contact_email) + '</code> ' + (l.mx_valid ? '<span class="badge b-up">MX</span>' : '') + '</div>'
+      : (l.contact_form_url ? '<a href="' + esc(l.contact_form_url) + '" target="_blank" style="color:#60a5fa">Contact Form &#8599;</a>' : '<span style="color:var(--muted)">None</span>');
+
+    return '<tr>' +
+      '<td><a href="' + esc(l.website_url) + '" target="_blank" style="color:var(--text);text-decoration:none;font-weight:600">' + esc(l.company_name || l.root_domain) + '</a>' +
+      '<div style="font-size:11px;color:var(--muted)">' + esc(l.root_domain) + (l.city ? ' · ' + esc(l.city) + (l.state ? ', ' + esc(l.state) : '') : '') + (l.category ? ' · ' + esc(l.category) : '') + '</div></td>' +
+      '<td><strong>' + (l.revenue_score || 0) + '</strong>/100</td>' +
+      '<td><div style="display:flex;gap:4px;flex-wrap:wrap">' + (chips.join('') || '<span class="badge b-closed">Clean</span>') + '</div>' +
+      (detailTxt ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">' + detailTxt + '</div>' : '') + '</td>' +
+      '<td>' + contactHtml + '</td>' +
+      '<td><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' ? 'paid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(l.status) + '</span></td>' +
+      '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+      '<button class="btn btn-sm btn-green" onclick="openLeadModal(' + l.id + ')">Review</button>' +
+      (l.status !== 'dismissed' && l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'dismissed\\')">Skip</button>' : '') +
+      (l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'do_not_contact\\')" title="Permanently blocklist domain">DNC</button>' : '') +
+      (l.status === 'replied' || l.status === 'sent' ? '<button class="btn btn-sm" onclick="convertLead(' + l.id + ')">Won → Client</button>' : '') +
+      '</td></tr>';
+  }).join('');
+}
+
+function openLeadModal(id) {
+  const l = currentLeadsCache[id];
+  if (!l) return;
+  let issues = [];
+  try { issues = JSON.parse(l.issues_json || '[]'); } catch {}
+  document.getElementById('lead-id').value = id;
+  document.getElementById('lead-modal-title').textContent = (l.company_name || l.root_domain) + ' — ' + l.root_domain;
+  document.getElementById('lead-modal-bugs').innerHTML = '<strong>Verified Findings:</strong> ' + (issues.map(x => esc(typeof x === 'string' ? x : (x.detail || x.code))).join(' | ') || 'None');
+  document.getElementById('lead-to').value = l.contact_email || '';
+  document.getElementById('lead-subject').value = l.draft_subject || '';
+  document.getElementById('lead-body').value = l.draft_body || '';
+  const fl = document.getElementById('lead-form-link');
+  if (l.contact_form_url) { fl.href = l.contact_form_url; fl.style.display = 'inline-flex'; }
+  else { fl.style.display = 'none'; }
+  document.getElementById('lead-modal').classList.add('open');
+}
+
+function copyLeadPitch() {
+  const txt = document.getElementById('lead-body').value;
+  navigator.clipboard.writeText(txt).then(() => toast('Outreach pitch copied to clipboard!'));
+}
+
+async function submitSendLead() {
+  const id = document.getElementById('lead-id').value;
+  const res = await fetch('/api/leads/' + id + '/send', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      to_email: document.getElementById('lead-to').value,
+      subject: document.getElementById('lead-subject').value,
+      message: document.getElementById('lead-body').value,
+      test_mode: document.getElementById('lead-test-mode').checked,
+    })
+  });
+  const d = await res.json();
+  closeModal('lead-modal');
+  if (res.ok) { toast('Lead email sent via Brevo (' + d.fromEmail + ' → ' + d.sentTo + ')'); loadLeads(); }
+  else toast('Send failed: ' + (d.error || 'Unknown error'), false);
+}
+
+async function setLeadStatus(id, status) {
+  await fetch('/api/leads/' + id, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status })
+  });
+  toast('Lead updated to ' + status);
+  loadLeads();
+}
+
+async function convertLead(id) {
+  const d = await fetch('/api/leads/' + id + '/convert', { method: 'POST' }).then(r => r.json());
+  if (d.ok) { toast('Lead converted to active Client #' + d.client_id + '!'); loadLeads(); }
 }
 
 loadDashboard();

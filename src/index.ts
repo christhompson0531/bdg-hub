@@ -7,6 +7,7 @@ type AppEnv = Env & {
   FILES?: R2Bucket;
   API_TOKEN?: string;
   ADMIN_PASSWORD?: string;
+  OUTREACH_SENDER_EMAIL?: string;
   N8N_SHEET_SYNC_WEBHOOK_URL?: string;
 };
 
@@ -620,6 +621,306 @@ app.patch('/api/sites/:domain/health', async (c) => {
     .bind(body.uptime_status ?? null, body.ssl_expires_at ?? null, body.domain_expires_at ?? null, domain)
     .run();
   return c.json({ ok: true, domain });
+});
+
+// === Lead Discovery, Audit & Outreach Engine (Multi-Campaign, Zero Duplicates) ===
+app.get('/api/leads/summary', async (c) => {
+  const campaign = c.req.query('campaign');
+  const where = campaign && campaign !== 'all' ? 'WHERE campaign = ?' : '';
+  const binds = campaign && campaign !== 'all' ? [campaign] : [];
+  const row = await c.env.DB.prepare(`
+    SELECT
+      COUNT(*) as total,
+      SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END) as qualified,
+      SUM(CASE WHEN status = 'qualified' AND contact_email != '' AND mx_valid = 1 THEN 1 ELSE 0 END) as ready_email,
+      SUM(CASE WHEN status = 'qualified' AND contact_email = '' AND contact_form_url != '' THEN 1 ELSE 0 END) as form_only,
+      SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) as sent,
+      SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) as replied,
+      SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) as won
+    FROM leads ${where}
+  `)
+    .bind(...binds)
+    .first();
+  return c.json({ summary: row || {} });
+});
+
+app.get('/api/leads', async (c) => {
+  const campaign = c.req.query('campaign');
+  const status = c.req.query('status');
+  const contact = c.req.query('contact');
+  const minIssues = Number(c.req.query('min_issues') || 0);
+  const clauses: string[] = ['1=1'];
+  const binds: unknown[] = [];
+
+  if (campaign && campaign !== 'all') {
+    clauses.push('campaign = ?');
+    binds.push(campaign);
+  }
+  if (status && status !== 'all') {
+    clauses.push('status = ?');
+    binds.push(status);
+  }
+  if (minIssues > 0) {
+    clauses.push('issue_count >= ?');
+    binds.push(minIssues);
+  }
+  if (contact === 'email') {
+    clauses.push("contact_email != ''");
+  } else if (contact === 'form') {
+    clauses.push("contact_email = '' AND contact_form_url != ''");
+  }
+
+  const { results } = await c.env.DB.prepare(`
+    SELECT * FROM leads
+    WHERE ${clauses.join(' AND ')}
+    ORDER BY
+      CASE status WHEN 'qualified' THEN 0 WHEN 'replied' THEN 1 WHEN 'new' THEN 2 WHEN 'sent' THEN 3 WHEN 'won' THEN 4 ELSE 5 END,
+      issue_count DESC, revenue_score DESC, id DESC
+    LIMIT 200
+  `)
+    .bind(...binds)
+    .all();
+  return c.json({ leads: results });
+});
+
+app.get('/api/leads/blocklist', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT root_domain, reason FROM lead_blocklist ORDER BY root_domain ASC').all();
+  return c.json({ blocklist: results });
+});
+
+app.post('/api/leads/upsert', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const body = await c.req.json<{ leads?: Array<Record<string, unknown>> } | Record<string, unknown>>();
+  const items = Array.isArray((body as { leads?: unknown[] }).leads)
+    ? ((body as { leads: Array<Record<string, unknown>> }).leads)
+    : [body as Record<string, unknown>];
+
+  let inserted = 0;
+  let updated = 0;
+  let skippedBlocked = 0;
+
+  for (const item of items) {
+    const rootDomain = String(item.root_domain || '').toLowerCase().replace(/^www\./, '').trim();
+    const campaign = String(item.campaign || 'bdg-local').trim();
+    if (!rootDomain) continue;
+
+    const blocked = await c.env.DB.prepare('SELECT root_domain FROM lead_blocklist WHERE root_domain = ?').bind(rootDomain).first();
+    if (blocked) {
+      skippedBlocked++;
+      continue;
+    }
+
+    const existing = await c.env.DB.prepare('SELECT id, status FROM leads WHERE campaign = ? AND root_domain = ?')
+      .bind(campaign, rootDomain)
+      .first<{ id: number; status: string }>();
+
+    if (existing && ['sent', 'replied', 'won', 'dismissed', 'do_not_contact'].includes(existing.status)) {
+      continue; // Never overwrite finalized or contacted leads
+    }
+
+    const issuesJson = typeof item.issues_json === 'string' ? item.issues_json : JSON.stringify(item.issues || []);
+    const issueCount = Number(item.issue_count || 0);
+    const hasContact = Boolean(String(item.contact_email || '').trim() || String(item.contact_form_url || '').trim());
+    const computedStatus = String(item.status || (issueCount > 0 && hasContact ? 'qualified' : 'new'));
+
+    if (!existing) {
+      await c.env.DB.prepare(`
+        INSERT INTO leads (
+          campaign, root_domain, company_name, website_url, city, state, country, geo_ring, category, source,
+          issues_json, issue_count, has_ssl_issue, has_mobile_issue, stale_copyright_year, broken_links_count,
+          ttfb_ms, revenue_score, contact_email, contact_form_url, mx_valid, draft_subject, draft_body, status, audited_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      `)
+        .bind(
+          campaign,
+          rootDomain,
+          String(item.company_name || rootDomain),
+          String(item.website_url || `https://${rootDomain}`),
+          String(item.city || ''),
+          String(item.state || ''),
+          String(item.country || 'US'),
+          String(item.geo_ring || 'local'),
+          String(item.category || ''),
+          String(item.source || 'osm'),
+          issuesJson,
+          issueCount,
+          item.has_ssl_issue ? 1 : 0,
+          item.has_mobile_issue ? 1 : 0,
+          item.stale_copyright_year ? Number(item.stale_copyright_year) : null,
+          Number(item.broken_links_count || 0),
+          item.ttfb_ms ? Number(item.ttfb_ms) : null,
+          Number(item.revenue_score || 50),
+          String(item.contact_email || ''),
+          String(item.contact_form_url || ''),
+          item.mx_valid ? 1 : 0,
+          String(item.draft_subject || ''),
+          String(item.draft_body || ''),
+          computedStatus
+        )
+        .run();
+      inserted++;
+    } else {
+      await c.env.DB.prepare(`
+        UPDATE leads SET
+          company_name = COALESCE(NULLIF(?, ''), company_name),
+          issues_json = ?, issue_count = ?, has_ssl_issue = ?, has_mobile_issue = ?,
+          stale_copyright_year = ?, broken_links_count = ?, ttfb_ms = ?, revenue_score = ?,
+          contact_email = COALESCE(NULLIF(?, ''), contact_email),
+          contact_form_url = COALESCE(NULLIF(?, ''), contact_form_url),
+          mx_valid = ?, draft_subject = COALESCE(NULLIF(?, ''), draft_subject),
+          draft_body = COALESCE(NULLIF(?, ''), draft_body),
+          status = ?, audited_at = datetime('now'), updated_at = datetime('now')
+        WHERE id = ?
+      `)
+        .bind(
+          String(item.company_name || ''),
+          issuesJson,
+          issueCount,
+          item.has_ssl_issue ? 1 : 0,
+          item.has_mobile_issue ? 1 : 0,
+          item.stale_copyright_year ? Number(item.stale_copyright_year) : null,
+          Number(item.broken_links_count || 0),
+          item.ttfb_ms ? Number(item.ttfb_ms) : null,
+          Number(item.revenue_score || 50),
+          String(item.contact_email || ''),
+          String(item.contact_form_url || ''),
+          item.mx_valid ? 1 : 0,
+          String(item.draft_subject || ''),
+          String(item.draft_body || ''),
+          computedStatus,
+          existing.id
+        )
+        .run();
+      updated++;
+    }
+  }
+  return c.json({ ok: true, inserted, updated, skippedBlocked });
+});
+
+app.patch('/api/leads/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = await c.req.json<Record<string, unknown>>();
+  const lead = await c.env.DB.prepare('SELECT id, root_domain FROM leads WHERE id = ?').bind(id).first<{ id: number; root_domain: string }>();
+  if (!lead) return c.json({ error: 'Lead not found' }, 404);
+
+  const allowedStatuses = ['new', 'qualified', 'approved', 'sent', 'replied', 'won', 'dismissed', 'do_not_contact'];
+  const status = body.status ? String(body.status) : null;
+  if (status && !allowedStatuses.includes(status)) return c.json({ error: 'Invalid lead status' }, 400);
+
+  await c.env.DB.prepare(`
+    UPDATE leads SET
+      status = COALESCE(?, status),
+      contact_email = COALESCE(?, contact_email),
+      draft_subject = COALESCE(?, draft_subject),
+      draft_body = COALESCE(?, draft_body),
+      updated_at = datetime('now')
+    WHERE id = ?
+  `)
+    .bind(
+      status,
+      body.contact_email !== undefined ? String(body.contact_email) : null,
+      body.draft_subject !== undefined ? String(body.draft_subject) : null,
+      body.draft_body !== undefined ? String(body.draft_body) : null,
+      id
+    )
+    .run();
+
+  if (status === 'do_not_contact') {
+    await c.env.DB.prepare("INSERT OR IGNORE INTO lead_blocklist (root_domain, reason) VALUES (?, 'do_not_contact')")
+      .bind(lead.root_domain)
+      .run();
+  }
+  return c.json({ ok: true, id, status });
+});
+
+app.post('/api/leads/:id/send', async (c) => {
+  const id = Number(c.req.param('id'));
+  const apiKey = c.env.BREVO_API_KEY?.trim();
+  if (!apiKey) return c.json({ error: 'BREVO_API_KEY secret is not configured.' }, 400);
+
+  const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!lead) return c.json({ error: 'Lead not found' }, 404);
+  if (lead.status === 'do_not_contact') return c.json({ error: 'Lead is on Do Not Contact list.' }, 400);
+
+  const body = await c.req.json<{ to_email?: string; subject?: string; message?: string; test_mode?: boolean }>();
+  const isTestMode = body.test_mode !== undefined ? Boolean(body.test_mode) : c.env.STAGING_MODE === 'true';
+  const testEmail = c.env.STAGING_TEST_EMAIL || 'test@example.com';
+  const targetEmail = (body.to_email || String(lead.contact_email || '')).trim();
+  if (!isTestMode && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+    return c.json({ error: 'A valid recipient email address is required.' }, 400);
+  }
+
+  // Enforce safe daily outreach cap (max 25 live outreach emails/day) to protect domain reputation
+  if (!isTestMode) {
+    const sentToday = await c.env.DB.prepare("SELECT COUNT(*) as cnt FROM leads WHERE status = 'sent' AND date(sent_at) = date('now')")
+      .first<{ cnt: number }>();
+    if ((sentToday?.cnt ?? 0) >= 25) {
+      return c.json({ error: 'Daily safe outreach cap (25/day) reached. Try again tomorrow.' }, 429);
+    }
+  }
+
+  const fromEmail = c.env.OUTREACH_SENDER_EMAIL || c.env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = c.env.SENDER_NAME || 'Bootstrap Digital Group';
+  let subject = (body.subject || String(lead.draft_subject || `Quick fix for ${lead.root_domain}`)).trim();
+  if (isTestMode && !subject.toUpperCase().includes('[TEST]')) subject = `[TEST] ${subject}`;
+
+  const plainBody = (body.message || String(lead.draft_body || '')).trim();
+  if (!plainBody) return c.json({ error: 'Email body cannot be empty.' }, 400);
+
+  let htmlContent = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.55;color:#1e293b;">${escapeHtml(plainBody).replace(/\n/g, '<br>')}</div>`;
+  if (isTestMode) {
+    htmlContent = `<p style="background:#fef3c7;border:1px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:12px;"><strong>OUTREACH TEST MODE</strong> — Intended To: ${escapeHtml(targetEmail || '(none)')} (${escapeHtml(String(lead.root_domain))})</p>${htmlContent}`;
+  }
+
+  const sendTo = isTestMode ? testEmail : targetEmail;
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: fromEmail, name: fromName },
+      replyTo: { email: fromEmail, name: fromName },
+      to: [{ email: sendTo }],
+      subject,
+      htmlContent,
+      textContent: plainBody,
+      tags: isTestMode ? ['bdg-lead', 'staging-test', String(lead.campaign)] : ['bdg-lead', String(lead.campaign)],
+    }),
+  });
+  const respData = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+  if (!resp.ok) return c.json({ error: respData.message || `Brevo returned HTTP ${resp.status}` }, 502);
+
+  if (!isTestMode) {
+    await c.env.DB.prepare(
+      `UPDATE leads SET status = 'sent', sent_at = datetime('now'), sent_from = ?, brevo_message_id = ?, draft_subject = ?, draft_body = ?, contact_email = ?, updated_at = datetime('now') WHERE id = ?`
+    )
+      .bind(fromEmail, respData.messageId || '', subject, plainBody, targetEmail, id)
+      .run();
+  }
+  return c.json({ ok: true, sentTo: sendTo, fromEmail, messageId: respData.messageId || '', testMode: isTestMode });
+});
+
+app.post('/api/leads/:id/convert', async (c) => {
+  const id = Number(c.req.param('id'));
+  const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!lead) return c.json({ error: 'Lead not found' }, 404);
+  if (lead.converted_client_id) return c.json({ ok: true, client_id: lead.converted_client_id, alreadyConverted: true });
+
+  const ins = await c.env.DB.prepare(
+    `INSERT INTO clients (name, status, billing_email, payment_method, billing_cadence, platform, notes)
+     VALUES (?, 'active', ?, 'ach', 'ad_hoc', ?, ?)`
+  )
+    .bind(
+      String(lead.company_name || lead.root_domain),
+      String(lead.contact_email || ''),
+      String(lead.category || 'Website'),
+      `Converted from ${lead.campaign} lead (${lead.root_domain}).`
+    )
+    .run();
+  const clientId = Number(ins.meta.last_row_id);
+  await c.env.DB.prepare("UPDATE leads SET status = 'won', converted_client_id = ?, updated_at = datetime('now') WHERE id = ?")
+    .bind(clientId, id)
+    .run();
+  return c.json({ ok: true, client_id: clientId });
 });
 
 export default app;
