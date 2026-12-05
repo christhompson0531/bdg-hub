@@ -123,6 +123,8 @@ export function renderDashboardHtml(opts: {
         <h1>Company Ecosystem Map <span style="font-size:13px;font-weight:500;color:var(--muted)">· Live Auto-Updating 1-Page Overview</span></h1>
       </div>
       <div class="toolbar no-print" style="margin:0">
+        <button class="btn btn-ghost" id="btn-eco-flow" onclick="setEcoView('flow')">Data Flow Diagram (Arrows)</button>
+        <button class="btn btn-ghost" id="btn-eco-cards" onclick="setEcoView('cards')">Department Cards</button>
         <button class="btn btn-ghost" onclick="copyEcosystemBrief()">Copy AI Context Brief</button>
         <button class="btn" onclick="window.print()">Print / Save 1-Page PDF</button>
       </div>
@@ -161,6 +163,19 @@ export function renderDashboardHtml(opts: {
         <div class="prog-bar"><div class="prog-fill" id="eco-bar" style="width:0%"></div></div>
         <div style="font-size:11px;color:#cbd5e1;margin-top:5px" id="eco-legend">Loading...</div>
       </div>
+    </div>
+
+    <div id="eco-flow-wrap" class="card" style="margin-bottom:16px;overflow-x:auto;padding:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <strong style="font-size:14px;color:#93c5fd">End-to-End Business Data &amp; Money Flows (Live Telemetry)</strong>
+        <div style="font-size:11px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap">
+          <span><span class="dot" style="background:#10b981"></span>Leads &rarr; Revenue</span>
+          <span><span class="dot" style="background:#f59e0b"></span>Expenses &rarr; Pass-Throughs</span>
+          <span><span class="dot" style="background:#3b82f6"></span>Sites, SSL &amp; Uptime</span>
+          <span><span class="dot" style="background:#a855f7"></span>Inbox, Spam &amp; AI Vault</span>
+        </div>
+      </div>
+      <div id="eco-svg-container"></div>
     </div>
 
     <div class="eco-grid" id="eco-dept-grid"></div>
@@ -313,9 +328,10 @@ export function renderDashboardHtml(opts: {
     <div class="form-group"><label>Subject</label><input id="lead-subject" /></div>
     <div class="form-group"><label>Personalized Pitch (Proof-Backed)</label><textarea id="lead-body" rows="8"></textarea></div>
     <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;align-items:center;">
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" style="display:none">Open Contact Form</a>
         <button class="btn btn-sm btn-ghost" onclick="copyLeadPitch()">Copy Pitch</button>
+        <button id="lead-mark-sent-btn" class="btn btn-sm btn-ghost" onclick="markLeadSentManual()" title="Mark as Sent after submitting contact form">Mark Sent (Form)</button>
       </div>
       <div style="display:flex;gap:8px;">
         <button class="btn btn-ghost" onclick="closeModal('lead-modal')">Cancel</button>
@@ -626,8 +642,30 @@ async function submitSendLead() {
   });
   const d = await res.json();
   closeModal('lead-modal');
-  if (res.ok) { toast('Lead email sent via Brevo (' + d.fromEmail + ' → ' + d.sentTo + ')'); loadLeads(); }
+  if (res.ok) {
+    if (d.testMode) {
+      toast('TEST email sent to ' + d.sentTo + ' — lead stays in Qualified queue until sent live.');
+    } else {
+      toast('LIVE email sent (' + d.fromEmail + ' → ' + d.sentTo + ') — moved to SENT and removed from Qualified queue!');
+    }
+    loadLeads();
+  }
   else toast('Send failed: ' + (d.error || 'Unknown error'), false);
+}
+
+async function markLeadSentManual() {
+  const id = document.getElementById('lead-id').value;
+  await fetch('/api/leads/' + id, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status: 'sent',
+      draft_subject: document.getElementById('lead-subject').value,
+      draft_body: document.getElementById('lead-body').value,
+    })
+  });
+  closeModal('lead-modal');
+  toast('Lead marked SENT and moved out of Qualified queue!');
+  loadLeads();
 }
 
 async function setLeadStatus(id, status) {
@@ -645,6 +683,83 @@ async function convertLead(id) {
 }
 
 let lastEcoData = null;
+let ecoViewMode = 'flow';
+
+function setEcoView(mode) {
+  ecoViewMode = mode;
+  document.getElementById('eco-flow-wrap').style.display = mode === 'flow' ? 'block' : 'none';
+  document.getElementById('eco-dept-grid').style.display = mode === 'cards' ? 'grid' : 'none';
+  document.getElementById('btn-eco-flow').className = mode === 'flow' ? 'btn' : 'btn btn-ghost';
+  document.getElementById('btn-eco-cards').className = mode === 'cards' ? 'btn' : 'btn btn-ghost';
+}
+
+function renderFlowSvg(t, a) {
+  const box = (x, y, w, h, title, sub, stroke, badge) =>
+    '<g>' +
+    '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="10" fill="#0f172a" stroke="' + stroke + '" stroke-width="1.6" />' +
+    '<text x="' + (x + 12) + '" y="' + (y + 22) + '" fill="#f8fafc" font-size="12" font-weight="700" font-family="Inter,sans-serif">' + esc(title) + '</text>' +
+    '<text x="' + (x + 12) + '" y="' + (y + 39) + '" fill="#94a3b8" font-size="10.5" font-family="Inter,sans-serif">' + esc(sub) + '</text>' +
+    (badge ? '<rect x="' + (x + 12) + '" y="' + (y + 47) + '" width="' + Math.min(w - 24, badge.length * 6.4 + 14) + '" height="17" rx="8" fill="' + stroke + '" fill-opacity="0.18" />' +
+      '<text x="' + (x + 19) + '" y="' + (y + 59) + '" fill="' + stroke + '" font-size="10" font-weight="700" font-family="Inter,sans-serif">' + esc(badge) + '</text>' : '') +
+    '</g>';
+  const arrow = (d, color, label, lx, ly) =>
+    '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2" marker-end="url(#arr-' + color.slice(1) + ')" />' +
+    (label ? '<text x="' + lx + '" y="' + ly + '" fill="' + color + '" font-size="9.5" font-weight="600" font-family="Inter,sans-serif" text-anchor="middle">' + esc(label) + '</text>' : '');
+
+  const colors = ['#10b981', '#f59e0b', '#3b82f6', '#a855f7'];
+  const defs = '<defs>' + colors.map(c =>
+    '<marker id="arr-' + c.slice(1) + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+    '<path d="M 0 1 L 10 5 L 0 9 z" fill="' + c + '" /></marker>'
+  ).join('') + '</defs>';
+
+  return '<svg viewBox="0 0 1180 510" style="width:100%;min-width:900px;height:auto;display:block">' + defs +
+    // Track 1: Leads -> Clients -> Revenue (GREEN)
+    '<text x="12" y="18" fill="#10b981" font-size="11" font-weight="700" letter-spacing="0.06em">1. SALES, LEADS &amp; REVENUE PIPELINE</text>' +
+    box(12, 28, 195, 74, 'Lead Discovery ($0)', 'OSM Overpass · OpenClaw · Brave', '#10b981', 'Ring 1: San Jose -> Global') +
+    arrow('M 207 65 L 245 65', '#10b981', '2 AM', 226, 58) +
+    box(247, 28, 195, 74, '6-Pt Site Auditor', 'bootpie · SSL/Mobile/©/404/MX', '#10b981', (t.leadsAudited || 0) + ' unique · 0 dupes') +
+    arrow('M 442 65 L 480 65', '#10b981', 'upsert', 461, 58) +
+    box(482, 28, 195, 74, 'Leads Approval Queue', 'BDG Hub v2 · Brevo sales@', '#10b981', (t.leadsWaitingApproval || 0) + ' waiting · ' + (t.leadsSent || 0) + ' sent') +
+    arrow('M 677 65 L 715 65', '#10b981', 'won', 696, 58) +
+    box(717, 28, 200, 74, 'Clients &amp; Edge Invoices', 'Unpaid→Closed→Invoiced→Paid', '#10b981', (t.activeClients || 0) + ' clients · ' + (t.invoicesTotal || 0) + ' inv') +
+    arrow('M 917 65 L 955 65', '#10b981', 'pay', 936, 58) +
+    box(957, 28, 210, 74, 'Bank &amp; Revenue Ledger', 'Citi · Zelle · Mercury/Relay ACH', '#10b981', '2026 Rev: ' + fmt(t.revenue2026)) +
+
+    // Track 2: Expenses & Pass-Through Loop (AMBER)
+    '<text x="12" y="142" fill="#f59e0b" font-size="11" font-weight="700" letter-spacing="0.06em">2. EXPENSES, PASS-THROUGHS &amp; TAX LEDGER LOOP</text>' +
+    box(12, 152, 210, 74, 'Expense Alerts &amp; Bills', 'Chase Visa · Namecheap · Koushik', '#f59e0b', 'Auto-categorized') +
+    arrow('M 222 189 L 270 189', '#f59e0b', 'parse', 246, 182) +
+    box(272, 152, 210, 74, 'Finance Bridge (bootpie)', 'n8n 10:30 PM + $27.25/mo Home', '#f59e0b', 'Deduplicated API') +
+    arrow('M 482 189 L 530 189', '#f59e0b', 'POST', 506, 182) +
+    box(532, 152, 210, 74, 'BDG Hub D1 Ledger', 'Single Source of Truth', '#f59e0b', '2026 Exp: ' + fmt(t.expenses2026)) +
+    arrow('M 742 189 L 790 189', '#f59e0b', 'flag', 766, 182) +
+    box(792, 152, 180, 74, 'Billable Pass-Throughs', 'Client Domains &amp; SSLs', '#f59e0b', (t.unbilledPassThroughs || 0) + ' queued to bill') +
+    // Feedback arrow from Billable Pass-Throughs UP into Clients & Edge Invoices!
+    arrow('M 845 152 L 845 106', '#f59e0b', 'auto-invoice', 882, 132) +
+    arrow('M 972 189 L 1005 189', '#f59e0b', 'sync', 988, 182) +
+    box(1007, 152, 160, 74, 'Sheet &amp; CSV Backup', 'Google Sheet + AX86/Pi', '#f59e0b', 'Tax-ready') +
+
+    // Track 3: Hosting, Uptime & SSL Operations (BLUE)
+    '<text x="12" y="268" fill="#3b82f6" font-size="11" font-weight="700" letter-spacing="0.06em">3. SITES, HOSTING, SSL &amp; UPTIME AUTOPILOT</text>' +
+    box(12, 278, 235, 74, '22 Maintained Domains', '17 Namecheap cPanel · 3 Core · 2 App', '#3b82f6', (t.sitesUp || 0) + ' up · ' + (t.sitesDown || 0) + ' legacy/down') +
+    arrow('M 247 315 L 295 315', '#3b82f6', '5m / 6h', 271, 308) +
+    box(297, 278, 235, 74, 'Uptime &amp; SSL Auto-Renew', 'bootpie n8n + Free Let&apos;s Encrypt', '#3b82f6', 'Saves ~$130/yr SSLs') +
+    arrow('M 532 315 L 580 315', '#3b82f6', 'PATCH', 556, 308) +
+    box(582, 278, 250, 74, 'BDG Hub Sites Registry', 'Live Status · TLS Expiry · CDN', '#3b82f6', 'Auto-updated 6h') +
+    arrow('M 832 315 L 880 315', '#3b82f6', 'Phase 3', 856, 308) +
+    box(882, 278, 285, 74, 'AI Incident &amp; Koushik Handoff', 'Cloudflare CDN · Speed · Imunify360', '#3b82f6', 'Target: +$3k/yr profit') +
+
+    // Track 4: Inbox Spam, Backups & AI Context Vault (PURPLE)
+    '<text x="12" y="394" fill="#a855f7" font-size="11" font-weight="700" letter-spacing="0.06em">4. INBOX TRIAGE, SECURITY &amp; SELF-UPDATING AI BRAIN</text>' +
+    box(12, 404, 235, 74, 'Inbound Mail &amp; Forms', 'info@ · Gmail · WP Contact Form 7', '#a855f7', 'Every 3 min IMAP') +
+    arrow('M 247 441 L 295 441', '#a855f7', 'Gemini', 271, 434) +
+    box(297, 404, 235, 74, 'AI Spam Triage Agents', 'BDG Filter + Scotty Filter (Live)', '#a855f7', 'Zero cold pitch noise') +
+    arrow('M 532 441 L 580 441', '#a855f7', 'sync', 556, 434) +
+    box(582, 404, 250, 74, 'Security, Vault &amp; Backups', 'AX86 Drive · GitHub Vault · Bitwarden', '#a855f7', 'Zero secrets in Git') +
+    arrow('M 832 441 L 880 441', '#a855f7', '6h sync', 856, 434) +
+    box(882, 404, 285, 74, 'Living Ecosystem Map', 'Auto-discovers bootpie n8n workflows', '#a855f7', 'Autonomy: ' + (a.score || 0) + '% -> 100%') +
+    '</svg>';
+}
 
 async function loadEcosystem() {
   const d = await fetch('/api/ecosystem').then(r => r.json());
@@ -657,6 +772,9 @@ async function loadEcosystem() {
     '<span class="dot dot-autopilot"></span>' + (a.autopilot || 0) + ' Autopilot &nbsp;' +
     '<span class="dot dot-approval"></span>' + (a.approval || 0) + ' 1-Click &nbsp;' +
     '<span class="dot dot-planned"></span>' + (a.planned || 0) + ' Planned';
+
+  document.getElementById('eco-svg-container').innerHTML = renderFlowSvg(t, a);
+  setEcoView(ecoViewMode);
 
   const depts = [
     { key: 'sales', title: 'Sales & Lead Gen' },

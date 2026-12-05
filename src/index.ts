@@ -925,7 +925,7 @@ app.post('/api/leads/:id/convert', async (c) => {
 
 // === Living Ecosystem Map (Auto-Updated Architecture & Autonomy Score) ===
 app.get('/api/ecosystem', async (c) => {
-  const [procs, leadsQ, sitesQ, invQ, txQ, clientsQ] = await Promise.all([
+  const [procs, leadsQ, sitesQ, invQ, txQ, clientsQ, finQ] = await Promise.all([
     c.env.DB.prepare(`
       SELECT * FROM ecosystem_processes
       ORDER BY department ASC,
@@ -943,11 +943,12 @@ app.get('/api/ecosystem', async (c) => {
       notes: string;
       last_synced_at: string;
     }>(),
-    c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as waiting, SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) as sent FROM leads").first<{ total: number; waiting: number; sent: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as waiting, SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) as sent, SUM(CASE WHEN status='won' THEN 1 ELSE 0 END) as won FROM leads").first<{ total: number; waiting: number; sent: number; won: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN uptime_status='up' THEN 1 ELSE 0 END) as up, SUM(CASE WHEN uptime_status='down' THEN 1 ELSE 0 END) as down FROM sites").first<{ total: number; up: number; down: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status IN ('unpaid','closed','invoiced') THEN 1 ELSE 0 END) as open_cnt FROM invoices WHERE is_deleted=0").first<{ total: number; open_cnt: number }>(),
     c.env.DB.prepare("SELECT SUM(CASE WHEN is_billable=1 AND billed_invoice_id IS NULL THEN 1 ELSE 0 END) as unbilled FROM transactions").first<{ unbilled: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) as active FROM clients WHERE status='active'").first<{ active: number }>(),
+    c.env.DB.prepare("SELECT ROUND(COALESCE(SUM(CASE WHEN type='revenue' THEN amount ELSE 0 END),0),2) as rev, ROUND(COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0),2) as exp FROM transactions WHERE tx_date LIKE '2026-%'").first<{ rev: number; exp: number }>(),
   ]);
 
   const list = procs.results || [];
@@ -971,12 +972,15 @@ app.get('/api/ecosystem', async (c) => {
       invoicesTotal: invQ?.total ?? 0,
       openInvoices: invQ?.open_cnt ?? 0,
       unbilledPassThroughs: txQ?.unbilled ?? 0,
+      revenue2026: finQ?.rev ?? 0,
+      expenses2026: finQ?.exp ?? 0,
       sitesTotal: sitesQ?.total ?? 0,
       sitesUp: sitesQ?.up ?? 0,
       sitesDown: sitesQ?.down ?? 0,
       leadsAudited: leadsQ?.total ?? 0,
       leadsWaitingApproval: leadsQ?.waiting ?? 0,
       leadsSent: leadsQ?.sent ?? 0,
+      leadsWon: leadsQ?.won ?? 0,
     },
     processes: list,
     updatedAt: new Date().toISOString(),
