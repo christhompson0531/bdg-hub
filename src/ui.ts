@@ -39,8 +39,11 @@ export function renderDashboardHtml(opts: {
   .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: capitalize; }
   .b-paid, .b-up, .b-active, .b-cloudflare { background: rgba(16,185,129,.15); color: #34d399; }
   .b-unpaid, .b-down, .b-expense { background: rgba(239,68,68,.15); color: #f87171; }
-  .b-sent, .b-retiring, .b-billable { background: rgba(245,158,11,.15); color: #fbbf24; }
-  .b-closed, .b-archived, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
+  .b-invoiced, .b-retiring, .b-billable { background: rgba(245,158,11,.15); color: #fbbf24; }
+  .b-closed { background: rgba(59,130,246,.18); color: #60a5fa; }
+  .b-archived, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
+  .status-select { padding: 4px 8px; font-size: 12px; font-weight: 600; border-radius: 999px; cursor: pointer; }
+  .btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
   .b-revenue { background: rgba(16,185,129,.15); color: #34d399; }
   .btn { background: var(--accent); color: white; border: none; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
   .btn:hover { background: var(--accent-hover); }
@@ -102,9 +105,9 @@ export function renderDashboardHtml(opts: {
         <select id="inv-status-filter" onchange="loadInvoices()">
           <option value="all">All Statuses</option>
           <option value="unpaid">Unpaid</option>
-          <option value="sent">Sent</option>
-          <option value="paid">Paid</option>
           <option value="closed">Closed</option>
+          <option value="invoiced">Invoiced</option>
+          <option value="paid">Paid</option>
         </select>
       </div>
     </header>
@@ -249,7 +252,7 @@ async function loadDashboard() {
     { l: '2026 Expenses', v: fmt(k.expenses), s: 'Contractors: ' + fmt(k.contractorTotal), c: 'amber' },
     { l: '2026 Net Profit', v: fmt(k.net), s: 'Margin: ' + k.marginPct + '%', c: 'blue' },
     { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledPassThroughTotal), s: k.unbilledPassThroughCount + ' item(s) to invoice', c: k.unbilledPassThroughCount ? 'red' : 'green' },
-    { l: 'Open Invoices', v: fmt(k.unpaidTotal), s: k.unpaidCount + ' unpaid/sent', c: 'amber' },
+    { l: 'Open Invoices', v: fmt(k.unpaidTotal), s: k.unpaidCount + ' unpaid/closed/invoiced', c: 'amber' },
     { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue' },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
@@ -266,15 +269,39 @@ async function loadDashboard() {
 async function loadInvoices() {
   const st = document.getElementById('inv-status-filter').value;
   const d = await fetch('/api/invoices?status=' + encodeURIComponent(st)).then(r => r.json());
-  document.getElementById('invoices-body').innerHTML = (d.invoices || []).map(inv =>
-    '<tr><td>' + esc(inv.invoice_date) + '</td><td><code>' + esc(inv.invoice_no) + '</code></td><td><strong>' + esc(inv.client_name) + '</strong></td>' +
-    '<td>' + fmt(inv.payable_amount) + '</td><td><span class="badge b-' + esc(inv.status) + '">' + esc(inv.status) + '</span></td>' +
-    '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
-    '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf" target="_blank">PDF</a>' +
-    '<button class="btn btn-sm btn-green" onclick="openSendModal(' + inv.id + ')">Send</button>' +
-    (inv.status !== 'paid' ? '<button class="btn btn-sm btn-ghost" onclick="markPaid(' + inv.id + ')">Mark Paid</button>' : '') +
-    '</td></tr>'
-  ).join('');
+  const statuses = ['unpaid', 'closed', 'invoiced', 'paid'];
+  document.getElementById('invoices-body').innerHTML = (d.invoices || []).map(inv => {
+    const optsHtml = statuses.map(s =>
+      '<option value="' + s + '"' + (inv.status === s ? ' selected' : '') + '>' + s.charAt(0).toUpperCase() + s.slice(1) + '</option>'
+    ).join('');
+    const canSend = inv.status === 'closed';
+    return '<tr><td>' + esc(inv.invoice_date) + '</td><td><code>' + esc(inv.invoice_no) + '</code></td><td><strong>' + esc(inv.client_name) + '</strong></td>' +
+      '<td>' + fmt(inv.payable_amount) + '</td>' +
+      '<td><select class="status-select b-' + esc(inv.status) + '" onchange="updateInvoiceStatus(' + inv.id + ', this.value)">' + optsHtml + '</select></td>' +
+      '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+      '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf" target="_blank">PDF</a>' +
+      (canSend
+        ? '<button class="btn btn-sm btn-green" onclick="openSendModal(' + inv.id + ')">Send</button>'
+        : '<button class="btn btn-sm btn-ghost" disabled title="Set status to Closed before sending via Brevo">Send</button>') +
+      (inv.status !== 'paid' ? '<button class="btn btn-sm btn-ghost" onclick="markPaid(' + inv.id + ')">Mark Paid</button>' : '') +
+      '</td></tr>';
+  }).join('');
+}
+
+async function updateInvoiceStatus(id, status) {
+  const res = await fetch('/api/invoices/' + id + '/status', {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, log_revenue: status === 'paid' })
+  });
+  if (res.ok) {
+    toast('Invoice status updated to ' + status.toUpperCase());
+    loadInvoices();
+    loadDashboard();
+  } else {
+    const d = await res.json().catch(() => ({}));
+    toast('Status update failed: ' + (d.error || res.status), false);
+    loadInvoices();
+  }
 }
 
 async function openSendModal(id) {

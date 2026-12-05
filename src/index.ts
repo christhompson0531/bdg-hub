@@ -114,7 +114,7 @@ app.get('/api/dashboard', async (c) => {
     c.env.DB.prepare("SELECT COALESCE(SUM(amount),0) as total FROM transactions WHERE type='expense' AND category='contractor' AND tx_date LIKE ?")
       .bind(`${year}-%`)
       .first<{ total: number }>(),
-    c.env.DB.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(payable_amount),0) as total FROM invoices WHERE status IN ('unpaid','sent') AND is_deleted=0")
+    c.env.DB.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(payable_amount),0) as total FROM invoices WHERE status IN ('unpaid','closed','invoiced') AND is_deleted=0")
       .first<{ cnt: number; total: number }>(),
     c.env.DB.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(amount),0) as total FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL')
       .first<{ cnt: number; total: number }>(),
@@ -160,7 +160,7 @@ app.get('/api/clients', async (c) => {
   const { results } = await c.env.DB.prepare(`
     SELECT c.*,
       (SELECT COUNT(*) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0) AS invoice_count,
-      (SELECT COALESCE(SUM(i.payable_amount),0) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid','sent')) AS open_balance,
+      (SELECT COALESCE(SUM(i.payable_amount),0) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid','closed','invoiced')) AS open_balance,
       (SELECT COUNT(*) FROM sites s WHERE s.client_id = c.id) AS site_count
     FROM clients c
     ORDER BY CASE c.status WHEN 'active' THEN 0 WHEN 'retiring' THEN 1 ELSE 2 END, c.name ASC
@@ -309,8 +309,8 @@ app.post('/api/invoices', async (c) => {
 app.patch('/api/invoices/:id/status', async (c) => {
   const id = Number(c.req.param('id'));
   const { status, payment_ref, log_revenue } = await c.req.json<{ status: string; payment_ref?: string; log_revenue?: boolean }>();
-  if (!['unpaid', 'sent', 'paid', 'closed'].includes(status)) {
-    return c.json({ error: 'Invalid status' }, 400);
+  if (!['unpaid', 'closed', 'invoiced', 'paid'].includes(status)) {
+    return c.json({ error: 'Invalid status. Allowed: unpaid, closed, invoiced, paid' }, 400);
   }
   const paidAt = status === 'paid' ? new Date().toISOString() : null;
   await c.env.DB.prepare(
@@ -396,6 +396,9 @@ app.post('/api/invoices/:id/send', async (c) => {
     .bind(id)
     .first<PdfInvoiceRecord & { billing_email: string; billing_cc: string }>();
   if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
+  if (invoice.status !== 'closed') {
+    return c.json({ error: 'Invoice must be in "closed" status before sending via Brevo.' }, 400);
+  }
 
   const { results: items } = await c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
     .bind(id)
@@ -464,15 +467,13 @@ app.post('/api/invoices/:id/send', async (c) => {
     return c.json({ error: respData.message || `Brevo returned HTTP ${resp.status}` }, 502);
   }
 
-  if (!isTestMode) {
-    await c.env.DB.prepare(
-      `UPDATE invoices SET status = CASE WHEN status='unpaid' THEN 'sent' ELSE status END, sent_at = datetime('now'), sent_to = ?, brevo_message_id = ?, updated_at = datetime('now') WHERE id = ?`
-    )
-      .bind(sentToStr, respData.messageId || '', id)
-      .run();
-  }
+  await c.env.DB.prepare(
+    `UPDATE invoices SET status = 'invoiced', sent_at = datetime('now'), sent_to = ?, brevo_message_id = ?, updated_at = datetime('now') WHERE id = ?`
+  )
+    .bind(sentToStr, respData.messageId || '', id)
+    .run();
 
-  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode });
+  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode, status: 'invoiced' });
 });
 
 // === Financial Ledger (NEEDs 5, 9, 10) ===
@@ -565,7 +566,7 @@ app.post('/api/webhooks/payment', async (c) => {
   const { results: matches } = await c.env.DB.prepare(
     `SELECT i.id, i.invoice_no, i.client_id, i.payable_amount, c.name AS client_name
      FROM invoices i JOIN clients c ON c.id = i.client_id
-     WHERE i.is_deleted = 0 AND i.status IN ('unpaid', 'sent') AND ABS(i.payable_amount - ?) < 0.01`
+     WHERE i.is_deleted = 0 AND i.status IN ('unpaid', 'closed', 'invoiced') AND ABS(i.payable_amount - ?) < 0.01`
   )
     .bind(amt)
     .all<{ id: number; invoice_no: string; client_id: number; payable_amount: number; client_name: string }>();
