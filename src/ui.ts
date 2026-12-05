@@ -64,13 +64,31 @@ export function renderDashboardHtml(opts: {
   .alert-warn { background: rgba(245,158,11,.13); border: 1px solid rgba(245,158,11,.4); color: #fde68a; }
   .alert-ok { background: rgba(16,185,129,.13); border: 1px solid rgba(16,185,129,.4); color: #6ee7b7; }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  @media (max-width: 860px) { body { flex-direction: column; } aside { width: 100%; flex-direction: row; overflow-x: auto; } .split { grid-template-columns: 1fr; } }
+  .eco-pillars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+  .eco-brain { background: linear-gradient(135deg, #172554 0%, #1e1b4b 55%, #0f172a 100%); border: 1px solid #3b82f6; border-radius: 14px; padding: 18px 22px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 18px; flex-wrap: wrap; }
+  .eco-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 16px; }
+  .eco-dept { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  .eco-dept h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #93c5fd; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+  .eco-proc { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(38,51,72,.5); font-size: 12px; }
+  .eco-proc:last-child { border-bottom: none; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; flex-shrink: 0; margin-top: 4px; }
+  .dot-autopilot { background: #10b981; box-shadow: 0 0 6px #10b981; }
+  .dot-approval { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
+  .dot-manual { background: #ef4444; }
+  .dot-planned { background: #64748b; }
+  .term-box { background: #030712; border: 1px solid #1e293b; border-radius: 12px; padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65; color: #e2e8f0; }
+  .prog-bar { height: 8px; background: rgba(148,163,184,.2); border-radius: 999px; overflow: hidden; width: 220px; margin-top: 6px; }
+  .prog-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #10b981); border-radius: 999px; transition: width .3s; }
+  @media (max-width: 1100px) { .eco-grid, .eco-pillars { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 860px) { body { flex-direction: column; } aside { width: 100%; flex-direction: row; overflow-x: auto; } .split, .eco-grid, .eco-pillars { grid-template-columns: 1fr; } }
+  @media print { aside, .no-print { display: none !important; } body { background: #fff; color: #111; } main { padding: 8px; max-width: 100%; } .card, .eco-dept { border-color: #cbd5e1; background: #fff; color: #111; } .eco-brain { background: #0f172a; color: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style>
 </head>
 <body>
 <aside>
   <div class="brand">BDG Hub v2 <small>Cloudflare Edge · D1 + R2</small></div>
   <button class="nav-btn active" onclick="showTab('overview', this)">Overview</button>
+  <button class="nav-btn" onclick="showTab('ecosystem', this)">Ecosystem Map</button>
   <button class="nav-btn" onclick="showTab('invoices', this)">Invoices</button>
   <button class="nav-btn" onclick="showTab('ledger', this)">Financial Ledger</button>
   <button class="nav-btn" onclick="showTab('clients', this)">Clients &amp; Billing</button>
@@ -95,6 +113,63 @@ export function renderDashboardHtml(opts: {
       <div class="card">
         <h3 style="margin-bottom:12px;font-size:15px;">2026 Expenses by Category</h3>
         <table><thead><tr><th>Category</th><th>Entries</th><th>Total</th></tr></thead><tbody id="cat-body"></tbody></table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-ecosystem" class="tab">
+    <header>
+      <div>
+        <h1>Company Ecosystem Map <span style="font-size:13px;font-weight:500;color:var(--muted)">· Live Auto-Updating 1-Page Overview</span></h1>
+      </div>
+      <div class="toolbar no-print" style="margin:0">
+        <button class="btn btn-ghost" onclick="copyEcosystemBrief()">Copy AI Context Brief</button>
+        <button class="btn" onclick="window.print()">Print / Save 1-Page PDF</button>
+      </div>
+    </header>
+
+    <div class="eco-pillars">
+      <div class="card" style="padding:14px">
+        <div class="kpi-label">System of Record</div>
+        <div style="font-size:13px;margin-top:6px;line-height:1.5">
+          <strong>Cloudflare D1</strong> (Clients, Invoices, Ledger, Sites, Leads) · <strong>Google Finance Sheet</strong> · <strong>Legacy Cakeboot</strong> (BDG &amp; SCR)
+        </div>
+      </div>
+      <div class="card" style="padding:14px">
+        <div class="kpi-label">Rules Once · Operating Goal</div>
+        <div style="font-size:13px;margin-top:6px;line-height:1.5">
+          <strong>\$0/mo Edge-First</strong> · Safe Autopilot for monitoring/backups/audits · <strong>1-Click Approval</strong> for spend, DNS &amp; client emails · <em>Target: 0 Human Intervention</em>
+        </div>
+      </div>
+      <div class="card" style="padding:14px">
+        <div class="kpi-label">AI-Shareable Knowledge Vault</div>
+        <div style="font-size:13px;margin-top:6px;line-height:1.5">
+          <strong>GitHub Private</strong> (<code>AGENTS.md</code>, <code>ECOSYSTEM.md</code>, <code>TODO.md</code>, <code>PLAN.md</code>) · <strong>GitHub Public</strong> (<code>bdg-hub</code>) · Zero plaintext secrets
+        </div>
+      </div>
+    </div>
+
+    <div class="eco-brain">
+      <div>
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#93c5fd;font-weight:700">The Company Brain</div>
+        <div style="font-size:20px;font-weight:700;margin-top:2px">Antigravity AI · Cloudflare Edge · Raspberry Pi n8n (bootpie)</div>
+        <div style="font-size:12px;color:#cbd5e1;margin-top:4px">Brevo Transactional API · OpenStreetMap Overpass · Brave Search · Gemini LLM · cPanel API · AX86 Router Storage</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#93c5fd">Zero-Human Autonomy Progress</div>
+        <div style="font-size:24px;font-weight:800;color:#34d399" id="eco-score">--%</div>
+        <div class="prog-bar"><div class="prog-fill" id="eco-bar" style="width:0%"></div></div>
+        <div style="font-size:11px;color:#cbd5e1;margin-top:5px" id="eco-legend">Loading...</div>
+      </div>
+    </div>
+
+    <div class="eco-grid" id="eco-dept-grid"></div>
+
+    <div class="split">
+      <div class="term-box" id="eco-terminal">$ bdg status --live\nLoading live telemetry...</div>
+      <div class="card">
+        <h3 style="font-size:14px;margin-bottom:10px;color:#fbbf24">What Interrupts the Loop (Human Handoff Only)</h3>
+        <div id="eco-interrupts" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;"></div>
       </div>
     </div>
   </section>
@@ -297,6 +372,7 @@ function showTab(name, btn) {
   document.getElementById('tab-' + name).classList.add('active');
   if (btn) btn.classList.add('active');
   if (name === 'overview') loadDashboard();
+  if (name === 'ecosystem') loadEcosystem();
   if (name === 'invoices') loadInvoices();
   if (name === 'ledger') loadTransactions();
   if (name === 'clients') loadClients();
@@ -566,6 +642,90 @@ async function setLeadStatus(id, status) {
 async function convertLead(id) {
   const d = await fetch('/api/leads/' + id + '/convert', { method: 'POST' }).then(r => r.json());
   if (d.ok) { toast('Lead converted to active Client #' + d.client_id + '!'); loadLeads(); }
+}
+
+let lastEcoData = null;
+
+async function loadEcosystem() {
+  const d = await fetch('/api/ecosystem').then(r => r.json());
+  lastEcoData = d;
+  const a = d.autonomy || {};
+  const t = d.liveTelemetry || {};
+  document.getElementById('eco-score').textContent = (a.score || 0) + '%';
+  document.getElementById('eco-bar').style.width = (a.score || 0) + '%';
+  document.getElementById('eco-legend').innerHTML =
+    '<span class="dot dot-autopilot"></span>' + (a.autopilot || 0) + ' Autopilot &nbsp;' +
+    '<span class="dot dot-approval"></span>' + (a.approval || 0) + ' 1-Click &nbsp;' +
+    '<span class="dot dot-planned"></span>' + (a.planned || 0) + ' Planned';
+
+  const depts = [
+    { key: 'sales', title: 'Sales & Lead Gen' },
+    { key: 'finance', title: 'Finance & Billing' },
+    { key: 'operations', title: 'Operations & Hosting' },
+    { key: 'inbox', title: 'Inbox, Spam & Privacy' },
+    { key: 'security', title: 'Security, Vault & Backups' },
+    { key: 'delivery', title: 'Client Delivery & Apps' },
+  ];
+
+  const grouped = {};
+  (d.processes || []).forEach(p => {
+    if (!grouped[p.department]) grouped[p.department] = [];
+    grouped[p.department].push(p);
+  });
+
+  document.getElementById('eco-dept-grid').innerHTML = depts.map(dep => {
+    const items = grouped[dep.key] || [];
+    const liveCnt = items.filter(x => x.status === 'live').length;
+    const rowsHtml = items.map(p => {
+      const dotCls = p.status === 'planned' ? 'dot-planned' : ('dot-' + p.autonomy);
+      const badgeTxt = p.status === 'planned' ? 'Planned' : (p.autonomy === 'autopilot' ? 'Auto' : '1-Click');
+      const badgeCls = p.status === 'planned' ? 'b-archived' : (p.autonomy === 'autopilot' ? 'b-up' : 'b-sent');
+      return '<div class="eco-proc"><div style="display:flex;align-items:flex-start">' +
+        '<span class="dot ' + dotCls + '"></span>' +
+        '<div><div style="font-weight:600;color:var(--text)">' + esc(p.name) + '</div>' +
+        '<div style="font-size:11px;color:var(--muted)">' + esc(p.tool_stack) + (p.schedule ? ' · ' + esc(p.schedule) : '') + '</div></div></div>' +
+        '<span class="badge ' + badgeCls + '" style="flex-shrink:0">' + badgeTxt + '</span></div>';
+    }).join('') || '<div style="font-size:12px;color:var(--muted)">No processes synced yet.</div>';
+    return '<div class="eco-dept"><h3>' + dep.title + '<span style="font-size:11px;color:var(--muted)">' + liveCnt + '/' + items.length + ' live</span></h3>' + rowsHtml + '</div>';
+  }).join('');
+
+  document.getElementById('eco-terminal').innerHTML =
+    '<div style="color:#60a5fa">$ bdg status --live</div>' +
+    '<div>active_clients        <strong style="color:#34d399">' + (t.activeClients || 0) + '</strong></div>' +
+    '<div>sites_monitored       <strong style="color:#34d399">' + (t.sitesUp || 0) + ' up</strong> / <span style="color:#f87171">' + (t.sitesDown || 0) + ' down</span> (' + (t.sitesTotal || 0) + ' total)</div>' +
+    '<div>invoices_managed      <strong>' + (t.invoicesTotal || 0) + '</strong> (' + (t.openInvoices || 0) + ' open)</div>' +
+    '<div>leads_audited         <strong style="color:#60a5fa">' + (t.leadsAudited || 0) + '</strong> (' + (t.leadsSent || 0) + ' sent)</div>' +
+    '<div>waiting_on_you        <strong style="color:#fbbf24">' + ((t.leadsWaitingApproval || 0) + (t.unbilledPassThroughs || 0)) + '</strong> (' + (t.leadsWaitingApproval || 0) + ' leads, ' + (t.unbilledPassThroughs || 0) + ' pass-throughs)</div>' +
+    '<div>autonomy_score        <strong style="color:#34d399">' + (a.score || 0) + '%</strong> (' + (a.autopilot || 0) + ' autopilot / ' + (a.total || 0) + ' total)</div>';
+
+  const interrupts = [
+    { t: 'Qualified Leads to Approve', v: (t.leadsWaitingApproval || 0) + ' ready', c: t.leadsWaitingApproval ? 'amber' : 'green' },
+    { t: 'Unbilled Client Pass-Throughs', v: (t.unbilledPassThroughs || 0) + ' flagged', c: t.unbilledPassThroughs ? 'red' : 'green' },
+    { t: 'Domains Flagged Down', v: (t.sitesDown || 0) + ' legacy/down', c: t.sitesDown ? 'amber' : 'green' },
+    { t: 'Open Invoices (Awaiting Pay)', v: (t.openInvoices || 0) + ' open', c: 'blue' },
+    { t: 'Money / Spend / DNS Guard', v: '1-Click Approval', c: 'amber' },
+    { t: 'Live Client Emails', v: 'Preview + Approve', c: 'amber' },
+  ];
+  document.getElementById('eco-interrupts').innerHTML = interrupts.map(x =>
+    '<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px">' +
+    '<div style="color:var(--muted);font-size:11px">' + x.t + '</div>' +
+    '<div class="' + x.c + '" style="font-weight:700;margin-top:2px">' + x.v + '</div></div>'
+  ).join('');
+}
+
+function copyEcosystemBrief() {
+  if (!lastEcoData) return;
+  const a = lastEcoData.autonomy || {};
+  const t = lastEcoData.liveTelemetry || {};
+  const lines = [
+    '# BDG Live Ecosystem Snapshot (' + new Date().toISOString().slice(0, 10) + ')',
+    'Autonomy Score: ' + a.score + '% (' + a.autopilot + ' Autopilot, ' + a.approval + ' 1-Click, ' + a.planned + ' Planned)',
+    'Live Metrics: ' + t.activeClients + ' active clients | ' + t.sitesUp + '/' + t.sitesTotal + ' sites up | ' + t.invoicesTotal + ' invoices | ' + t.leadsAudited + ' leads audited (' + t.leadsWaitingApproval + ' waiting review)',
+    '',
+    '## Active & Planned Processes',
+    ...(lastEcoData.processes || []).map(p => '- [' + p.department.toUpperCase() + '] ' + p.name + ' (' + p.status + ' / ' + p.autonomy + ') — ' + p.tool_stack + (p.schedule ? ' [' + p.schedule + ']' : ''))
+  ];
+  navigator.clipboard.writeText(lines.join('\\n')).then(() => toast('Live AI Ecosystem Brief copied to clipboard!'));
 }
 
 loadDashboard();

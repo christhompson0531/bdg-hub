@@ -923,4 +923,98 @@ app.post('/api/leads/:id/convert', async (c) => {
   return c.json({ ok: true, client_id: clientId });
 });
 
+// === Living Ecosystem Map (Auto-Updated Architecture & Autonomy Score) ===
+app.get('/api/ecosystem', async (c) => {
+  const [procs, leadsQ, sitesQ, invQ, txQ, clientsQ] = await Promise.all([
+    c.env.DB.prepare(`
+      SELECT * FROM ecosystem_processes
+      ORDER BY department ASC,
+        CASE autonomy WHEN 'autopilot' THEN 0 WHEN 'approval' THEN 1 WHEN 'manual' THEN 2 ELSE 3 END,
+        name ASC
+    `).all<{
+      process_key: string;
+      department: string;
+      name: string;
+      tool_stack: string;
+      autonomy: string;
+      status: string;
+      schedule: string;
+      n8n_workflow_id: string;
+      notes: string;
+      last_synced_at: string;
+    }>(),
+    c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as waiting, SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) as sent FROM leads").first<{ total: number; waiting: number; sent: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN uptime_status='up' THEN 1 ELSE 0 END) as up, SUM(CASE WHEN uptime_status='down' THEN 1 ELSE 0 END) as down FROM sites").first<{ total: number; up: number; down: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status IN ('unpaid','closed','invoiced') THEN 1 ELSE 0 END) as open_cnt FROM invoices WHERE is_deleted=0").first<{ total: number; open_cnt: number }>(),
+    c.env.DB.prepare("SELECT SUM(CASE WHEN is_billable=1 AND billed_invoice_id IS NULL THEN 1 ELSE 0 END) as unbilled FROM transactions").first<{ unbilled: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) as active FROM clients WHERE status='active'").first<{ active: number }>(),
+  ]);
+
+  const list = procs.results || [];
+  const total = list.length || 1;
+  const autopilot = list.filter((p) => p.autonomy === 'autopilot' && p.status === 'live').length;
+  const approval = list.filter((p) => p.autonomy === 'approval' && p.status === 'live').length;
+  const planned = list.filter((p) => p.status === 'planned').length;
+  // Weighted autonomy score: autopilot=100%, 1-click approval=65%, manual/planned=0%
+  const autonomyScore = Math.round(((autopilot * 1.0 + approval * 0.65) / total) * 100);
+
+  return c.json({
+    autonomy: {
+      score: autonomyScore,
+      total: list.length,
+      autopilot,
+      approval,
+      planned,
+    },
+    liveTelemetry: {
+      activeClients: clientsQ?.active ?? 0,
+      invoicesTotal: invQ?.total ?? 0,
+      openInvoices: invQ?.open_cnt ?? 0,
+      unbilledPassThroughs: txQ?.unbilled ?? 0,
+      sitesTotal: sitesQ?.total ?? 0,
+      sitesUp: sitesQ?.up ?? 0,
+      sitesDown: sitesQ?.down ?? 0,
+      leadsAudited: leadsQ?.total ?? 0,
+      leadsWaitingApproval: leadsQ?.waiting ?? 0,
+      leadsSent: leadsQ?.sent ?? 0,
+    },
+    processes: list,
+    updatedAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/ecosystem/sync', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const body = await c.req.json<{ processes: Array<Record<string, unknown>> }>();
+  const items = Array.isArray(body.processes) ? body.processes : [];
+  let synced = 0;
+  for (const p of items) {
+    const key = String(p.process_key || '').trim();
+    if (!key) continue;
+    await c.env.DB.prepare(`
+      INSERT INTO ecosystem_processes (process_key, department, name, tool_stack, autonomy, status, schedule, n8n_workflow_id, notes, last_synced_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ON CONFLICT(process_key) DO UPDATE SET
+        department=excluded.department, name=excluded.name, tool_stack=excluded.tool_stack,
+        autonomy=excluded.autonomy, status=excluded.status, schedule=excluded.schedule,
+        n8n_workflow_id=excluded.n8n_workflow_id, notes=excluded.notes,
+        last_synced_at=datetime('now'), updated_at=datetime('now')
+    `)
+      .bind(
+        key,
+        String(p.department || 'operations'),
+        String(p.name || key),
+        String(p.tool_stack || ''),
+        String(p.autonomy || 'planned'),
+        String(p.status || 'planned'),
+        String(p.schedule || ''),
+        String(p.n8n_workflow_id || ''),
+        String(p.notes || '')
+      )
+      .run();
+    synced++;
+  }
+  return c.json({ ok: true, synced });
+});
+
 export default app;
