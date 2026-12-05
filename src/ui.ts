@@ -721,41 +721,41 @@ function renderFlowSvg(t, a) {
     arrow('M 442 65 L 480 65', '#10b981', 'upsert', 461, 58) +
     box(482, 28, 195, 74, 'Leads Approval Queue', 'BDG Hub v2 · Brevo sales@', '#10b981', (t.leadsWaitingApproval || 0) + ' waiting · ' + (t.leadsSent || 0) + ' sent') +
     arrow('M 677 65 L 715 65', '#10b981', 'won', 696, 58) +
-    box(717, 28, 200, 74, 'Clients &amp; Edge Invoices', 'Unpaid→Closed→Invoiced→Paid', '#10b981', (t.activeClients || 0) + ' clients · ' + (t.invoicesTotal || 0) + ' inv') +
+    box(717, 28, 200, 74, 'Clients & Edge Invoices', 'Unpaid→Closed→Invoiced→Paid', '#10b981', (t.activeClients || 0) + ' clients · ' + (t.invoicesTotal || 0) + ' inv') +
     arrow('M 917 65 L 955 65', '#10b981', 'pay', 936, 58) +
-    box(957, 28, 210, 74, 'Bank &amp; Revenue Ledger', 'Citi · Zelle · Mercury/Relay ACH', '#10b981', '2026 Rev: ' + fmt(t.revenue2026)) +
+    box(957, 28, 210, 74, 'Bank & Revenue Ledger', 'Citi · Zelle · Mercury/Relay ACH', '#10b981', '2026 Rev: ' + fmt(t.revenue2026)) +
 
     // Track 2: Expenses & Pass-Through Loop (AMBER)
     '<text x="12" y="142" fill="#f59e0b" font-size="11" font-weight="700" letter-spacing="0.06em">2. EXPENSES, PASS-THROUGHS &amp; TAX LEDGER LOOP</text>' +
-    box(12, 152, 210, 74, 'Expense Alerts &amp; Bills', 'Chase Visa · Namecheap · Koushik', '#f59e0b', 'Auto-categorized') +
+    box(12, 152, 210, 74, 'Expense Alerts & Bills', 'Chase Visa · Namecheap · Koushik', '#f59e0b', 'Auto-categorized') +
     arrow('M 222 189 L 270 189', '#f59e0b', 'parse', 246, 182) +
     box(272, 152, 210, 74, 'Finance Bridge (bootpie)', 'n8n 10:30 PM + $27.25/mo Home', '#f59e0b', 'Deduplicated API') +
     arrow('M 482 189 L 530 189', '#f59e0b', 'POST', 506, 182) +
     box(532, 152, 210, 74, 'BDG Hub D1 Ledger', 'Single Source of Truth', '#f59e0b', '2026 Exp: ' + fmt(t.expenses2026)) +
     arrow('M 742 189 L 790 189', '#f59e0b', 'flag', 766, 182) +
-    box(792, 152, 180, 74, 'Billable Pass-Throughs', 'Client Domains &amp; SSLs', '#f59e0b', (t.unbilledPassThroughs || 0) + ' queued to bill') +
+    box(792, 152, 180, 74, 'Billable Pass-Throughs', 'Client Domains & SSLs', '#f59e0b', (t.unbilledPassThroughs || 0) + ' queued to bill') +
     // Feedback arrow from Billable Pass-Throughs UP into Clients & Edge Invoices!
     arrow('M 845 152 L 845 106', '#f59e0b', 'auto-invoice', 882, 132) +
     arrow('M 972 189 L 1005 189', '#f59e0b', 'sync', 988, 182) +
-    box(1007, 152, 160, 74, 'Sheet &amp; CSV Backup', 'Google Sheet + AX86/Pi', '#f59e0b', 'Tax-ready') +
+    box(1007, 152, 160, 74, 'Sheet & CSV Backup', 'Google Sheet + AX86/Pi', '#f59e0b', 'Tax-ready') +
 
     // Track 3: Hosting, Uptime & SSL Operations (BLUE)
     '<text x="12" y="268" fill="#3b82f6" font-size="11" font-weight="700" letter-spacing="0.06em">3. SITES, HOSTING, SSL &amp; UPTIME AUTOPILOT</text>' +
     box(12, 278, 235, 74, '22 Maintained Domains', '17 Namecheap cPanel · 3 Core · 2 App', '#3b82f6', (t.sitesUp || 0) + ' up · ' + (t.sitesDown || 0) + ' legacy/down') +
     arrow('M 247 315 L 295 315', '#3b82f6', '5m / 6h', 271, 308) +
-    box(297, 278, 235, 74, 'Uptime &amp; SSL Auto-Renew', 'bootpie n8n + Free Let&apos;s Encrypt', '#3b82f6', 'Saves ~$130/yr SSLs') +
+    box(297, 278, 235, 74, 'Uptime & SSL Auto-Renew', "bootpie n8n + Free Let's Encrypt", '#3b82f6', 'Saves ~$130/yr SSLs') +
     arrow('M 532 315 L 580 315', '#3b82f6', 'PATCH', 556, 308) +
     box(582, 278, 250, 74, 'BDG Hub Sites Registry', 'Live Status · TLS Expiry · CDN', '#3b82f6', 'Auto-updated 6h') +
     arrow('M 832 315 L 880 315', '#3b82f6', 'Phase 3', 856, 308) +
-    box(882, 278, 285, 74, 'AI Incident &amp; Koushik Handoff', 'Cloudflare CDN · Speed · Imunify360', '#3b82f6', 'Target: +$3k/yr profit') +
+    box(882, 278, 285, 74, 'AI Incident & Koushik Handoff', 'Cloudflare CDN · Speed · Imunify360', '#3b82f6', 'Target: +$3k/yr profit') +
 
     // Track 4: Inbox Spam, Backups & AI Context Vault (PURPLE)
     '<text x="12" y="394" fill="#a855f7" font-size="11" font-weight="700" letter-spacing="0.06em">4. INBOX TRIAGE, SECURITY &amp; SELF-UPDATING AI BRAIN</text>' +
-    box(12, 404, 235, 74, 'Inbound Mail &amp; Forms', 'info@ · Gmail · WP Contact Form 7', '#a855f7', 'Every 3 min IMAP') +
+    box(12, 404, 235, 74, 'Inbound Mail & Forms', 'info@ · Gmail · WP Contact Form 7', '#a855f7', 'Every 3 min IMAP') +
     arrow('M 247 441 L 295 441', '#a855f7', 'Gemini', 271, 434) +
     box(297, 404, 235, 74, 'AI Spam Triage Agents', 'BDG Filter + Scotty Filter (Live)', '#a855f7', 'Zero cold pitch noise') +
     arrow('M 532 441 L 580 441', '#a855f7', 'sync', 556, 434) +
-    box(582, 404, 250, 74, 'Security, Vault &amp; Backups', 'AX86 Drive · GitHub Vault · Bitwarden', '#a855f7', 'Zero secrets in Git') +
+    box(582, 404, 250, 74, 'Security, Vault & Backups', 'AX86 Drive · GitHub Vault · Bitwarden', '#a855f7', 'Zero secrets in Git') +
     arrow('M 832 441 L 880 441', '#a855f7', '6h sync', 856, 434) +
     box(882, 404, 285, 74, 'Living Ecosystem Map', 'Auto-discovers bootpie n8n workflows', '#a855f7', 'Autonomy: ' + (a.score || 0) + '% -> 100%') +
     '</svg>';
