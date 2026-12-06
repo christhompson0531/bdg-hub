@@ -3,10 +3,14 @@ export function renderDashboardHtml(opts: {
   appName: string;
   username: string;
   role: 'admin' | 'director' | 'partner' | 'associate';
+  actualRole?: 'admin' | 'director' | 'partner' | 'associate';
+  isPreview?: boolean;
   avatarUrl?: string;
   stagingMode: boolean;
   stagingTestEmail: string;
 }): string {
+  const canViewFinance = opts.role === 'admin' || opts.role === 'director';
+  const isRealAdmin = (opts.actualRole || opts.role) === 'admin';
   const escHtml = (s: string) =>
     String(s ?? '')
       .replace(/&/g, '&amp;')
@@ -225,10 +229,14 @@ export function renderDashboardHtml(opts: {
   <div class="nav-group">Command Center</div>
   <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
   <a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
-  <div class="nav-group">Growth &amp; Finance</div>
+  <div class="nav-group">${canViewFinance ? 'Growth &amp; Finance' : 'Growth'}</div>
   <a class="nav-btn" href="/leads" data-tab="leads" onclick="return navTo('leads', this, event)">Leads &amp; Outreach</a>
-  <a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
-  <a class="nav-btn" href="/ledger" data-tab="ledger" onclick="return navTo('ledger', this, event)">Financial Ledger</a>
+  ${
+    canViewFinance
+      ? `<a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
+  <a class="nav-btn" href="/ledger" data-tab="ledger" onclick="return navTo('ledger', this, event)">Financial Ledger</a>`
+      : ''
+  }
   <div class="nav-group">CRM &amp; Workspace</div>
   <a class="nav-btn" href="/clients" data-tab="clients" onclick="return navTo('clients', this, event)">Projects &amp; Clients</a>
   <a class="nav-btn" href="/inquiries" data-tab="inquiries" onclick="return navTo('inquiries', this, event)">Inquiries</a>
@@ -260,21 +268,35 @@ export function renderDashboardHtml(opts: {
 </aside>
 
 <main>
+  ${
+    opts.isPreview
+      ? `<div class="alert alert-warn no-print" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <span><strong>Role Preview Active:</strong> Viewing as <strong>${escHtml(rm.label)}</strong>${canViewFinance ? '' : ' (Invoices &amp; Financial Ledger restricted)'}.</span>
+          <button class="btn btn-sm" onclick="setPreviewRole('')">Return to Admin</button>
+        </div>`
+      : ''
+  }
   <div id="toast"></div>
 
   <section id="tab-overview" class="tab active">
     <header>
-      <h1 id="dash-heading">Executive Overview (2026)</h1>
-      <div class="toolbar" style="margin:0">
+      <h1 id="dash-heading">${canViewFinance ? 'Executive Overview (2026)' : 'Workspace Overview'}</h1>
+      ${
+        canViewFinance
+          ? `<div class="toolbar" style="margin:0">
         <select id="dash-year-filter" onchange="loadDashboard()">
           <option value="2026">2026</option>
           <option value="all">All Years</option>
         </select>
         <button class="btn" onclick="openTxModal()">+ Log Expense / Revenue</button>
-      </div>
+      </div>`
+          : ''
+      }
     </header>
     <div class="grid-4" id="kpi-cards"></div>
-    <div class="split">
+    ${
+      canViewFinance
+        ? `<div class="split">
       <div class="card">
         <h3 style="margin-bottom:12px;font-size:15px;">Upcoming Recurring Billing</h3>
         <table><thead><tr><th>Client</th><th>Cadence</th><th>Next Due</th><th>Est.</th></tr></thead><tbody id="upcoming-body"></tbody></table>
@@ -283,7 +305,9 @@ export function renderDashboardHtml(opts: {
         <h3 id="dash-cat-heading" style="margin-bottom:12px;font-size:15px;">2026 Expenses by Category</h3>
         <table><thead><tr><th>Category</th><th>Entries</th><th>Total</th></tr></thead><tbody id="cat-body"></tbody></table>
       </div>
-    </div>
+    </div>`
+        : `<div class="card" style="color:var(--muted);font-size:13px">Financial reporting, Invoices, and Financial Ledger are restricted to <strong>Director</strong> and <strong>Admin</strong> roles.</div>`
+    }
   </section>
 
   <section id="tab-ecosystem" class="tab">
@@ -572,7 +596,9 @@ export function renderDashboardHtml(opts: {
       </table>
     </div>
     <div class="split">
-      <div class="card" style="overflow-x:auto">
+      ${
+        canViewFinance
+          ? `<div class="card" style="overflow-x:auto">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
           <h3 style="font-size:15px">2026 Contractor &amp; Team Payouts</h3>
           <button class="btn btn-sm btn-ghost" onclick="openTxModal()">+ Log Payout</button>
@@ -581,7 +607,9 @@ export function renderDashboardHtml(opts: {
           <thead><tr><th>Date</th><th>Description</th><th>Source</th><th>Amount</th></tr></thead>
           <tbody id="emp-payouts-body"></tbody>
         </table>
-      </div>
+      </div>`
+          : ''
+      }
       <div style="display:flex;flex-direction:column;gap:16px">
         <div class="card" style="overflow-x:auto">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
@@ -852,10 +880,25 @@ export function renderDashboardHtml(opts: {
             <input id="set-admin-avatar" placeholder="https://.../avatar.jpg" />
           </div>
         </div>
-        <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;padding-top:6px">
-          <span>Account Level: <strong style="color:var(--amber)">Admin</strong> · Full System Access</span>
+        <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;padding-top:6px;gap:10px;flex-wrap:wrap">
+          <span>Account Level: <strong style="color:var(--amber)">${escHtml(rm.label)}</strong> · ${canViewFinance ? 'Finance &amp; Operations Access' : 'Operations Only (No Finance)'}</span>
           <a href="/logout" style="color:var(--red);text-decoration:none;font-weight:600">Sign Out Session</a>
         </div>
+        ${
+          isRealAdmin
+            ? `<div class="form-group" style="margin-top:12px;margin-bottom:0;padding-top:12px;border-top:1px solid var(--border)">
+                <label>Test Role Permissions (Admin Preview)</label>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <select id="preview-role-select" onchange="setPreviewRole(this.value)">
+                    <option value=""${!opts.isPreview ? ' selected' : ''}>Admin — Full Access (Default)</option>
+                    <option value="director"${opts.isPreview && opts.role === 'director' ? ' selected' : ''}>Director — Finance Allowed</option>
+                    <option value="partner"${opts.isPreview && opts.role === 'partner' ? ' selected' : ''}>Partner — No Invoices / Ledger</option>
+                    <option value="associate"${opts.isPreview && opts.role === 'associate' ? ' selected' : ''}>Associate — No Invoices / Ledger</option>
+                  </select>
+                </div>
+              </div>`
+            : ''
+        }
       </div>
 
       <div class="card">
@@ -1287,12 +1330,12 @@ let _reapplyingSearch = false;
 });
 
 let APP_BIZ_NAME = ${JSON.stringify(opts.businessName || 'Bootstrap Digital Group')};
+const CAN_VIEW_FINANCE = ${canViewFinance ? 'true' : 'false'};
 const VALID_TABS = {
   overview: 'Overview',
   ecosystem: 'Ecosystem Map',
   leads: 'Leads & Outreach',
-  invoices: 'Invoices',
-  ledger: 'Financial Ledger',
+  ...(CAN_VIEW_FINANCE ? { invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
   clients: 'Projects & Clients',
   inquiries: 'Inquiries',
   applicants: 'Applicants',
@@ -1303,6 +1346,16 @@ const VALID_TABS = {
   vault: 'Secret Vault',
   settings: 'Company Settings',
 };
+
+async function setPreviewRole(role) {
+  const res = await fetch('/api/auth/preview-role', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role }),
+  });
+  if (res.ok) window.location.reload();
+  else toast('Failed to switch role preview', false);
+}
 
 function isStandaloneOrigin() {
   const p = window.location.pathname;
@@ -1325,6 +1378,10 @@ function navTo(name, el, ev) {
 }
 
 function showTab(name, btn, pushUrl = false) {
+  if (!CAN_VIEW_FINANCE && (name === 'invoices' || name === 'ledger')) {
+    toast('Access restricted: Invoices & Financial Ledger require Director or Admin role.', false);
+    name = 'overview';
+  }
   if (!VALID_TABS[name]) name = 'overview';
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
@@ -1379,11 +1436,18 @@ async function loadDashboard() {
   const sel = document.getElementById('dash-year-filter');
   const year = sel ? sel.value : '2026';
   const d = await fetch('/api/dashboard?year=' + encodeURIComponent(year)).then(r => r.json());
+  const k = d.kpis;
+  if (!d.canViewFinance) {
+    document.getElementById('kpi-cards').innerHTML = [
+      { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue' },
+      { l: 'Sites Down', v: k.sitesDown, s: k.sitesDown ? 'Needs attention' : 'All healthy', c: k.sitesDown ? 'red' : 'green' },
+    ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+    return;
+  }
   if (d.availableYears) populateYearSelect('dash-year-filter', d.availableYears, year);
   const yrLabel = year === 'all' ? 'All-Time' : year;
   document.getElementById('dash-heading').textContent = 'Executive Overview (' + yrLabel + ')';
   document.getElementById('dash-cat-heading').textContent = yrLabel + ' Expenses by Category';
-  const k = d.kpis;
   document.getElementById('kpi-cards').innerHTML = [
     { l: yrLabel + ' Revenue', v: fmt(k.revenue), s: k.revenueCount + ' deposits', c: 'green' },
     { l: yrLabel + ' Expenses', v: fmt(k.expenses), s: 'Contractors: ' + fmt(k.contractorTotal), c: 'amber' },
@@ -2589,18 +2653,22 @@ async function loadEmployees() {
   lastEmpData = d;
   const k = d.kpis || {};
   const rc = k.roleCounts || {};
-  document.getElementById('emp-kpi-cards').innerHTML = [
+  const empCards = [
     { l: 'Active Team', v: k.activeTeam || 0, s: (rc.director || 0) + ' dir · ' + (rc.partner || 0) + ' partners · ' + (rc.associate || 0) + ' assoc · ' + (k.inactiveTeam || 0) + ' inactive', c: 'blue' },
-    { l: '2026 Contractor Spend', v: fmt(k.contractorTotal), s: (k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of 2026 rev', c: 'amber' },
+    ...(d.canViewFinance ? [{ l: '2026 Contractor Spend', v: fmt(k.contractorTotal), s: (k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of 2026 rev', c: 'amber' }] : []),
     { l: 'Hiring Pipeline', v: k.realApplicants || 0, s: (k.applicantsNew || 0) + ' new · ' + (k.applicantsReviewing || 0) + ' reviewing · ' + (k.applicantsHired || 0) + ' hired', c: 'green' },
     { l: 'Managed Workload', v: (k.activeClients || 0) + ' Clients', s: (k.sitesUp || 0) + '/' + (k.sitesTotal || 0) + ' sites up' + (k.sitesDown ? ' · ' + k.sitesDown + ' down' : ''), c: k.sitesDown ? 'amber' : 'green' },
-  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+  ];
+  document.getElementById('emp-kpi-cards').innerHTML = empCards.map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
   renderEmpRoster();
 
-  document.getElementById('emp-payouts-body').innerHTML = (d.contractorPayouts || []).map(p =>
-    '<tr><td style="white-space:nowrap">' + esc(p.tx_date) + '</td><td>' + esc(p.description) + '</td><td>' + esc(p.payment_source || '—') + '</td><td><strong>' + fmt(p.amount) + '</strong></td></tr>'
-  ).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:16px">No contractor payouts logged for 2026.</td></tr>';
+  const payoutsEl = document.getElementById('emp-payouts-body');
+  if (payoutsEl) {
+    payoutsEl.innerHTML = (d.contractorPayouts || []).map(p =>
+      '<tr><td style="white-space:nowrap">' + esc(p.tx_date) + '</td><td>' + esc(p.description) + '</td><td>' + esc(p.payment_source || '—') + '</td><td><strong>' + fmt(p.amount) + '</strong></td></tr>'
+    ).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:16px">No contractor payouts logged for 2026.</td></tr>';
+  }
 
   document.getElementById('emp-apps-body').innerHTML = (d.recentApplicants || []).map(a =>
     '<tr><td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + '</div></td>' +
@@ -2801,6 +2869,9 @@ if (isStandaloneOrigin() && window.location.pathname === '/') {
   history.replaceState({ tab: _initTab }, '', '/' + _initTab);
 }
 showTab(_initTab, null, false);
+if (new URLSearchParams(window.location.search).get('denied') === 'finance') {
+  toast('Access restricted: Invoices & Financial Ledger require Director or Admin role.', false);
+}
 </script>
 </body>
 </html>`;

@@ -99,6 +99,71 @@ async function signSession(secret: string, payload: string): Promise<string> {
   return `${payload}.${hex}`;
 }
 
+type AppRole = 'associate' | 'partner' | 'director' | 'admin';
+const ROLE_RANK: Record<AppRole, number> = { associate: 1, partner: 2, director: 3, admin: 4 };
+
+function normalizeRole(r: unknown): AppRole {
+  const s = String(r || '').toLowerCase().trim();
+  if (s === 'admin' || s === 'director' || s === 'partner' || s === 'associate') return s;
+  return 'associate';
+}
+
+function parseSessionParts(cookieHeader: string): { username: string; role: AppRole; issuedAt: number } | null {
+  const m = cookieHeader.match(/(?:^|;\s*)bdg_session=([^;]+)/);
+  if (!m) return null;
+  const val = decodeURIComponent(m[1]);
+  const dot = val.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const payload = val.slice(0, dot);
+  const parts = payload.split(':');
+  if (parts.length === 2) {
+    return { username: parts[0] || 'admin', role: 'admin', issuedAt: Number(parts[1] || 0) };
+  }
+  if (parts.length >= 3) {
+    return { username: parts[0] || 'admin', role: normalizeRole(parts[1]), issuedAt: Number(parts[2] || 0) };
+  }
+  return null;
+}
+
+async function resolveRequestRole(
+  req: Request,
+  env: AppEnv
+): Promise<{ username: string; actualRole: AppRole; effectiveRole: AppRole; isPreview: boolean }> {
+  const auth = req.headers.get('Authorization') || '';
+  const apiToken = env.API_TOKEN?.trim();
+  if (apiToken && auth.startsWith('Bearer ') && timingSafeMatch(auth.slice(7).trim(), apiToken)) {
+    return { username: 'automation', actualRole: 'admin', effectiveRole: 'admin', isPreview: false };
+  }
+  const cookie = req.headers.get('Cookie') || '';
+  const sess = parseSessionParts(cookie);
+  let username = sess?.username || 'admin';
+  let actualRole: AppRole = sess?.role || 'admin';
+
+  // If signed in as a team member email, always enforce their live D1 role immediately
+  if (username.includes('@')) {
+    const member = await env.DB.prepare('SELECT role, status FROM team_members WHERE LOWER(email) = ?')
+      .bind(username.toLowerCase())
+      .first<{ role: string; status: string }>();
+    if (member) {
+      actualRole = normalizeRole(member.role);
+    }
+  }
+
+  let effectiveRole: AppRole = actualRole;
+  let isPreview = false;
+  if (actualRole === 'admin') {
+    const pm = cookie.match(/(?:^|;\s*)bdg_preview_role=([^;]+)/);
+    if (pm) {
+      const pr = decodeURIComponent(pm[1]).trim();
+      if (pr === 'director' || pr === 'partner' || pr === 'associate') {
+        effectiveRole = pr;
+        isPreview = true;
+      }
+    }
+  }
+  return { username, actualRole, effectiveRole, isPreview };
+}
+
 async function verifySessionCookie(cookieHeader: string, secret: string): Promise<boolean> {
   const m = cookieHeader.match(/(?:^|;\s*)bdg_session=([^;]+)/);
   if (!m) return false;
@@ -106,9 +171,8 @@ async function verifySessionCookie(cookieHeader: string, secret: string): Promis
   const dot = val.lastIndexOf('.');
   if (dot <= 0) return false;
   const payload = val.slice(0, dot);
-  const parts = payload.split(':');
-  const issuedAt = Number(parts[1] || 0);
-  if (!issuedAt || Date.now() - issuedAt > 2592000 * 1000) return false;
+  const parsed = parseSessionParts(cookieHeader);
+  if (!parsed || !parsed.issuedAt || Date.now() - parsed.issuedAt > 2592000 * 1000) return false;
   const expected = await signSession(secret, payload);
   return timingSafeMatch(val, expected);
 }
@@ -368,6 +432,7 @@ app.post('/login', async (c) => {
 app.get('/logout', () => {
   const headers = new Headers({ Location: '/login', 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', 'bdg_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   headers.append('Set-Cookie', 'bdg_logged_out=1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000');
   return new Response(null, { status: 302, headers });
 });
@@ -412,6 +477,41 @@ app.use('*', async (c, next) => {
   }
   const target = safeNextPath(c.req.path);
   return c.redirect(target !== '/' ? `/login?next=${encodeURIComponent(target)}` : '/login');
+});
+
+// Enforce Director-and-above RBAC on Invoices & Financial Ledger (both UI routes & API endpoints)
+app.use('*', async (c, next) => {
+  const p = c.req.path;
+  const isFinanceApi =
+    p === '/api/invoices' ||
+    p.startsWith('/api/invoices/') ||
+    p === '/api/transactions' ||
+    p.startsWith('/api/transactions/');
+  const isFinancePage = p === '/invoices' || p === '/ledger';
+  if (!isFinanceApi && !isFinancePage) return next();
+
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) {
+    if (isFinanceApi) {
+      return c.json({ error: 'Access denied: Director or Admin role required for Invoices and Financial Ledger.' }, 403);
+    }
+    return c.redirect('/overview?denied=finance');
+  }
+  return next();
+});
+
+// Admin-only role preview switcher (lets Admin verify Partner/Director/Associate restrictions live)
+app.post('/api/auth/preview-role', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ctx.actualRole !== 'admin') return c.json({ error: 'Admin access required' }, 403);
+  const { role } = await c.req.json<{ role?: string }>();
+  const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  if (role === 'director' || role === 'partner' || role === 'associate') {
+    headers.append('Set-Cookie', `bdg_preview_role=${role}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=86400`);
+    return new Response(JSON.stringify({ ok: true, previewRole: role }), { status: 200, headers });
+  }
+  headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  return new Response(JSON.stringify({ ok: true, previewRole: null }), { status: 200, headers });
 });
 
 function timingSafeMatch(a: string, b: string): boolean {
@@ -467,23 +567,28 @@ function getSessionUsername(cookieHeader: string): string {
   return user || 'admin';
 }
 
-const buildDashboardHtml = async (env: AppEnv, cookieHeader = '') => {
-  const cs = await getCompanySettings(env.DB, env);
-  const sessUser = getSessionUsername(cookieHeader);
+const buildDashboardHtml = async (env: AppEnv, req: Request) => {
+  const [cs, ctx] = await Promise.all([getCompanySettings(env.DB, env), resolveRequestRole(req, env)]);
+  const displayUser =
+    ctx.actualRole === 'admin' && cs.admin_display_name && cs.admin_display_name !== 'admin'
+      ? cs.admin_display_name
+      : ctx.username;
   return renderDashboardHtml({
     businessName: cs.company_name,
     appName: cs.tagline || 'Cakeboot v2.0 by BDG',
-    username: cs.admin_display_name && cs.admin_display_name !== 'admin' ? cs.admin_display_name : sessUser,
-    role: 'admin',
+    username: displayUser,
+    role: ctx.effectiveRole,
+    actualRole: ctx.actualRole,
+    isPreview: ctx.isPreview,
     avatarUrl: cs.admin_avatar_url || env.USER_AVATAR_URL || '',
     stagingMode: env.STAGING_MODE === 'true',
     stagingTestEmail: env.STAGING_TEST_EMAIL || 'test@example.com',
   });
 };
 
-app.get('/', async (c) => c.html(await buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
+app.get('/', async (c) => c.html(await buildDashboardHtml(c.env, c.req.raw)));
 for (const route of APP_ROUTES) {
-  app.get(`/${route}`, async (c) => c.html(await buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
+  app.get(`/${route}`, async (c) => c.html(await buildDashboardHtml(c.env, c.req.raw)));
 }
 
 app.get('/api/health', async (c) => {
@@ -492,6 +597,8 @@ app.get('/api/health', async (c) => {
 
 // === Dashboard KPIs ===
 app.get('/api/dashboard', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const canViewFinance = ROLE_RANK[ctx.effectiveRole] >= ROLE_RANK.director;
   const year = c.req.query('year') || '2026';
   const dateLike = year === 'all' ? '%' : `${year}-%`;
   const [rev, exp, contractor, unpaid, billable, siteStats, upcoming, byCat, yearsRes] = await Promise.all([
@@ -525,25 +632,26 @@ app.get('/api/dashboard', async (c) => {
 
   return c.json({
     year,
-    availableYears: (yearsRes.results || []).map((r: Record<string, unknown>) => String(r.y)),
+    canViewFinance,
+    availableYears: canViewFinance ? (yearsRes.results || []).map((r: Record<string, unknown>) => String(r.y)) : [],
     kpis: {
-      revenue,
-      revenueCount: rev?.cnt ?? 0,
-      expenses,
-      expenseCount: exp?.cnt ?? 0,
-      net,
-      marginPct,
-      contractorTotal: Number((contractor?.total ?? 0).toFixed(2)),
-      unpaidCount: unpaid?.cnt ?? 0,
-      unpaidTotal: Number((unpaid?.total ?? 0).toFixed(2)),
-      unbilledPassThroughCount: billable?.cnt ?? 0,
-      unbilledPassThroughTotal: Number((billable?.total ?? 0).toFixed(2)),
+      revenue: canViewFinance ? revenue : 0,
+      revenueCount: canViewFinance ? (rev?.cnt ?? 0) : 0,
+      expenses: canViewFinance ? expenses : 0,
+      expenseCount: canViewFinance ? (exp?.cnt ?? 0) : 0,
+      net: canViewFinance ? net : 0,
+      marginPct: canViewFinance ? marginPct : 0,
+      contractorTotal: canViewFinance ? Number((contractor?.total ?? 0).toFixed(2)) : 0,
+      unpaidCount: canViewFinance ? (unpaid?.cnt ?? 0) : 0,
+      unpaidTotal: canViewFinance ? Number((unpaid?.total ?? 0).toFixed(2)) : 0,
+      unbilledPassThroughCount: canViewFinance ? (billable?.cnt ?? 0) : 0,
+      unbilledPassThroughTotal: canViewFinance ? Number((billable?.total ?? 0).toFixed(2)) : 0,
       sitesTotal: siteStats?.total ?? 0,
       sitesCloudflareCdn: siteStats?.cf_cdn ?? 0,
       sitesDown: siteStats?.down ?? 0,
     },
-    upcomingBilling: upcoming.results,
-    expensesByCategory: byCat.results,
+    upcomingBilling: canViewFinance ? upcoming.results : [],
+    expensesByCategory: canViewFinance ? byCat.results : [],
   });
 });
 
@@ -1850,6 +1958,8 @@ app.patch('/api/settings', async (c) => {
 
 // === Employee & Workforce Dashboard (cross-department aggregation) ===
 app.get('/api/employee-dashboard', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const canViewFinance = ROLE_RANK[ctx.effectiveRole] >= ROLE_RANK.director;
   const year = c.req.query('year') || '2026';
   const [teamRes, contractorTotalRes, revenueTotalRes, contractorTxsRes, appCountsRes, recentAppsRes, clientRes, siteRes, serviceRes] =
     await Promise.all([
@@ -1928,13 +2038,14 @@ app.get('/api/employee-dashboard', async (c) => {
 
   return c.json({
     year,
+    canViewFinance,
     kpis: {
       activeTeam: roleCounts.active,
       inactiveTeam: roleCounts.inactive,
       roleCounts,
-      contractorTotal,
-      contractorPayoutCount: contractorTotalRes?.cnt ?? 0,
-      contractorPctOfRev,
+      contractorTotal: canViewFinance ? contractorTotal : 0,
+      contractorPayoutCount: canViewFinance ? (contractorTotalRes?.cnt ?? 0) : 0,
+      contractorPctOfRev: canViewFinance ? contractorPctOfRev : 0,
       realApplicants: Number(appCountsRes?.new_cnt ?? 0) + Number(appCountsRes?.reviewing_cnt ?? 0) + Number(appCountsRes?.hired_cnt ?? 0),
       applicantsNew: Number(appCountsRes?.new_cnt ?? 0),
       applicantsReviewing: Number(appCountsRes?.reviewing_cnt ?? 0),
@@ -1945,9 +2056,11 @@ app.get('/api/employee-dashboard', async (c) => {
       sitesDown: Number(siteRes?.down_cnt ?? 0),
     },
     team,
-    contractorPayouts: contractorTxsRes.results || [],
+    contractorPayouts: canViewFinance ? (contractorTxsRes.results || []) : [],
     recentApplicants: recentAppsRes.results || [],
-    activeClients: clientRes.results || [],
+    activeClients: (clientRes.results || []).map((cl: Record<string, unknown>) =>
+      canViewFinance ? cl : { ...cl, recurring_amount: 0 }
+    ),
     serviceCoverage: serviceRes.results || [],
   });
 });
