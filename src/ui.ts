@@ -104,7 +104,8 @@ export function renderDashboardHtml(opts: {
   [data-theme="light"] .btn-ghost:hover { background: #cbd5e1; }
   .sidebar-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); flex-shrink: 0; }
   .user-card { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
-  .user-ident { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; position: relative; cursor: default; }
+  .user-ident { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; position: relative; cursor: pointer; padding: 2px 4px 2px 2px; border-radius: 7px; transition: background .12s; }
+  .user-ident:hover { background: var(--surface-2); }
   .avatar-wrap { position: relative; width: 34px; height: 34px; flex-shrink: 0; }
   .avatar-circle { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, #2563eb, #7c3aed); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1.5px solid var(--border); letter-spacing: .03em; }
   .avatar-circle img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -250,7 +251,7 @@ export function renderDashboardHtml(opts: {
   <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>
   <div class="sidebar-foot">
     <div class="user-card">
-      <div class="user-ident tip tip-l" data-tip="${rm.tip}" tabindex="0">
+      <div class="user-ident tip tip-l" data-tip="${rm.tip} · Click to change password" tabindex="0" role="button" onclick="openPasswordModal()" onkeydown="if(event.key==='Enter'||event.key===' ')openPasswordModal()">
         <div class="avatar-wrap">
           <div class="avatar-circle" id="sidebar-avatar">${avatarInner}</div>
           <span class="role-emblem" style="background:${rm.bg};color:${rm.fg}" aria-label="${rm.label}">${rm.svg}</span>
@@ -882,7 +883,10 @@ export function renderDashboardHtml(opts: {
         </div>
         <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;padding-top:6px;gap:10px;flex-wrap:wrap">
           <span>Account Level: <strong style="color:var(--amber)">${escHtml(rm.label)}</strong> · ${canViewFinance ? 'Finance &amp; Operations Access' : 'Operations Only (No Finance)'}</span>
-          <a href="/logout" style="color:var(--red);text-decoration:none;font-weight:600">Sign Out Session</a>
+          <div style="display:flex;gap:12px;align-items:center">
+            <button type="button" class="btn btn-sm btn-ghost" onclick="openPasswordModal()">Change Password</button>
+            <a href="/logout" style="color:var(--red);text-decoration:none;font-weight:600">Sign Out Session</a>
+          </div>
         </div>
         ${
           isRealAdmin
@@ -1170,6 +1174,36 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
+<!-- Change Admin Password Modal -->
+<div class="modal-bg" id="password-modal">
+  <div class="modal" style="max-width:440px">
+    <h2 style="font-size:18px;margin-bottom:6px;">Change Admin Password</h2>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:14px;">Stored as PBKDF2-SHA256 (100k rounds). Changing your password immediately signs out all other devices.</p>
+    <div class="form-group">
+      <label>Current Password</label>
+      <input id="pw-current" type="password" autocomplete="current-password" placeholder="Enter current password" />
+    </div>
+    <div class="form-group">
+      <label style="display:flex;justify-content:space-between;align-items:center">
+        <span>New Password (min 10 chars)</span>
+        <span style="display:flex;gap:10px">
+          <a href="#" onclick="togglePwVisibility();return false" id="pw-vis-link" style="color:var(--muted);font-size:11px;text-decoration:none">Show</a>
+          <a href="#" onclick="genAdminPassword();return false" style="color:var(--accent);font-size:11px;text-decoration:none">Generate Strong</a>
+        </span>
+      </label>
+      <input id="pw-new" type="password" autocomplete="new-password" placeholder="Enter new strong password" />
+    </div>
+    <div class="form-group">
+      <label>Confirm New Password</label>
+      <input id="pw-confirm" type="password" autocomplete="new-password" placeholder="Re-enter new password" />
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px;">
+      <button class="btn btn-ghost" onclick="closeModal('password-modal')">Cancel</button>
+      <button class="btn" onclick="submitPasswordChange()">Update Password</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add Transaction Modal -->
 <div class="modal-bg" id="tx-modal">
   <div class="modal">
@@ -1355,6 +1389,58 @@ async function setPreviewRole(role) {
   });
   if (res.ok) window.location.reload();
   else toast('Failed to switch role preview', false);
+}
+
+function openPasswordModal() {
+  document.getElementById('pw-current').value = '';
+  document.getElementById('pw-new').value = '';
+  document.getElementById('pw-confirm').value = '';
+  ['pw-new', 'pw-confirm'].forEach(id => { document.getElementById(id).type = 'password'; });
+  const link = document.getElementById('pw-vis-link');
+  if (link) link.textContent = 'Show';
+  document.getElementById('password-modal').classList.add('open');
+  setTimeout(() => document.getElementById('pw-current').focus(), 40);
+}
+
+function togglePwVisibility() {
+  const el = document.getElementById('pw-new');
+  const next = el.type === 'password' ? 'text' : 'password';
+  document.getElementById('pw-new').type = next;
+  document.getElementById('pw-confirm').type = next;
+  document.getElementById('pw-vis-link').textContent = next === 'text' ? 'Hide' : 'Show';
+}
+
+function genAdminPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_';
+  const arr = new Uint8Array(20);
+  crypto.getRandomValues(arr);
+  const pw = [...arr].map(b => chars[b % chars.length]).join('');
+  document.getElementById('pw-new').value = pw;
+  document.getElementById('pw-confirm').value = pw;
+  document.getElementById('pw-new').type = 'text';
+  document.getElementById('pw-confirm').type = 'text';
+  document.getElementById('pw-vis-link').textContent = 'Hide';
+}
+
+async function submitPasswordChange() {
+  const current_password = document.getElementById('pw-current').value;
+  const new_password = document.getElementById('pw-new').value;
+  const confirm_password = document.getElementById('pw-confirm').value;
+  if (!current_password || !new_password) { toast('Please fill in current and new password', false); return; }
+  if (new_password.length < 10) { toast('New password must be at least 10 characters', false); return; }
+  if (new_password !== confirm_password) { toast('New passwords do not match', false); return; }
+  const res = await fetch('/api/auth/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ current_password, new_password, confirm_password }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    closeModal('password-modal');
+    toast('Admin password updated! All other sessions have been signed out.');
+  } else {
+    toast(d.error || 'Failed to update password', false);
+  }
 }
 
 function isStandaloneOrigin() {

@@ -381,14 +381,53 @@ ${
   );
 });
 
+async function hashPasswordPbkdf2(password: string): Promise<string> {
+  const iterations = 100000;
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyMat = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, keyMat, 256);
+  return `pbkdf2_sha256$${iterations}$${uint8ToBase64(salt)}$${uint8ToBase64(new Uint8Array(bits))}`;
+}
+
+async function verifyPasswordPbkdf2(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return false;
+  const iterations = Number(parts[1]);
+  if (!iterations || iterations < 10000 || iterations > 200000) return false;
+  const salt = Uint8Array.from(atob(parts[2]), (ch) => ch.charCodeAt(0));
+  const expectedB64 = parts[3];
+  const keyMat = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, keyMat, 256);
+  const actualB64 = uint8ToBase64(new Uint8Array(bits));
+  return timingSafeMatch(actualB64, expectedB64);
+}
+
+async function getAdminAuthSecrets(db: D1Database, env: AppEnv): Promise<{ hash: string; fallback: string; sessionSecret: string }> {
+  const fallback = env.ADMIN_PASSWORD?.trim() || '';
+  const row = await db.prepare('SELECT admin_password_hash FROM company_settings WHERE id = 1').first<{ admin_password_hash?: string }>();
+  const hash = (row?.admin_password_hash || '').trim();
+  const base = fallback || env.VAULT_ENCRYPTION_KEY?.trim() || '';
+  const sessionSecret = hash ? `${base}:${hash.slice(-20)}` : base;
+  return { hash, fallback, sessionSecret };
+}
+
+async function verifyAdminPassword(candidate: string, db: D1Database, env: AppEnv): Promise<boolean> {
+  if (!candidate) return false;
+  const { hash, fallback } = await getAdminAuthSecrets(db, env);
+  if (hash) return verifyPasswordPbkdf2(candidate, hash);
+  if (fallback) return timingSafeMatch(candidate, fallback);
+  return false;
+}
+
 app.post('/login', async (c) => {
-  const adminPass = c.env.ADMIN_PASSWORD?.trim();
+  const { hash, fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
   const form = await c.req.parseBody();
   const nextPath = safeNextPath(String(form.next || '/'));
   const nextQs = nextPath !== '/' ? `&next=${encodeURIComponent(nextPath)}` : '';
-  if (!adminPass) return c.redirect(nextPath);
+  if (!hash && !fallback) return c.redirect(nextPath);
 
-  const rateKey = await getAuthRateKey(c.req.raw, adminPass);
+  const rateSecret = fallback || sessionSecret;
+  const rateKey = await getAuthRateKey(c.req.raw, rateSecret);
   const state = await getAuthAttemptState(c.env.DB, rateKey);
   if (state.wait_sec > 0) {
     return new Response(null, {
@@ -405,7 +444,7 @@ app.post('/login', async (c) => {
   if (state.failed_count >= 2) {
     const chToken = String(form.ch_token || '');
     const chAnswer = String(form.ch_answer || '');
-    const chOk = await verifyLoginChallenge(adminPass, chToken, chAnswer);
+    const chOk = await verifyLoginChallenge(rateSecret, chToken, chAnswer);
     if (!chOk) {
       await new Promise((r) => setTimeout(r, 450));
       await recordAuthFailure(c.env.DB, rateKey);
@@ -415,9 +454,9 @@ app.post('/login', async (c) => {
 
   const user = String(form.username || '').trim();
   const pass = String(form.password || '');
-  if (user === 'admin' && pass && timingSafeMatch(pass, adminPass)) {
+  if (user === 'admin' && (await verifyAdminPassword(pass, c.env.DB, c.env))) {
     await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
-    const token = await signSession(adminPass, `admin:${Date.now()}`);
+    const token = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
     const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
     headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
     headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
@@ -448,25 +487,25 @@ app.use('*', async (c, next) => {
   ) {
     return next();
   }
-  const adminPass = c.env.ADMIN_PASSWORD?.trim();
+  const { hash, fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
   const apiToken = c.env.API_TOKEN?.trim();
-  if (!adminPass && !apiToken) return next(); // local dev without auth secrets
+  if (!hash && !fallback && !apiToken) return next(); // local dev without auth secrets
 
   const auth = c.req.header('Authorization') || '';
   if (apiToken && auth.startsWith('Bearer ')) {
     const token = auth.slice(7).trim();
     if (token && timingSafeMatch(token, apiToken)) return next();
   }
-  if (adminPass) {
+  if (sessionSecret) {
     const cookie = c.req.header('Cookie') || '';
-    if (cookie && (await verifySessionCookie(cookie, adminPass))) return next();
+    if (cookie && (await verifySessionCookie(cookie, sessionSecret))) return next();
     const loggedOut = /(?:^|;\s*)bdg_logged_out=1(?:;|$)/.test(cookie);
     if (!loggedOut && auth.startsWith('Basic ')) {
       try {
         const decoded = atob(auth.slice(6).trim());
         const idx = decoded.indexOf(':');
         const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
-        if (pass && timingSafeMatch(pass, adminPass)) return next();
+        if (pass && (await verifyAdminPassword(pass, c.env.DB, c.env))) return next();
       } catch {
         // fall through
       }
@@ -498,6 +537,37 @@ app.use('*', async (c, next) => {
     return c.redirect('/overview?denied=finance');
   }
   return next();
+});
+
+// Admin-only password rotation (stores PBKDF2-SHA256 hash in D1 & revokes old sessions)
+app.post('/api/auth/change-password', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ctx.actualRole !== 'admin') return c.json({ error: 'Admin access required' }, 403);
+  const b = await c.req.json<{ current_password?: string; new_password?: string; confirm_password?: string }>();
+  const cur = String(b.current_password || '');
+  const nextPw = String(b.new_password || '');
+  const confirm = String(b.confirm_password || '');
+
+  if (!(await verifyAdminPassword(cur, c.env.DB, c.env))) {
+    return c.json({ error: 'Current password is incorrect.' }, 400);
+  }
+  if (nextPw.length < 10) {
+    return c.json({ error: 'New password must be at least 10 characters long.' }, 400);
+  }
+  if (nextPw !== confirm) {
+    return c.json({ error: 'New password and confirmation do not match.' }, 400);
+  }
+
+  const newHash = await hashPasswordPbkdf2(nextPw);
+  await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
+    .bind(newHash)
+    .run();
+
+  const { sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const newToken = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
+  const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(newToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+  return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 });
 
 // Admin-only role preview switcher (lets Admin verify Partner/Director/Associate restrictions live)
