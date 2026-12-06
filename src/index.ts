@@ -293,21 +293,125 @@ app.get('/favicon.ico', () =>
   })
 );
 
+function authPageShell(title: string, businessName: string, subtitle: string, bodyHtml: string, scriptHtml = ''): string {
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>${escapeHtml(title)}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<style>
+  :root{--bg:#0b1120;--card:#111827;--border:#263348;--text:#f1f5f9;--muted:#94a3b8;--accent:#3b82f6;--surface2:#1e293b}
+  @media(prefers-color-scheme:light){:root{--bg:#f1f5f9;--card:#fff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb;--surface2:#e2e8f0}}
+  *{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px;width:100%;max-width:400px}
+  h1{font-size:20px;margin-bottom:4px}p.sub{font-size:13px;color:var(--muted);margin-bottom:18px}
+  label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
+  .lbl-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+  .lbl-row label{margin-bottom:0}
+  .link{color:var(--accent);font-size:12px;text-decoration:none;font-weight:500;cursor:pointer;background:none;border:none;padding:0;width:auto}
+  .link:hover{text-decoration:underline}
+  input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;margin-bottom:14px}
+  button.primary{width:100%;padding:10px;border:none;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+  button.primary:disabled{opacity:.45;cursor:not-allowed}
+  button.secondary{width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--text);font-size:13.5px;font-weight:600;cursor:pointer}
+  button.secondary:hover{background:var(--surface2)}
+  .divider{display:flex;align-items:center;gap:10px;margin:16px 0;color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.06em}
+  .divider::before,.divider::after{content:'';flex:1;height:1px;background:var(--border)}
+  .err{background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#f87171;padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:14px;line-height:1.45}
+  .ok{background:rgba(16,185,129,.14);border:1px solid rgba(16,185,129,.4);color:#34d399;padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:14px;line-height:1.45}
+  .ch-box{background:rgba(59,130,246,.08);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px}
+  .ch-box input{margin-bottom:0}
+  .hidden{display:none}
+</style></head><body><div class="box">
+<h1>${escapeHtml(businessName)}</h1><p class="sub">${escapeHtml(subtitle)}</p>
+${bodyHtml}
+</div>${scriptHtml}</body></html>`;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function generateUrlSafeToken(byteLen = 32): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLen));
+  return uint8ToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function resolveAuthEmailTarget(
+  emailRaw: string,
+  purpose: 'magic_login' | 'password_reset',
+  env: AppEnv
+): Promise<{ email: string; username: string; role: AppRole; isAdminEmail: boolean } | null> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  const cs = await getCompanySettings(env.DB, env);
+  const adminEmails = new Set(
+    [cs.billing_email, env.SENDER_EMAIL, env.STAGING_TEST_EMAIL]
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (adminEmails.has(email)) {
+    return { email, username: 'admin', role: 'admin', isAdminEmail: true };
+  }
+  if (purpose === 'magic_login') {
+    const member = await env.DB.prepare("SELECT email, name, role FROM team_members WHERE LOWER(email) = ? AND status = 'active'")
+      .bind(email)
+      .first<{ email: string; name: string; role: string }>();
+    if (member) {
+      return { email: member.email.toLowerCase(), username: member.email.toLowerCase(), role: normalizeRole(member.role), isAdminEmail: false };
+    }
+  }
+  return null;
+}
+
+async function sendAuthEmailViaBrevo(
+  env: AppEnv,
+  opts: { toEmail: string; subject: string; htmlContent: string; textContent: string }
+): Promise<boolean> {
+  const apiKey = env.BREVO_API_KEY?.trim();
+  if (!apiKey) return false;
+  const cs = await getCompanySettings(env.DB, env);
+  const senderEmail = env.SENDER_EMAIL || cs.billing_email || 'info@bootstrapdigitalgroup.com';
+  const senderName = env.SENDER_NAME || cs.company_name || 'Bootstrap Digital Group';
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { name: senderName, email: senderEmail },
+      to: [{ email: opts.toEmail }],
+      subject: opts.subject,
+      htmlContent: opts.htmlContent,
+      textContent: opts.textContent,
+    }),
+  });
+  return res.ok;
+}
+
 // Public login & logout routes
 app.get('/login', async (c) => {
   const err = c.req.query('err') || '';
+  const sent = c.req.query('sent') || '';
+  const mode = c.req.query('mode') || 'password';
   const nextPath = safeNextPath(c.req.query('next'));
   const cs = await getCompanySettings(c.env.DB, c.env);
   const businessName = cs.company_name;
   const appName = cs.tagline || 'Cakeboot v2.0 by BDG';
-  const adminPass = c.env.ADMIN_PASSWORD?.trim() || '';
-  const rateKey = await getAuthRateKey(c.req.raw, adminPass);
+  const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const rateSecret = fallback || sessionSecret;
+  const rateKey = await getAuthRateKey(c.req.raw, rateSecret);
   const state = await getAuthAttemptState(c.env.DB, rateKey);
-  const needChallenge = Boolean(adminPass) && state.failed_count >= 2;
-  const challenge = needChallenge ? await createLoginChallenge(adminPass) : null;
+  const needChallenge = Boolean(rateSecret) && state.failed_count >= 2;
+  const challenge = needChallenge ? await createLoginChallenge(rateSecret) : null;
 
   let banner = '';
-  if (state.wait_sec > 0) {
+  if (sent === 'magic') {
+    banner = `<div class="ok">If that email matches an authorized account, a 15-minute single-use sign-in link has been sent. Check your inbox!</div>`;
+  } else if (sent === 'reset') {
+    banner = `<div class="ok">If that email matches an admin account, a 15-minute password reset link has been sent. Check your inbox!</div>`;
+  } else if (err === 'ratelimit') {
+    banner = `<div class="err">Too many email requests. Please wait 15 minutes before requesting another link.</div>`;
+  } else if (err === 'token') {
+    banner = `<div class="err">That sign-in or reset link is invalid, expired, or has already been used. Request a fresh link below.</div>`;
+  } else if (state.wait_sec > 0) {
     banner = `<div class="err" id="lock-banner">Too many failed attempts (${state.failed_count}). Please wait <strong id="lock-cd">${state.wait_sec}</strong>s before trying again.</div>`;
   } else if (err === 'challenge') {
     banner = `<div class="err">Incorrect security check answer. Please try again.</div>`;
@@ -317,45 +421,69 @@ app.get('/login', async (c) => {
     banner = `<div class="err">Invalid username or password.${extra}</div>`;
   }
 
-  return c.html(
-    `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Sign In — ${escapeHtml(appName)}</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-<style>
-  :root{--bg:#0b1120;--card:#111827;--border:#263348;--text:#f1f5f9;--muted:#94a3b8;--accent:#3b82f6}
-  @media(prefers-color-scheme:light){:root{--bg:#f1f5f9;--card:#fff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}}
-  *{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-  .box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px;width:100%;max-width:390px}
-  h1{font-size:20px;margin-bottom:4px}p{font-size:13px;color:var(--muted);margin-bottom:18px}
-  label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
-  input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;margin-bottom:14px}
-  button{width:100%;padding:10px;border:none;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  .err{background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#f87171;padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:14px;line-height:1.45}
-  .ch-box{background:rgba(59,130,246,.08);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px}
-  .ch-box input{margin-bottom:0}
-</style></head><body><div class="box">
-<h1>${escapeHtml(businessName)}</h1><p>${escapeHtml(appName)} · Sign In</p>
-${banner}
-<form method="POST" action="/login">
-  <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
-  <label for="u">Username</label><input id="u" name="username" value="admin" required autocomplete="username"/>
-  <label for="p">Password</label><input id="p" name="password" type="password" required autocomplete="current-password" autofocus/>
-  ${
-    challenge
-      ? `<div class="ch-box">
-           <label for="ch">${escapeHtml(challenge.question)}</label>
-           <input type="hidden" name="ch_token" value="${escapeHtml(challenge.token)}"/>
-           <input id="ch" name="ch_answer" inputmode="numeric" required placeholder="Enter number" autocomplete="off"/>
-         </div>`
-      : ''
-  }
-  <button type="submit" id="submit-btn"${state.wait_sec > 0 ? ' disabled' : ''}>${state.wait_sec > 0 ? `Locked (${state.wait_sec}s)` : 'Sign In'}</button>
-</form></div>
+  const bodyHtml = `${banner}
+<div id="pane-password"${mode !== 'password' ? ' class="hidden"' : ''}>
+  <form method="POST" action="/login">
+    <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
+    <label for="u">Username</label><input id="u" name="username" value="admin" required autocomplete="username"/>
+    <div class="lbl-row">
+      <label for="p">Password</label>
+      <button type="button" class="link" onclick="switchPane('reset')">Forgot password?</button>
+    </div>
+    <input id="p" name="password" type="password" required autocomplete="current-password" autofocus/>
+    ${
+      challenge
+        ? `<div class="ch-box">
+             <label for="ch">${escapeHtml(challenge.question)}</label>
+             <input type="hidden" name="ch_token" value="${escapeHtml(challenge.token)}"/>
+             <input id="ch" name="ch_answer" inputmode="numeric" required placeholder="Enter number" autocomplete="off"/>
+           </div>`
+        : ''
+    }
+    <button type="submit" class="primary" id="submit-btn"${state.wait_sec > 0 ? ' disabled' : ''}>${state.wait_sec > 0 ? `Locked (${state.wait_sec}s)` : 'Sign In'}</button>
+  </form>
+  <div class="divider">or</div>
+  <button type="button" class="secondary" onclick="switchPane('magic')">Sign in with Email Link</button>
+</div>
+
+<div id="pane-magic"${mode !== 'magic' ? ' class="hidden"' : ''}>
+  <form method="POST" action="/auth/request-link">
+    <input type="hidden" name="purpose" value="magic_login"/>
+    <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
+    <label for="m-email">Work Email Address</label>
+    <input id="m-email" name="email" type="email" required placeholder="you@company.com" autocomplete="email"/>
+    <button type="submit" class="primary">Send One-Time Sign-In Link</button>
+  </form>
+  <div style="text-align:center;margin-top:14px">
+    <button type="button" class="link" onclick="switchPane('password')">&larr; Back to password sign in</button>
+  </div>
+</div>
+
+<div id="pane-reset"${mode !== 'reset' ? ' class="hidden"' : ''}>
+  <form method="POST" action="/auth/request-link">
+    <input type="hidden" name="purpose" value="password_reset"/>
+    <label for="r-email">Admin Email Address</label>
+    <input id="r-email" name="email" type="email" required placeholder="info@bootstrapdigitalgroup.com" autocomplete="email"/>
+    <button type="submit" class="primary">Send Password Reset Link</button>
+  </form>
+  <div style="text-align:center;margin-top:14px">
+    <button type="button" class="link" onclick="switchPane('password')">&larr; Back to password sign in</button>
+  </div>
+</div>`;
+
+  const scriptHtml = `<script>
+function switchPane(name) {
+  ['password','magic','reset'].forEach(p => {
+    const el = document.getElementById('pane-' + p);
+    if (el) el.classList.toggle('hidden', p !== name);
+  });
+  const focusId = name === 'magic' ? 'm-email' : name === 'reset' ? 'r-email' : 'p';
+  const f = document.getElementById(focusId);
+  if (f) f.focus();
+}
 ${
   state.wait_sec > 0
-    ? `<script>
-(function(){
+    ? `(function(){
   let rem = ${state.wait_sec};
   const cd = document.getElementById('lock-cd');
   const btn = document.getElementById('submit-btn');
@@ -371,14 +499,223 @@ ${
     if (cd) cd.textContent = String(rem);
     if (btn) btn.textContent = 'Locked (' + rem + 's)';
   }, 1000);
-})();
-</script>`
+})();`
     : ''
 }
-</body></html>`,
-    200,
-    { 'Cache-Control': 'no-store' }
-  );
+</script>`;
+
+  return c.html(authPageShell(`Sign In — ${appName}`, businessName, `${appName} · Sign In`, bodyHtml, scriptHtml), 200, {
+    'Cache-Control': 'no-store',
+  });
+});
+
+app.post('/auth/request-link', async (c) => {
+  const form = await c.req.parseBody();
+  const purpose = String(form.purpose || '') === 'password_reset' ? 'password_reset' : 'magic_login';
+  const email = String(form.email || '').trim().toLowerCase();
+  const nextPath = safeNextPath(String(form.next || '/'));
+
+  const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const ipKey = `emailreq:${await getAuthRateKey(c.req.raw, fallback || sessionSecret)}`;
+  const now = Math.floor(Date.now() / 1000);
+  const rl = await c.env.DB.prepare('SELECT failed_count, last_attempt_at FROM auth_attempts WHERE key = ?')
+    .bind(ipKey)
+    .first<{ failed_count: number; last_attempt_at: number }>();
+  const recentCount = rl && now - Number(rl.last_attempt_at || 0) < 900 ? Number(rl.failed_count || 0) : 0;
+  if (recentCount >= 3) {
+    return c.redirect(`/login?err=ratelimit&mode=${purpose === 'password_reset' ? 'reset' : 'magic'}`);
+  }
+  await c.env.DB.prepare(
+    `INSERT INTO auth_attempts (key, failed_count, locked_until, last_attempt_at) VALUES (?, ?, 0, ?)
+     ON CONFLICT(key) DO UPDATE SET failed_count = excluded.failed_count, last_attempt_at = excluded.last_attempt_at`
+  )
+    .bind(ipKey, recentCount + 1, now)
+    .run();
+
+  const target = await resolveAuthEmailTarget(email, purpose, c.env);
+  if (target) {
+    const rawToken = generateUrlSafeToken(32);
+    const tokenHash = await sha256Hex(rawToken);
+    const expiresAt = now + 900; // 15 minutes
+    await c.env.DB.prepare(
+      `INSERT INTO auth_tokens (token_hash, purpose, email, username, role, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(tokenHash, purpose, target.email, target.username, target.role, expiresAt, now)
+      .run();
+
+    const origin = new URL(c.req.url).origin;
+    const cs = await getCompanySettings(c.env.DB, c.env);
+    const isStagingNonAdmin = c.env.STAGING_MODE === 'true' && !target.isAdminEmail && Boolean(c.env.STAGING_TEST_EMAIL);
+    const deliverTo = isStagingNonAdmin ? String(c.env.STAGING_TEST_EMAIL) : target.email;
+    const stagingPrefix = isStagingNonAdmin ? `[STAGING for ${target.email}] ` : '';
+
+    if (purpose === 'magic_login') {
+      const link = `${origin}/auth/verify?token=${encodeURIComponent(rawToken)}${nextPath !== '/' ? `&next=${encodeURIComponent(nextPath)}` : ''}`;
+      await sendAuthEmailViaBrevo(c.env, {
+        toEmail: deliverTo,
+        subject: `${stagingPrefix}Your one-time sign-in link — ${cs.company_name}`,
+        textContent: `Click to sign in to ${cs.company_name} (${cs.tagline}):\n\n${link}\n\nThis single-use link expires in 15 minutes. If you did not request it, you can safely ignore this email.`,
+        htmlContent: `<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#0f172a">
+          <h2 style="margin:0 0 8px">${escapeHtml(cs.company_name)}</h2>
+          <p style="color:#475569;font-size:14px;margin:0 0 18px">Sign in to ${escapeHtml(cs.tagline)} as <strong>${escapeHtml(target.username)}</strong> (${escapeHtml(target.role)}):</p>
+          <p style="margin:0 0 20px"><a href="${link}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px">Sign In Now</a></p>
+          <p style="color:#64748b;font-size:12px;line-height:1.5">This single-use link expires in <strong>15 minutes</strong>. If you did not request it, you can safely ignore this email.</p>
+        </div>`,
+      });
+    } else {
+      const link = `${origin}/auth/reset?token=${encodeURIComponent(rawToken)}`;
+      await sendAuthEmailViaBrevo(c.env, {
+        toEmail: deliverTo,
+        subject: `${stagingPrefix}Reset your admin password — ${cs.company_name}`,
+        textContent: `Reset your ${cs.company_name} admin password:\n\n${link}\n\nThis single-use link expires in 15 minutes. If you did not request a password reset, ignore this email.`,
+        htmlContent: `<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#0f172a">
+          <h2 style="margin:0 0 8px">${escapeHtml(cs.company_name)}</h2>
+          <p style="color:#475569;font-size:14px;margin:0 0 18px">A password reset was requested for your admin account. Click below to choose a new password:</p>
+          <p style="margin:0 0 20px"><a href="${link}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px">Reset Password</a></p>
+          <p style="color:#64748b;font-size:12px;line-height:1.5">This single-use link expires in <strong>15 minutes</strong> and will sign out all other active sessions once completed.</p>
+        </div>`,
+      });
+    }
+  }
+
+  return c.redirect(`/login?sent=${purpose === 'password_reset' ? 'reset' : 'magic'}&mode=${purpose === 'password_reset' ? 'reset' : 'magic'}`);
+});
+
+// Magic link confirmation page (POST consumes token so email link-scanners cannot burn single-use tokens)
+app.get('/auth/verify', async (c) => {
+  const token = String(c.req.query('token') || '').trim();
+  const nextPath = safeNextPath(c.req.query('next'));
+  if (!token) return c.redirect('/login?err=token');
+  const tokenHash = await sha256Hex(token);
+  const now = Math.floor(Date.now() / 1000);
+  const row = await c.env.DB.prepare(
+    "SELECT email, username, role, expires_at, used_at FROM auth_tokens WHERE token_hash = ? AND purpose = 'magic_login'"
+  )
+    .bind(tokenHash)
+    .first<{ email: string; username: string; role: string; expires_at: number; used_at: number | null }>();
+  if (!row || row.used_at !== null || row.expires_at < now) {
+    return c.redirect('/login?err=token');
+  }
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const bodyHtml = `<p style="font-size:13.5px;color:var(--muted);margin-bottom:18px;line-height:1.5">Signing in as <strong style="color:var(--text)">${escapeHtml(row.username)}</strong> (${escapeHtml(row.role)}).</p>
+<form method="POST" action="/auth/verify">
+  <input type="hidden" name="token" value="${escapeHtml(token)}"/>
+  <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
+  <button type="submit" class="primary">Complete Sign-In</button>
+</form>`;
+  return c.html(authPageShell(`Verify Sign-In — ${cs.company_name}`, cs.company_name, `${cs.tagline} · Email Sign-In`, bodyHtml), 200, {
+    'Cache-Control': 'no-store',
+  });
+});
+
+app.post('/auth/verify', async (c) => {
+  const form = await c.req.parseBody();
+  const token = String(form.token || '').trim();
+  const nextPath = safeNextPath(String(form.next || '/'));
+  if (!token) return c.redirect('/login?err=token');
+  const tokenHash = await sha256Hex(token);
+  const now = Math.floor(Date.now() / 1000);
+  const row = await c.env.DB.prepare(
+    "SELECT email, username, role, expires_at, used_at FROM auth_tokens WHERE token_hash = ? AND purpose = 'magic_login'"
+  )
+    .bind(tokenHash)
+    .first<{ email: string; username: string; role: string; expires_at: number; used_at: number | null }>();
+  if (!row || row.used_at !== null || row.expires_at < now) {
+    return c.redirect('/login?err=token');
+  }
+  const upd = await c.env.DB.prepare('UPDATE auth_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL')
+    .bind(now, tokenHash)
+    .run();
+  if (upd.meta.changes === 0) return c.redirect('/login?err=token');
+
+  const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const rateKey = await getAuthRateKey(c.req.raw, fallback || sessionSecret);
+  await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
+
+  const role = normalizeRole(row.role);
+  const sessToken = await signSession(sessionSecret, `${row.username}:${role}:${Date.now()}`);
+  const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
+  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+  headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  return new Response(null, { status: 302, headers });
+});
+
+app.get('/auth/reset', async (c) => {
+  const token = String(c.req.query('token') || '').trim();
+  const err = c.req.query('err') || '';
+  if (!token) return c.redirect('/login?err=token');
+  const tokenHash = await sha256Hex(token);
+  const now = Math.floor(Date.now() / 1000);
+  const row = await c.env.DB.prepare(
+    "SELECT email, expires_at, used_at FROM auth_tokens WHERE token_hash = ? AND purpose = 'password_reset'"
+  )
+    .bind(tokenHash)
+    .first<{ email: string; expires_at: number; used_at: number | null }>();
+  if (!row || row.used_at !== null || row.expires_at < now) {
+    return c.redirect('/login?err=token');
+  }
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const errHtml =
+    err === 'short'
+      ? '<div class="err">Password must be at least 10 characters long.</div>'
+      : err === 'mismatch'
+        ? '<div class="err">Passwords do not match.</div>'
+        : '';
+  const bodyHtml = `${errHtml}
+<form method="POST" action="/auth/reset">
+  <input type="hidden" name="token" value="${escapeHtml(token)}"/>
+  <label for="np">New Admin Password (min 10 chars)</label>
+  <input id="np" name="new_password" type="password" minlength="10" required autocomplete="new-password" autofocus/>
+  <label for="cp">Confirm New Password</label>
+  <input id="cp" name="confirm_password" type="password" minlength="10" required autocomplete="new-password"/>
+  <button type="submit" class="primary">Set New Password &amp; Sign In</button>
+</form>`;
+  return c.html(authPageShell(`Reset Password — ${cs.company_name}`, cs.company_name, `${cs.tagline} · Set New Admin Password`, bodyHtml), 200, {
+    'Cache-Control': 'no-store',
+  });
+});
+
+app.post('/auth/reset', async (c) => {
+  const form = await c.req.parseBody();
+  const token = String(form.token || '').trim();
+  const newPw = String(form.new_password || '');
+  const confirmPw = String(form.confirm_password || '');
+  if (!token) return c.redirect('/login?err=token');
+  if (newPw.length < 10) return c.redirect(`/auth/reset?token=${encodeURIComponent(token)}&err=short`);
+  if (newPw !== confirmPw) return c.redirect(`/auth/reset?token=${encodeURIComponent(token)}&err=mismatch`);
+
+  const tokenHash = await sha256Hex(token);
+  const now = Math.floor(Date.now() / 1000);
+  const row = await c.env.DB.prepare(
+    "SELECT email, expires_at, used_at FROM auth_tokens WHERE token_hash = ? AND purpose = 'password_reset'"
+  )
+    .bind(tokenHash)
+    .first<{ email: string; expires_at: number; used_at: number | null }>();
+  if (!row || row.used_at !== null || row.expires_at < now) {
+    return c.redirect('/login?err=token');
+  }
+  const upd = await c.env.DB.prepare('UPDATE auth_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL')
+    .bind(now, tokenHash)
+    .run();
+  if (upd.meta.changes === 0) return c.redirect('/login?err=token');
+
+  const newHash = await hashPasswordPbkdf2(newPw);
+  await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
+    .bind(newHash)
+    .run();
+
+  const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const rateKey = await getAuthRateKey(c.req.raw, fallback || sessionSecret);
+  await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
+
+  const sessToken = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
+  const headers = new Headers({ Location: '/overview', 'Cache-Control': 'no-store' });
+  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+  headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  return new Response(null, { status: 302, headers });
 });
 
 async function hashPasswordPbkdf2(password: string): Promise<string> {
@@ -482,6 +819,9 @@ app.use('*', async (c, next) => {
     c.req.path === '/api/health' ||
     c.req.path === '/login' ||
     c.req.path === '/logout' ||
+    c.req.path === '/auth/request-link' ||
+    c.req.path === '/auth/verify' ||
+    c.req.path === '/auth/reset' ||
     c.req.path === '/favicon.svg' ||
     c.req.path === '/favicon.ico'
   ) {
