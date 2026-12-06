@@ -454,8 +454,15 @@ export function renderDashboardHtml(opts: {
       </div>
     </header>
     <div class="grid-4" id="emp-kpi-cards"></div>
-    <h3 style="font-size:14px;color:var(--heading-accent);text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px">Team Directory (Live from Partners &amp; Team)</h3>
-    <div class="emp-grid" id="emp-roster-grid"></div>
+    <div class="card" style="overflow-x:auto;margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h3 style="font-size:15px">Team Directory <span style="font-size:12px;font-weight:500;color:var(--muted)">· Live from Partners &amp; Team</span></h3>
+      </div>
+      <table>
+        <thead><tr><th>Member</th><th>Role</th><th>Contact</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody id="emp-roster-body"></tbody>
+      </table>
+    </div>
     <div class="split">
       <div class="card" style="overflow-x:auto">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
@@ -1722,31 +1729,23 @@ function renderEmpRoster() {
   if (!lastEmpData) return;
   const role = document.getElementById('emp-role-filter').value;
   const list = (lastEmpData.team || []).filter(m => role === 'all' || m.role === role);
-  document.getElementById('emp-roster-grid').innerHTML = list.map(m => {
+  document.getElementById('emp-roster-body').innerHTML = list.map(m => {
     teamCache[m.id] = m;
     const rb = roleBadgeStyle(m.role);
-    const loc = [m.city, m.state].filter(Boolean).join(', ');
-    return '<div class="emp-card">' +
-      '<div class="emp-head">' +
-        '<div class="avatar-wrap">' +
-          '<div class="avatar-circle">' + esc(initialsOf(m.name)) + '</div>' +
-          '<span class="role-emblem tip tip-l" style="background:' + rb.bg + ';color:#fff;font-size:9px" data-tip="' + esc(rb.tip) + '">' + rb.icon + '</span>' +
-        '</div>' +
-        '<div style="min-width:0;flex:1">' +
-          '<div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(m.name) + '</div>' +
-          '<div style="font-size:11px;color:var(--muted)">' + esc(rb.label) + (loc ? ' · ' + esc(loc) : '') + '</div>' +
-        '</div>' +
-        '<span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span>' +
-      '</div>' +
-      '<div class="emp-meta">' +
-        (m.email ? '<div>' + esc(m.email) + '</div>' : '') +
-        (m.mobile ? '<div>' + esc(m.mobile) + '</div>' : '') +
-      '</div>' +
-      '<div style="display:flex;justify-content:flex-end;margin-top:auto">' +
-        '<button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button>' +
-      '</div>' +
-    '</div>';
-  }).join('') || '<div class="card" style="color:var(--muted)">No team members match this role filter.</div>';
+    const loc = [m.city, m.state].filter(Boolean).join(', ') || '—';
+    const contact = [m.email, m.mobile].filter(Boolean).join(' · ') || '—';
+    return '<tr>' +
+      '<td><div style="display:flex;align-items:center;gap:10px">' +
+        '<div class="avatar-circle" style="width:28px;height:28px;font-size:11px;flex-shrink:0">' + esc(initialsOf(m.name)) + '</div>' +
+        '<strong>' + esc(m.name) + '</strong>' +
+      '</div></td>' +
+      '<td><span class="badge tip tip-c" style="background:' + rb.bg + ';color:#fff;display:inline-flex;align-items:center;gap:4px" data-tip="' + esc(rb.tip) + '">' + rb.icon + ' ' + esc(rb.label) + '</span></td>' +
+      '<td style="font-size:12px;color:var(--text-soft)">' + esc(contact) + '</td>' +
+      '<td style="font-size:12px;color:var(--muted)">' + esc(loc) + '</td>' +
+      '<td><span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span></td>' +
+      '<td><button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button></td>' +
+    '</tr>';
+  }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:18px">No team members match this role filter.</td></tr>';
 }
 
 async function loadEmployees() {
