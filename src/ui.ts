@@ -291,10 +291,13 @@ export function renderDashboardHtml(opts: {
   </section>
 
   <section id="tab-clients" class="tab">
-    <header><h1>Projects &amp; Clients</h1></header>
+    <header>
+      <h1>Projects &amp; Clients</h1>
+      <button class="btn" onclick="openClientModal()">+ Add Project / Client</button>
+    </header>
     <div class="card" style="overflow-x:auto">
       <table>
-        <thead><tr><th>Client / Project</th><th>Status</th><th>Billing Email</th><th>Payment</th><th>Cadence</th><th>Invoices</th><th>Open Balance</th></tr></thead>
+        <thead><tr><th>Client / Project</th><th>Status</th><th>Billing Email</th><th>Payment</th><th>Cadence</th><th>Invoices</th><th>Open Balance</th><th>Actions</th></tr></thead>
         <tbody id="clients-body"></tbody>
       </table>
     </div>
@@ -519,6 +522,59 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
+<!-- Add / Edit Project & Client Modal -->
+<div class="modal-bg" id="client-modal">
+  <div class="modal">
+    <h2 id="client-modal-title" style="font-size:18px;margin-bottom:14px;">Add Project / Client</h2>
+    <input type="hidden" id="cl-id" />
+    <div class="split">
+      <div class="form-group"><label>Project / Client Name</label><input id="cl-name" placeholder="e.g. Acme Dental" /></div>
+      <div class="form-group"><label>Status</label>
+        <select id="cl-status">
+          <option value="active">Active</option>
+          <option value="retiring">Retiring</option>
+          <option value="archived">Archived</option>
+        </select>
+      </div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Billing Email</label><input type="email" id="cl-email" placeholder="billing@client.com" /></div>
+      <div class="form-group"><label>Billing CC (optional)</label><input id="cl-cc" placeholder="owner@client.com" /></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Payment Method</label>
+        <select id="cl-pay">
+          <option value="ach">ACH / Direct Deposit</option>
+          <option value="zelle">Zelle</option>
+          <option value="check">Check</option>
+          <option value="square">Square</option>
+          <option value="direct">Direct</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Billing Cadence</label>
+        <select id="cl-cadence">
+          <option value="ad_hoc">Ad-Hoc / Project</option>
+          <option value="monthly">Monthly</option>
+          <option value="every_4_months">Every 4 Months</option>
+          <option value="annual">Annual</option>
+          <option value="annual_dec">Annual (Dec)</option>
+          <option value="none">None</option>
+        </select>
+      </div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Recurring Amount ($)</label><input type="number" step="0.01" id="cl-amt" placeholder="0.00" /></div>
+      <div class="form-group"><label>Next Billing Date</label><input type="date" id="cl-next" /></div>
+    </div>
+    <div class="form-group"><label>Platform / Tech Stack</label><input id="cl-platform" placeholder="e.g. WordPress + Cloudflare, CakePHP, Custom" /></div>
+    <div class="form-group"><label>Notes</label><textarea id="cl-notes" rows="2" placeholder="Scope, retainer details, or handoff notes..."></textarea></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn btn-ghost" onclick="closeModal('client-modal')">Cancel</button>
+      <button class="btn" onclick="submitClient()">Save Project / Client</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add Transaction Modal -->
 <div class="modal-bg" id="tx-modal">
   <div class="modal">
@@ -713,14 +769,62 @@ async function submitTx() {
   else toast('Failed to save transaction', false);
 }
 
+let clientsCache = {};
+
 async function loadClients() {
   const d = await fetch('/api/clients').then(r => r.json());
-  document.getElementById('clients-body').innerHTML = (d.clients || []).map(c =>
-    '<tr><td><strong>' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform) + '</div></td>' +
-    '<td><span class="badge b-' + esc(c.status) + '">' + esc(c.status) + '</span></td>' +
-    '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(c.payment_method) + '</td><td>' + esc(c.billing_cadence) + '</td>' +
-    '<td>' + c.invoice_count + '</td><td>' + fmt(c.open_balance) + '</td></tr>'
-  ).join('');
+  clientsCache = {};
+  document.getElementById('clients-body').innerHTML = (d.clients || []).map(c => {
+    clientsCache[c.id] = c;
+    return '<tr><td><strong>' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform || '') + '</div></td>' +
+      '<td><span class="badge b-' + esc(c.status) + '">' + esc(c.status) + '</span></td>' +
+      '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(c.payment_method) + '</td><td>' + esc(c.billing_cadence) + '</td>' +
+      '<td>' + c.invoice_count + '</td><td>' + fmt(c.open_balance) + '</td>' +
+      '<td><button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button></td></tr>';
+  }).join('');
+}
+
+function openClientModal(id) {
+  const c = id ? clientsCache[id] : null;
+  document.getElementById('client-modal-title').textContent = c ? 'Edit Project / Client' : 'Add Project / Client';
+  document.getElementById('cl-id').value = c ? c.id : '';
+  document.getElementById('cl-name').value = c ? c.name : '';
+  document.getElementById('cl-status').value = c ? (c.status || 'active') : 'active';
+  document.getElementById('cl-email').value = c ? (c.billing_email || '') : '';
+  document.getElementById('cl-cc').value = c ? (c.billing_cc || '') : '';
+  document.getElementById('cl-pay').value = c ? (c.payment_method || 'ach') : 'ach';
+  document.getElementById('cl-cadence').value = c ? (c.billing_cadence || 'ad_hoc') : 'ad_hoc';
+  document.getElementById('cl-amt').value = c ? (c.recurring_amount || 0) : '';
+  document.getElementById('cl-next').value = c && c.next_billing_date ? c.next_billing_date.slice(0, 10) : '';
+  document.getElementById('cl-platform').value = c ? (c.platform || '') : '';
+  document.getElementById('cl-notes').value = c ? (c.notes || '') : '';
+  document.getElementById('client-modal').classList.add('open');
+}
+
+async function submitClient() {
+  const id = document.getElementById('cl-id').value;
+  const name = document.getElementById('cl-name').value.trim();
+  if (!name) { toast('Project / Client name is required', false); return; }
+  const payload = {
+    name,
+    status: document.getElementById('cl-status').value,
+    billing_email: document.getElementById('cl-email').value.trim(),
+    billing_cc: document.getElementById('cl-cc').value.trim(),
+    payment_method: document.getElementById('cl-pay').value,
+    billing_cadence: document.getElementById('cl-cadence').value,
+    recurring_amount: Number(document.getElementById('cl-amt').value || 0),
+    next_billing_date: document.getElementById('cl-next').value || null,
+    platform: document.getElementById('cl-platform').value.trim(),
+    notes: document.getElementById('cl-notes').value.trim(),
+  };
+  const res = await fetch(id ? ('/api/clients/' + id) : '/api/clients', {
+    method: id ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  closeModal('client-modal');
+  if (res.ok) { toast(id ? 'Project / Client updated!' : 'Project / Client added!'); loadClients(); loadDashboard(); }
+  else toast('Failed to save project / client', false);
 }
 
 async function loadSites() {
