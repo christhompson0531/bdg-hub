@@ -1943,10 +1943,11 @@ app.get('/api/invoices/:id/pdf', async (c) => {
     );
   }
 
+  const disp = c.req.query('download') === '1' ? 'attachment' : 'inline';
   return new Response(pdfBytes, {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="invoice-${invoice.invoice_no}.pdf"`,
+      'Content-Disposition': `${disp}; filename="invoice-${invoice.invoice_no}.pdf"`,
     },
   });
 });

@@ -1186,12 +1186,44 @@ export function renderDashboardHtml(opts: {
       </div>
     </div>
     <div class="form-group" style="margin-top:12px">
+      <label>Billing Address (optional, shown on PDF)</label>
+      <textarea id="ni-billing-addr" rows="2" placeholder="Client name, street address, city/state/zip"></textarea>
+    </div>
+    <div class="form-group">
       <label>Notes / Remark (shown on invoice)</label>
       <textarea id="ni-remark" rows="2" placeholder="Thank you for your business!"></textarea>
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
       <button class="btn btn-ghost" onclick="closeModal('new-invoice-modal')">Cancel</button>
       <button class="btn" id="ni-submit-btn" onclick="submitNewInvoice()">Create Invoice</button>
+    </div>
+  </div>
+</div>
+
+<!-- View Invoice Detail Modal -->
+<div class="modal-bg" id="view-invoice-modal">
+  <div class="modal" style="max-width:720px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+      <div>
+        <h2 id="vi-title" style="font-size:19px;margin-bottom:4px;">Invoice</h2>
+        <div id="vi-meta" style="font-size:12px;color:var(--muted);"></div>
+      </div>
+      <div id="vi-status-badge"></div>
+    </div>
+    <div id="vi-billing" style="font-size:12.5px;color:var(--text-soft);padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);margin-bottom:14px"></div>
+    <div style="overflow-x:auto;margin-bottom:14px">
+      <table>
+        <thead><tr><th>Date</th><th>Description</th><th>Qty</th><th>Unit Cost</th><th>Total</th></tr></thead>
+        <tbody id="vi-items-body"></tbody>
+      </table>
+    </div>
+    <div class="split" style="align-items:start;margin-bottom:14px">
+      <div id="vi-remark" style="font-size:12.5px;color:var(--muted);line-height:1.5"></div>
+      <div id="vi-totals" style="text-align:right;font-size:13px;line-height:1.8"></div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border)">
+      <div style="display:flex;gap:8px;flex-wrap:wrap" id="vi-actions"></div>
+      <button class="btn btn-ghost" onclick="closeModal('view-invoice-modal')">Close</button>
     </div>
   </div>
 </div>
@@ -1926,24 +1958,46 @@ async function loadDashboard() {
 let pendingInvClientId = null;
 
 async function loadInvoices() {
-  const year = document.getElementById('inv-year-filter').value || CURRENT_YEAR;
+  const qs = new URLSearchParams(window.location.search);
+  const yrEl = document.getElementById('inv-year-filter');
+  let year = yrEl.value || CURRENT_YEAR;
+  if (qs.get('year') && !yrEl.dataset.qsApplied) {
+    year = qs.get('year');
+    yrEl.dataset.qsApplied = '1';
+  }
   const month = document.getElementById('inv-month-filter').value || 'all';
   let clientId = document.getElementById('inv-client-filter').value || 'all';
   if (pendingInvClientId) {
     clientId = String(pendingInvClientId);
     pendingInvClientId = null;
+  } else if (qs.get('client_id') && !yrEl.dataset.cliQsApplied) {
+    clientId = String(qs.get('client_id'));
+    yrEl.dataset.cliQsApplied = '1';
   }
   const st = document.getElementById('inv-status-filter').value || 'all';
+  if (isStandaloneOrigin() && window.location.pathname.startsWith('/invoices')) {
+    const nextQs = new URLSearchParams();
+    if (clientId && clientId !== 'all') nextQs.set('client_id', clientId);
+    if (year && year !== CURRENT_YEAR) nextQs.set('year', year);
+    const nextUrl = '/invoices' + (nextQs.toString() ? ('?' + nextQs.toString()) : '');
+    if (window.location.pathname + window.location.search !== nextUrl) {
+      history.replaceState({ tab: 'invoices' }, '', nextUrl);
+    }
+  }
   const url = '/api/invoices?year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month) + '&client_id=' + encodeURIComponent(clientId) + '&status=' + encodeURIComponent(st);
   const d = await fetch(url).then(r => r.json());
   if (d.availableYears) populateYearSelect('inv-year-filter', d.availableYears, year);
   const cliSel = document.getElementById('inv-client-filter');
+  let clientLabel = '';
   if (d.clients) {
     cliSel.innerHTML = '<option value="all">All Clients</option>' +
-      d.clients.map(c => '<option value="' + c.id + '"' + (clientId === String(c.id) ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+      d.clients.map(c => {
+        if (clientId === String(c.id)) clientLabel = c.name;
+        return '<option value="' + c.id + '"' + (clientId === String(c.id) ? ' selected' : '') + '>' + esc(c.name) + '</option>';
+      }).join('');
   }
   const monthName = month === 'all' ? '' : (' · ' + document.getElementById('inv-month-filter').selectedOptions[0].textContent);
-  document.getElementById('inv-heading').textContent = 'Invoices (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
+  document.getElementById('inv-heading').textContent = 'Invoices' + (clientLabel ? ' — ' + clientLabel : '') + ' (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
 
   const s = d.summary || { totalBilled: 0, paidTotal: 0, paidCount: 0, openTotal: 0, openCount: 0, count: 0 };
   document.getElementById('inv-summary-cards').innerHTML = [
@@ -1962,9 +2016,10 @@ async function loadInvoices() {
     return '<tr><td style="white-space:nowrap">' + esc(inv.invoice_date) + '</td><td><code>' + esc(inv.invoice_no) + '</code></td><td><strong>' + esc(inv.client_name) + '</strong></td>' +
       '<td>' + fmt(inv.payable_amount) + '</td>' +
       '<td><select class="status-select b-' + esc(inv.status) + '" onchange="updateInvoiceStatus(' + inv.id + ', this.value)">' + optsHtml + '</select></td>' +
-      '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
-      '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf" target="_blank" rel="noopener noreferrer">PDF</a>' +
+      '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
+      '<button class="btn btn-sm btn-ghost" onclick="openViewInvoiceModal(' + inv.id + ')">View</button>' +
       '<button class="btn btn-sm btn-ghost" onclick="openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
+      '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf?download=1" title="Download PDF">Download</a>' +
       (canSend
         ? '<button class="btn btn-sm btn-green" onclick="openSendModal(' + inv.id + ')">Send</button>'
         : '<button class="btn btn-sm btn-ghost" disabled title="Set status to Closed before sending via Brevo">Send</button>') +
@@ -2030,6 +2085,44 @@ async function markPaid(id) {
   loadInvoices();
 }
 
+async function openViewInvoiceModal(id) {
+  const d = await fetch('/api/invoices/' + id).then(r => r.json());
+  const inv = d.invoice;
+  if (!inv) { toast('Invoice not found', false); return; }
+  const items = d.items || [];
+  document.getElementById('vi-title').textContent = 'Invoice #' + inv.invoice_no + ' — ' + inv.client_name;
+  document.getElementById('vi-meta').textContent = [
+    'Issued: ' + (inv.invoice_date || '—'),
+    inv.due_date ? ('Due: ' + inv.due_date) : '',
+    inv.sent_at ? ('Sent: ' + inv.sent_at.slice(0, 16)) : '',
+    inv.paid_at ? ('Paid: ' + inv.paid_at.slice(0, 10)) : '',
+  ].filter(Boolean).join(' · ');
+  document.getElementById('vi-status-badge').innerHTML = '<span class="badge b-' + esc(inv.status) + '">' + esc(inv.status) + '</span>';
+  document.getElementById('vi-billing').innerHTML =
+    '<strong>Bill To:</strong> ' + esc(inv.billing_address || inv.client_name) +
+    (inv.billing_email ? ('<div style="color:var(--muted);margin-top:3px">Email: ' + esc(inv.billing_email) + '</div>') : '');
+  document.getElementById('vi-items-body').innerHTML = items.map(it =>
+    '<tr><td style="white-space:nowrap;color:var(--muted)">' + esc(it.entry_date || '') + '</td>' +
+    '<td>' + esc(it.description) + '</td>' +
+    '<td>' + esc(String(it.qty)) + '</td>' +
+    '<td>' + fmt(it.unit_price) + '</td>' +
+    '<td><strong>' + fmt(it.line_total) + '</strong></td></tr>'
+  ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px">No line items.</td></tr>';
+  document.getElementById('vi-remark').innerHTML = inv.remark
+    ? ('<strong style="color:var(--text)">Notes / Remark:</strong><div style="margin-top:4px;white-space:pre-wrap">' + esc(inv.remark) + '</div>')
+    : '<span style="color:var(--muted)">No invoice notes.</span>';
+  document.getElementById('vi-totals').innerHTML =
+    '<div>Subtotal: <strong>' + fmt(inv.subtotal) + '</strong></div>' +
+    '<div>Tax (' + Number(inv.tax_rate || 0).toFixed(1) + '%): <strong>' + fmt(inv.tax_amount) + '</strong></div>' +
+    '<div style="font-size:16px;margin-top:4px">Total: <strong class="' + (inv.status === 'paid' ? 'green' : 'blue') + '">' + fmt(inv.payable_amount) + '</strong></div>';
+  document.getElementById('vi-actions').innerHTML =
+    '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf" target="_blank" rel="noopener noreferrer">Preview PDF</a>' +
+    '<a class="btn btn-sm" href="/api/invoices/' + inv.id + '/pdf?download=1">Download PDF</a>' +
+    '<button type="button" class="btn btn-sm btn-ghost" onclick="closeModal(\\'view-invoice-modal\\');openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
+    (inv.status === 'closed' ? '<button type="button" class="btn btn-sm btn-green" onclick="closeModal(\\'view-invoice-modal\\');openSendModal(' + inv.id + ')">Send via Brevo</button>' : '');
+  document.getElementById('view-invoice-modal').classList.add('open');
+}
+
 async function openNewInvoiceModal(preselectClientId) {
   const today = new Date().toISOString().slice(0, 10);
   const due = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
@@ -2040,6 +2133,7 @@ async function openNewInvoiceModal(preselectClientId) {
   document.getElementById('ni-due').value = due;
   document.getElementById('ni-status').value = 'unpaid';
   document.getElementById('ni-tax').value = '0';
+  document.getElementById('ni-billing-addr').value = '';
   document.getElementById('ni-remark').value = '';
   const d = await fetch('/api/clients').then(r => r.json());
   const sel = document.getElementById('ni-client');
@@ -2047,7 +2141,9 @@ async function openNewInvoiceModal(preselectClientId) {
   sel.innerHTML = (d.clients || []).map(c =>
     '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(c.status) + ')' : '') + '</option>'
   ).join('');
+  const activeFilterCli = document.getElementById('inv-client-filter')?.value;
   if (preselectClientId) sel.value = String(preselectClientId);
+  else if (activeFilterCli && activeFilterCli !== 'all') sel.value = String(activeFilterCli);
   document.getElementById('ni-lines').innerHTML = '';
   addInvoiceLineRow();
   recalcNewInvoice();
@@ -2074,6 +2170,7 @@ async function openEditInvoiceModal(id) {
   document.getElementById('ni-due').value = inv.due_date ? inv.due_date.slice(0, 10) : '';
   document.getElementById('ni-status').value = inv.status || 'unpaid';
   document.getElementById('ni-tax').value = String(inv.tax_rate ?? 0);
+  document.getElementById('ni-billing-addr').value = inv.billing_address || '';
   document.getElementById('ni-remark').value = inv.remark || '';
   document.getElementById('ni-lines').innerHTML = '';
   const items = invRes.items || [];
@@ -2166,6 +2263,7 @@ async function submitNewInvoice() {
       due_date: document.getElementById('ni-due').value || null,
       status: document.getElementById('ni-status').value,
       tax_rate: Number(document.getElementById('ni-tax').value || 0),
+      billing_address: document.getElementById('ni-billing-addr').value.trim(),
       remark: document.getElementById('ni-remark').value.trim(),
       items,
     }),
@@ -2319,6 +2417,7 @@ function renderClientsTable() {
       '<td>' + fmt(c.open_balance) + '</td>' +
       '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" onclick="openClientVault(' + c.id + ')">' + (c.secret_count ? (c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
       '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
+      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="viewClientInvoices(' + c.id + ')" title="View all historical invoices for this project">Invoices</button>' : '') +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-green" onclick="openNewInvoiceModal(' + c.id + ')" title="Create new invoice for this project">+ Invoice</button>' : '') +
       '<button class="btn btn-sm btn-ghost" onclick="openClientNotes(' + c.id + ')">Notes' + (c.note_count ? ' (' + c.note_count + ')' : '') + '</button>' +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button>' : '') +
@@ -2330,8 +2429,19 @@ function renderClientsTable() {
 function viewClientInvoices(clientId) {
   pendingInvClientId = clientId;
   const yrSel = document.getElementById('inv-year-filter');
-  if (yrSel) yrSel.value = 'all';
-  navTo('invoices', null, null);
+  if (yrSel) {
+    yrSel.value = 'all';
+    yrSel.dataset.qsApplied = '1';
+    yrSel.dataset.cliQsApplied = '1';
+  }
+  const mSel = document.getElementById('inv-month-filter');
+  if (mSel) mSel.value = 'all';
+  const sSel = document.getElementById('inv-status-filter');
+  if (sSel) sSel.value = 'all';
+  if (isStandaloneOrigin()) {
+    history.pushState({ tab: 'invoices' }, '', '/invoices?client_id=' + encodeURIComponent(clientId) + '&year=all');
+  }
+  showTab('invoices', null, false);
 }
 
 async function deleteClient(id) {
