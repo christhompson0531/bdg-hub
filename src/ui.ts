@@ -1547,7 +1547,7 @@ function renderVaultGroups() {
         ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.domain === 'client-wide' ? 'Client-wide / Unmanaged portal' : it.domain) + '</div>'
         : '';
       const userCell = it.username
-        ? '<code style="font-size:12px">' + esc(it.username) + '</code> <button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="copyText(' + JSON.stringify(it.username) + ', \\'Username\\')">Copy</button>'
+        ? '<code style="font-size:12px">' + esc(it.username) + '</code> <button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-val="' + esc(it.username) + '" onclick="copyText(this.dataset.val, \\'Username\\')">Copy</button>'
         : '<span style="color:var(--muted)">—</span>';
       const pwCell = it.has_password
         ? '<span id="vpw-' + it.id + '" style="font-family:ui-monospace,monospace;letter-spacing:.1em;color:var(--muted)">••••••••</span> ' +
@@ -1579,7 +1579,7 @@ function renderVaultGroups() {
         '<div><strong style="font-size:15px">' + esc(g.title) + '</strong>' +
           (g.sub ? ' <span style="font-size:12px;color:var(--muted)">· ' + esc(g.sub) + '</span>' : '') +
           ' <span class="badge b-archived" style="margin-left:6px">' + g.items.length + ' account' + (g.items.length === 1 ? '' : 's') + '</span></div>' +
-        '<button class="btn btn-sm btn-ghost" onclick="openVaultModal(null, ' + JSON.stringify(g.presetDomain) + ', ' + JSON.stringify(g.presetCustomer) + ', ' + JSON.stringify(String(g.presetClientId || '')) + ')">+ Add Account</button>' +
+        '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' +
       '</div>' +
       '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th><th>Actions</th></tr></thead><tbody>' + trs + '</tbody></table>' +
     '</div>';
@@ -1606,7 +1606,7 @@ async function showTotpCode(id) {
     wrap.innerHTML =
       '<code style="font-weight:700;font-size:13px;letter-spacing:.08em;color:' + col + '">' + esc(formatted) + '</code>' +
       '<span style="font-size:11px;color:var(--muted);min-width:22px">' + rem + 's</span>' +
-      '<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="copyText(' + JSON.stringify(code) + ', \\'2FA Code\\')">Copy</button>';
+      '<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-val="' + esc(code) + '" onclick="copyText(this.dataset.val, \\'2FA Code\\')">Copy</button>';
   };
   render();
   vaultTotpTimers[id] = setInterval(() => {
