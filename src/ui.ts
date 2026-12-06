@@ -157,6 +157,10 @@ export function renderDashboardHtml(opts: {
   .nav-btn { display: block; text-decoration: none; background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
   .nav-btn:hover { background: var(--surface-2); color: var(--text); border-left-color: var(--muted); }
   .nav-btn.active { background: var(--nav-active-bg); color: var(--nav-active-fg); border-left-color: var(--accent); font-weight: 600; }
+  .nav-btn.locked { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); opacity: 0.46; cursor: not-allowed; user-select: none; }
+  .nav-btn.locked:hover { background: transparent; color: var(--muted); border-left-color: transparent; opacity: 0.68; }
+  .nav-btn.locked::after { left: 4px; bottom: calc(100% + 6px); max-width: 196px; }
+  .nav-lock-ic { flex-shrink: 0; opacity: 0.85; }
   main { flex: 1; padding: 28px 32px; overflow-y: auto; max-width: 1400px; }
   header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 12px; flex-wrap: wrap; }
   h1 { font-size: 22px; font-weight: 700; }
@@ -270,14 +274,15 @@ export function renderDashboardHtml(opts: {
     </div>
   </div>
   <div class="nav-section" data-section="growth">
-    <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('growth')"><span>${canViewFinance ? 'Growth &amp; Finance' : 'Growth'}</span><span class="nav-chev" aria-hidden="true">▾</span></button>
+    <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('growth')"><span>Growth &amp; Finance</span><span class="nav-chev" aria-hidden="true">▾</span></button>
     <div class="nav-items">
       <a class="nav-btn" href="/leads" data-tab="leads" onclick="return navTo('leads', this, event)">Leads &amp; Outreach</a>
       ${
         canViewFinance
           ? `<a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
       <a class="nav-btn" href="/ledger" data-tab="ledger" onclick="return navTo('ledger', this, event)">Financial Ledger</a>`
-          : ''
+          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Invoices — Restricted, accessible to Admin and Director"><span>Invoices</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+      <span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Financial Ledger — Restricted, accessible to Admin and Director"><span>Financial Ledger</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
       }
     </div>
   </div>
@@ -300,7 +305,8 @@ export function renderDashboardHtml(opts: {
         isAdmin
           ? `<a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>
       <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>`
-          : ''
+          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin only" aria-label="Secret Vault — Restricted, accessible to Admin only"><span>Secret Vault</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+      <span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin only" aria-label="Company Settings — Restricted, accessible to Admin only"><span>Company Settings</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
       }
     </div>
   </div>
@@ -931,7 +937,7 @@ export function renderDashboardHtml(opts: {
           <div class="form-group"><label>Daily Outreach Cap</label><input type="number" min="1" max="300" id="set-outreach-cap" /></div>
         </div>
         <div class="form-group" style="margin-bottom:0">
-          <label>Default Invoice Note (pre-filled in Notes / Remark on new invoices)</label>
+          <label>Default Invoice Note (shown on PDFs unless overridden at the invoice level)</label>
           <textarea id="set-inv-footer" rows="2"></textarea>
         </div>
       </div>
@@ -1191,8 +1197,9 @@ export function renderDashboardHtml(opts: {
       <textarea id="ni-billing-addr" rows="2" placeholder="Client name, street address, city/state/zip"></textarea>
     </div>
     <div class="form-group">
-      <label>Notes / Remark (shown on invoice)</label>
-      <textarea id="ni-remark" rows="2" placeholder="Thank you for your business!"></textarea>
+      <label>Notes / Remark (shown on invoice — leave blank to use Company Settings default)</label>
+      <textarea id="ni-remark" rows="2" placeholder="Leave blank to use Company Settings default note..."></textarea>
+      <div id="ni-remark-hint" style="font-size:11px;color:var(--muted);margin-top:4px;"></div>
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
       <button class="btn btn-ghost" onclick="closeModal('new-invoice-modal')">Cancel</button>
@@ -2110,8 +2117,10 @@ async function openViewInvoiceModal(id) {
     '<td>' + fmt(it.unit_price) + '</td>' +
     '<td><strong>' + fmt(it.line_total) + '</strong></td></tr>'
   ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px">No line items.</td></tr>';
-  document.getElementById('vi-remark').innerHTML = inv.remark
-    ? ('<strong style="color:var(--text)">Notes / Remark:</strong><div style="margin-top:4px;white-space:pre-wrap">' + esc(inv.remark) + '</div>')
+  const effectiveNote = (inv.remark || '').trim() || (DEFAULT_INVOICE_NOTE || '').trim();
+  const noteSource = (inv.remark || '').trim() ? 'Invoice Override' : (effectiveNote ? 'Company Settings Default' : '');
+  document.getElementById('vi-remark').innerHTML = effectiveNote
+    ? ('<strong style="color:var(--text)">Notes / Remark <span style="font-weight:500;font-size:11px;color:var(--muted)">(' + esc(noteSource) + ')</span>:</strong><div style="margin-top:4px;white-space:pre-wrap">' + esc(effectiveNote) + '</div>')
     : '<span style="color:var(--muted)">No invoice notes.</span>';
   document.getElementById('vi-totals').innerHTML =
     '<div>Subtotal: <strong>' + fmt(inv.subtotal) + '</strong></div>' +
@@ -2136,7 +2145,11 @@ async function openNewInvoiceModal(preselectClientId) {
   document.getElementById('ni-status').value = 'unpaid';
   document.getElementById('ni-tax').value = '0';
   document.getElementById('ni-billing-addr').value = '';
-  document.getElementById('ni-remark').value = DEFAULT_INVOICE_NOTE || '';
+  const remEl = document.getElementById('ni-remark');
+  remEl.value = '';
+  remEl.placeholder = DEFAULT_INVOICE_NOTE || 'Thank you for your business!';
+  const hintEl = document.getElementById('ni-remark-hint');
+  if (hintEl) hintEl.textContent = DEFAULT_INVOICE_NOTE ? ('Company default: "' + DEFAULT_INVOICE_NOTE + '" — enter text above to override for this invoice.') : '';
   const d = await fetch('/api/clients').then(r => r.json());
   const sel = document.getElementById('ni-client');
   sel.disabled = false;
@@ -2173,7 +2186,11 @@ async function openEditInvoiceModal(id) {
   document.getElementById('ni-status').value = inv.status || 'unpaid';
   document.getElementById('ni-tax').value = String(inv.tax_rate ?? 0);
   document.getElementById('ni-billing-addr').value = inv.billing_address || '';
-  document.getElementById('ni-remark').value = inv.remark || '';
+  const remEl = document.getElementById('ni-remark');
+  remEl.value = inv.remark || '';
+  remEl.placeholder = DEFAULT_INVOICE_NOTE || 'Thank you for your business!';
+  const hintEl = document.getElementById('ni-remark-hint');
+  if (hintEl) hintEl.textContent = DEFAULT_INVOICE_NOTE ? ('Leave blank to use company default ("' + DEFAULT_INVOICE_NOTE + '"), or enter text above to override.') : '';
   document.getElementById('ni-lines').innerHTML = '';
   const items = invRes.items || [];
   if (items.length) {

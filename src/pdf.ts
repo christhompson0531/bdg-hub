@@ -294,7 +294,8 @@ export async function generateInvoicePdf(
   });
 
   // === 5. Notes & Totals Summary (with page-overflow protection) ===
-  const remarkText = (invoice.remark || '').trim();
+  // Invoice-level remark overrides Company Settings default; if blank, fall back to Company Settings default.
+  const remarkText = (invoice.remark || '').trim() || (company?.invoice_footer || '').trim();
   const noteLines = remarkText ? wrapByWidth(remarkText, font, 8.5, 268).slice(0, 10) : [];
   const summaryNeeded = Math.max(106, noteLines.length * 12 + 44);
 
