@@ -137,8 +137,14 @@ export function renderDashboardHtml(opts: {
   .emp-meta { font-size: 12px; color: var(--muted); line-height: 1.5; }
   .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .chip { font-size: 11.5px; padding: 4px 9px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); color: var(--text-soft); }
-  .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .11em; color: var(--heading-accent); font-weight: 800; padding: 12px 8px 5px; margin-top: 8px; border-top: 1px solid var(--border); user-select: none; }
-  .brand + .nav-group { border-top: none; margin-top: 2px; padding-top: 4px; }
+  .nav-section { display: flex; flex-direction: column; gap: 3px; }
+  .nav-group { display: flex; align-items: center; justify-content: space-between; width: 100%; background: none; border: none; border-top: 1px solid var(--border); font-family: inherit; font-size: 10.5px; text-transform: uppercase; letter-spacing: .11em; color: var(--heading-accent); font-weight: 800; padding: 12px 8px 5px; margin-top: 8px; cursor: pointer; text-align: left; user-select: none; transition: color .15s; }
+  .nav-group:hover { color: var(--text); }
+  .brand + .nav-section .nav-group { border-top: none; margin-top: 2px; padding-top: 4px; }
+  .nav-chev { font-size: 11px; line-height: 1; opacity: .7; transition: transform .15s ease; }
+  .nav-section.collapsed .nav-chev { transform: rotate(-90deg); }
+  .nav-items { display: flex; flex-direction: column; gap: 3px; }
+  .nav-section.collapsed .nav-items { display: none; }
   .nav-btn { display: block; text-decoration: none; background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
   .nav-btn:hover { background: var(--surface-2); color: var(--text); border-left-color: var(--muted); }
   .nav-btn.active { background: var(--nav-active-bg); color: var(--nav-active-fg); border-left-color: var(--accent); font-weight: 600; }
@@ -227,28 +233,44 @@ export function renderDashboardHtml(opts: {
     <div class="brand-biz" id="brand-biz-name">${biz}</div>
     <div class="brand-sub" id="brand-sub-text">${escHtml(opts.appName)}</div>
   </div>
-  <div class="nav-group">Command Center</div>
-  <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
-  <a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
-  <div class="nav-group">${canViewFinance ? 'Growth &amp; Finance' : 'Growth'}</div>
-  <a class="nav-btn" href="/leads" data-tab="leads" onclick="return navTo('leads', this, event)">Leads &amp; Outreach</a>
-  ${
-    canViewFinance
-      ? `<a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
-  <a class="nav-btn" href="/ledger" data-tab="ledger" onclick="return navTo('ledger', this, event)">Financial Ledger</a>`
-      : ''
-  }
-  <div class="nav-group">CRM &amp; Workspace</div>
-  <a class="nav-btn" href="/clients" data-tab="clients" onclick="return navTo('clients', this, event)">Projects &amp; Clients</a>
-  <a class="nav-btn" href="/inquiries" data-tab="inquiries" onclick="return navTo('inquiries', this, event)">Inquiries</a>
-  <a class="nav-btn" href="/applicants" data-tab="applicants" onclick="return navTo('applicants', this, event)">Applicants</a>
-  <a class="nav-btn" href="/employees" data-tab="employees" onclick="return navTo('employees', this, event)">Employee Dashboard</a>
-  <a class="nav-btn" href="/team" data-tab="team" onclick="return navTo('team', this, event)">Partners &amp; Team</a>
-  <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
-  <div class="nav-group">Infrastructure</div>
-  <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
-  <a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>
-  <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>
+  <div class="nav-section" data-section="command">
+    <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('command')"><span>Command Center</span><span class="nav-chev" aria-hidden="true">▾</span></button>
+    <div class="nav-items">
+      <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
+      <a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
+    </div>
+  </div>
+  <div class="nav-section" data-section="growth">
+    <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('growth')"><span>${canViewFinance ? 'Growth &amp; Finance' : 'Growth'}</span><span class="nav-chev" aria-hidden="true">▾</span></button>
+    <div class="nav-items">
+      <a class="nav-btn" href="/leads" data-tab="leads" onclick="return navTo('leads', this, event)">Leads &amp; Outreach</a>
+      ${
+        canViewFinance
+          ? `<a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
+      <a class="nav-btn" href="/ledger" data-tab="ledger" onclick="return navTo('ledger', this, event)">Financial Ledger</a>`
+          : ''
+      }
+    </div>
+  </div>
+  <div class="nav-section" data-section="crm">
+    <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('crm')"><span>CRM &amp; Workspace</span><span class="nav-chev" aria-hidden="true">▾</span></button>
+    <div class="nav-items">
+      <a class="nav-btn" href="/clients" data-tab="clients" onclick="return navTo('clients', this, event)">Projects &amp; Clients</a>
+      <a class="nav-btn" href="/inquiries" data-tab="inquiries" onclick="return navTo('inquiries', this, event)">Inquiries</a>
+      <a class="nav-btn" href="/applicants" data-tab="applicants" onclick="return navTo('applicants', this, event)">Applicants</a>
+      <a class="nav-btn" href="/employees" data-tab="employees" onclick="return navTo('employees', this, event)">Employee Dashboard</a>
+      <a class="nav-btn" href="/team" data-tab="team" onclick="return navTo('team', this, event)">Partners &amp; Team</a>
+      <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
+    </div>
+  </div>
+  <div class="nav-section" data-section="infra">
+    <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('infra')"><span>Infrastructure</span><span class="nav-chev" aria-hidden="true">▾</span></button>
+    <div class="nav-items">
+      <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
+      <a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>
+      <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>
+    </div>
+  </div>
   <div class="sidebar-foot">
     <div class="user-card">
       <div class="user-ident tip tip-l" data-tip="${rm.tip} · Click to change password" tabindex="0" role="button" onclick="openPasswordModal()" onkeydown="if(event.key==='Enter'||event.key===' ')openPasswordModal()">
@@ -1473,7 +1495,11 @@ function showTab(name, btn, pushUrl = false) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
   const activeBtn = btn || document.querySelector('.nav-btn[data-tab="' + name + '"]');
-  if (activeBtn) activeBtn.classList.add('active');
+  if (activeBtn) {
+    activeBtn.classList.add('active');
+    const activeSec = activeBtn.closest('.nav-section');
+    if (activeSec && activeSec.classList.contains('collapsed')) setNavSectionCollapsed(activeSec, false);
+  }
   document.title = VALID_TABS[name] + ' — ' + APP_BIZ_NAME;
   if (pushUrl) {
     if (isStandaloneOrigin()) {
@@ -2949,12 +2975,57 @@ if (window.matchMedia) {
   });
 }
 
+function setNavSectionCollapsed(secEl, collapsed) {
+  if (!secEl) return;
+  secEl.classList.toggle('collapsed', collapsed);
+  const hdr = secEl.querySelector('.nav-group');
+  if (hdr) hdr.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+}
+
+function saveNavCollapsedPrefs() {
+  try {
+    const map = {};
+    document.querySelectorAll('.nav-section').forEach(s => {
+      map[s.dataset.section] = s.classList.contains('collapsed');
+    });
+    localStorage.setItem('bdg_nav_collapsed', JSON.stringify(map));
+  } catch {}
+}
+
+function toggleNavSection(name) {
+  const sec = document.querySelector('.nav-section[data-section="' + name + '"]');
+  if (!sec) return;
+  setNavSectionCollapsed(sec, !sec.classList.contains('collapsed'));
+  saveNavCollapsedPrefs();
+}
+
+function initNavSectionsForViewport(activeTab) {
+  const aside = document.querySelector('aside');
+  const sections = [...document.querySelectorAll('.nav-section')];
+  if (!aside || !sections.length) return;
+  sections.forEach(s => setNavSectionCollapsed(s, false));
+  if (aside.scrollHeight <= aside.clientHeight + 2) return;
+  const activeSec = document.querySelector('.nav-btn[data-tab="' + activeTab + '"]')?.closest('.nav-section');
+  try {
+    const saved = JSON.parse(localStorage.getItem('bdg_nav_collapsed') || '{}');
+    sections.forEach(s => {
+      if (saved[s.dataset.section] && s !== activeSec) setNavSectionCollapsed(s, true);
+    });
+  } catch {}
+  for (let i = sections.length - 1; i >= 0 && aside.scrollHeight > aside.clientHeight + 2; i--) {
+    const s = sections[i];
+    if (s === activeSec || s.classList.contains('collapsed')) continue;
+    setNavSectionCollapsed(s, true);
+  }
+}
+
 applyTheme(localStorage.getItem('bdg_theme') || 'system');
 const _initTab = getTabFromUrl();
 if (isStandaloneOrigin() && window.location.pathname === '/') {
   history.replaceState({ tab: _initTab }, '', '/' + _initTab);
 }
 showTab(_initTab, null, false);
+initNavSectionsForViewport(_initTab);
 if (new URLSearchParams(window.location.search).get('denied') === 'finance') {
   toast('Access restricted: Invoices & Financial Ledger require Director or Admin role.', false);
 }
