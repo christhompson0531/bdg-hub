@@ -1424,6 +1424,7 @@ const buildDashboardHtml = async (env: AppEnv, req: Request, cspNonce: string) =
     cspNonce,
     canResetPasswordDirect: ctx.authMethod === 'magic' || !ctx.hasPassword,
     authMethod: ctx.authMethod,
+    defaultInvoiceNote: cs.invoice_footer || '',
   });
 };
 

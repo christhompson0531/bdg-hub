@@ -294,13 +294,8 @@ export async function generateInvoicePdf(
   });
 
   // === 5. Notes & Totals Summary (with page-overflow protection) ===
-  const notesPieces: string[] = [];
-  if (invoice.remark && invoice.remark.trim()) notesPieces.push(invoice.remark.trim());
-  if (company?.invoice_footer && company.invoice_footer.trim() && company.invoice_footer.trim() !== (invoice.remark || '').trim()) {
-    notesPieces.push(company.invoice_footer.trim());
-  }
-  const combinedNotes = notesPieces.join('\n\n');
-  const noteLines = combinedNotes ? wrapByWidth(combinedNotes, font, 8.5, 268).slice(0, 9) : [];
+  const remarkText = (invoice.remark || '').trim();
+  const noteLines = remarkText ? wrapByWidth(remarkText, font, 8.5, 268).slice(0, 10) : [];
   const summaryNeeded = Math.max(106, noteLines.length * 12 + 44);
 
   if (y - summaryNeeded < 70) {

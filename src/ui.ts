@@ -11,6 +11,7 @@ export function renderDashboardHtml(opts: {
   cspNonce?: string;
   canResetPasswordDirect?: boolean;
   authMethod?: 'password' | 'magic' | 'bearer';
+  defaultInvoiceNote?: string;
 }): string {
   const canViewFinance = opts.role === 'admin' || opts.role === 'director';
   const isAdmin = opts.role === 'admin';
@@ -930,7 +931,7 @@ export function renderDashboardHtml(opts: {
           <div class="form-group"><label>Daily Outreach Cap</label><input type="number" min="1" max="300" id="set-outreach-cap" /></div>
         </div>
         <div class="form-group" style="margin-bottom:0">
-          <label>Default Invoice Footer Note</label>
+          <label>Default Invoice Note (pre-filled in Notes / Remark on new invoices)</label>
           <textarea id="set-inv-footer" rows="2"></textarea>
         </div>
       </div>
@@ -1717,6 +1718,7 @@ function renderPager(elId, total, page, perPage, onPageFn, onSizeFn) {
 
 let APP_BIZ_NAME = ${JSON.stringify(opts.businessName || 'Bootstrap Digital Group')};
 const CAN_VIEW_FINANCE = ${canViewFinance ? 'true' : 'false'};
+let DEFAULT_INVOICE_NOTE = ${JSON.stringify(opts.defaultInvoiceNote || '').replace(/</g, '\\u003c')};
 const IS_ADMIN = ${isAdmin ? 'true' : 'false'};
 const VALID_TABS = {
   overview: 'Overview',
@@ -2134,7 +2136,7 @@ async function openNewInvoiceModal(preselectClientId) {
   document.getElementById('ni-status').value = 'unpaid';
   document.getElementById('ni-tax').value = '0';
   document.getElementById('ni-billing-addr').value = '';
-  document.getElementById('ni-remark').value = '';
+  document.getElementById('ni-remark').value = DEFAULT_INVOICE_NOTE || '';
   const d = await fetch('/api/clients').then(r => r.json());
   const sel = document.getElementById('ni-client');
   sel.disabled = false;
@@ -3738,6 +3740,7 @@ async function saveSettings() {
   if (res.ok && d.settings) {
     const s = d.settings;
     APP_BIZ_NAME = s.company_name;
+    DEFAULT_INVOICE_NOTE = s.invoice_footer || '';
     document.getElementById('brand-biz-name').textContent = s.company_name;
     document.getElementById('brand-sub-text').textContent = s.tagline || 'Cakeboot v2.0 by BDG';
     document.getElementById('sidebar-user-name').textContent = s.admin_display_name || 'admin';
