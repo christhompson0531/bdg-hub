@@ -128,14 +128,9 @@ export function renderDashboardHtml(opts: {
   .foot-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
   .foot-btn.logout-btn:hover { background: rgba(239,68,68,.14); color: var(--red); border-color: rgba(239,68,68,.3); }
   .tip { position: relative; }
-  .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); padding: 5px 9px; border-radius: 7px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; font-size: 11px; font-weight: 500; line-height: 1.35; white-space: normal; width: max-content; max-width: 176px; pointer-events: none; visibility: hidden; opacity: 0; transform: translateY(3px); transition: opacity .12s ease, transform .12s ease, visibility .12s ease; z-index: 60; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
-  .tip-l::after { left: 0; }
-  .tip-c::after { left: 50%; transform: translate(-50%, 3px); }
-  .tip-r::after { right: 0; }
-  .tip-side::after { bottom: auto; top: 50%; right: calc(100% + 8px); left: auto; transform: translate(3px, -50%); max-width: 210px; }
-  .tip:hover::after, .tip:focus-visible::after { visibility: visible; opacity: 1; transform: translateY(0); }
-  .tip-c:hover::after, .tip-c:focus-visible::after { transform: translate(-50%, 0); }
-  .tip-side:hover::after, .tip-side:focus-visible::after { transform: translate(0, -50%); }
+  #app-tooltip { position: fixed; top: 0; left: 0; z-index: 9999; pointer-events: none; max-width: 250px; padding: 7px 11px; border-radius: 8px; background: #020617; color: #f8fafc; border: 1px solid #475569; font-size: 12px; font-weight: 500; line-height: 1.4; white-space: normal; box-shadow: 0 10px 28px rgba(0,0,0,.6); opacity: 0; visibility: hidden; transition: opacity .1s ease; }
+  #app-tooltip.show { opacity: 1; visibility: visible; }
+  [data-theme="light"] #app-tooltip { background: #0f172a; color: #ffffff; border-color: #1e293b; box-shadow: 0 8px 24px rgba(15,23,42,.3); }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
   aside { width: 248px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; position: sticky; top: 0; height: 100vh; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
@@ -159,10 +154,11 @@ export function renderDashboardHtml(opts: {
   .nav-btn { display: block; text-decoration: none; background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
   .nav-btn:hover { background: var(--surface-2); color: var(--text); border-left-color: var(--muted); }
   .nav-btn.active { background: var(--nav-active-bg); color: var(--nav-active-fg); border-left-color: var(--accent); font-weight: 600; }
-  .nav-btn.locked { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); opacity: 0.46; cursor: not-allowed; user-select: none; }
-  .nav-btn.locked:hover { background: transparent; color: var(--muted); border-left-color: transparent; opacity: 0.68; }
-  .nav-btn.locked::after { left: 4px; bottom: calc(100% + 6px); max-width: 196px; }
-  .nav-lock-ic { flex-shrink: 0; opacity: 0.85; }
+  .nav-btn.locked { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: #526075; cursor: not-allowed; user-select: none; }
+  .nav-btn.locked:hover { background: transparent; color: #64748b; border-left-color: transparent; }
+  [data-theme="light"] .nav-btn.locked { color: #94a3b8; }
+  [data-theme="light"] .nav-btn.locked:hover { color: #64748b; }
+  .nav-lock-ic { flex-shrink: 0; }
   main { flex: 1; padding: 28px 32px; overflow-y: auto; max-width: 1400px; }
   header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 12px; flex-wrap: wrap; }
   h1 { font-size: 22px; font-weight: 700; }
@@ -192,8 +188,6 @@ export function renderDashboardHtml(opts: {
   .b-archived, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
   .status-select { padding: 4px 8px; font-size: 12px; font-weight: 600; border-radius: 999px; cursor: pointer; }
   .btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
-  .btn-locked { opacity: 0.42; cursor: not-allowed; }
-  .btn-locked:hover { background: var(--surface-2); opacity: 0.58; }
   .b-revenue { background: rgba(16,185,129,.15); color: #34d399; }
   .btn { background: var(--accent); color: white; border: none; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
   .btn:hover { background: var(--accent-hover); }
@@ -201,6 +195,10 @@ export function renderDashboardHtml(opts: {
   .btn-ghost { background: var(--surface-2); color: var(--text); }
   .btn-ghost:hover { background: #334155; }
   .btn-green { background: #059669; } .btn-green:hover { background: #047857; }
+  .btn.btn-locked { background: #162033; color: #5b6b82; border: 1px dashed #29384f; cursor: not-allowed; }
+  .btn.btn-locked:hover { background: #1a263b; color: #788aa3; }
+  [data-theme="light"] .btn.btn-locked { background: #e2e8f0; color: #94a3b8; border: 1px dashed #cbd5e1; }
+  [data-theme="light"] .btn.btn-locked:hover { background: #dbe3ed; color: #64748b; }
   .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
   input, select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit; }
   .search-box { width: 225px; padding-left: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m21 21-4.3-4.3'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: 10px center; }
@@ -1508,6 +1506,7 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
+<div id="app-tooltip" role="tooltip"></div>
 <script${nonceAttr}>
 const fmt = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -1520,6 +1519,55 @@ const safeUrl = (u) => {
   } catch {}
   return '';
 };
+
+(function initGlobalTooltips() {
+  const tipEl = document.getElementById('app-tooltip');
+  if (!tipEl) return;
+  let activeEl = null;
+  function positionTip(el) {
+    const text = el.getAttribute('data-tip');
+    if (!text) { hideTip(); return; }
+    tipEl.textContent = text;
+    tipEl.style.left = '-9999px';
+    tipEl.style.top = '-9999px';
+    tipEl.classList.add('show');
+    const r = el.getBoundingClientRect();
+    const tw = tipEl.offsetWidth;
+    const th = tipEl.offsetHeight;
+    let top = r.top - th - 8;
+    if (top < 8) top = r.bottom + 8;
+    if (top + th > window.innerHeight - 8) top = Math.max(8, window.innerHeight - th - 8);
+    let left = r.left + (r.width - tw) / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+    tipEl.style.top = Math.round(top) + 'px';
+    tipEl.style.left = Math.round(left) + 'px';
+  }
+  function hideTip() {
+    activeEl = null;
+    tipEl.classList.remove('show');
+  }
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (!el) return;
+    activeEl = el;
+    positionTip(el);
+  });
+  document.addEventListener('mouseout', (e) => {
+    if (!activeEl) return;
+    const rel = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
+    if (rel !== activeEl) hideTip();
+  });
+  document.addEventListener('focusin', (e) => {
+    const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (!el) return;
+    activeEl = el;
+    positionTip(el);
+  });
+  document.addEventListener('focusout', () => hideTip());
+  document.addEventListener('scroll', () => { if (activeEl) hideTip(); }, true);
+  window.addEventListener('resize', () => { if (activeEl) hideTip(); });
+  window._refreshActiveTip = () => { if (activeEl && document.contains(activeEl)) positionTip(activeEl); };
+})();
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
@@ -3981,6 +4029,7 @@ function applyTheme(mode) {
     btn.innerHTML = meta.svg;
     btn.setAttribute('data-tip', meta.tip);
     btn.setAttribute('aria-label', meta.tip);
+    if (window._refreshActiveTip) window._refreshActiveTip();
   }
   if (lastEcoData) {
     document.getElementById('eco-svg-container').innerHTML = renderFlowSvg(lastEcoData.liveTelemetry || {}, lastEcoData.autonomy || {});
