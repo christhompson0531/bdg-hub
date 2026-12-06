@@ -493,15 +493,16 @@ app.get('/api/health', async (c) => {
 // === Dashboard KPIs ===
 app.get('/api/dashboard', async (c) => {
   const year = c.req.query('year') || '2026';
-  const [rev, exp, contractor, unpaid, billable, siteStats, upcoming, byCat] = await Promise.all([
+  const dateLike = year === 'all' ? '%' : `${year}-%`;
+  const [rev, exp, contractor, unpaid, billable, siteStats, upcoming, byCat, yearsRes] = await Promise.all([
     c.env.DB.prepare("SELECT COALESCE(SUM(amount),0) as total, COUNT(*) as cnt FROM transactions WHERE type='revenue' AND tx_date LIKE ?")
-      .bind(`${year}-%`)
+      .bind(dateLike)
       .first<{ total: number; cnt: number }>(),
     c.env.DB.prepare("SELECT COALESCE(SUM(amount),0) as total, COUNT(*) as cnt FROM transactions WHERE type='expense' AND tx_date LIKE ?")
-      .bind(`${year}-%`)
+      .bind(dateLike)
       .first<{ total: number; cnt: number }>(),
     c.env.DB.prepare("SELECT COALESCE(SUM(amount),0) as total FROM transactions WHERE type='expense' AND category='contractor' AND tx_date LIKE ?")
-      .bind(`${year}-%`)
+      .bind(dateLike)
       .first<{ total: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(payable_amount),0) as total FROM invoices WHERE status IN ('unpaid','closed','invoiced') AND is_deleted=0")
       .first<{ cnt: number; total: number }>(),
@@ -512,8 +513,9 @@ app.get('/api/dashboard', async (c) => {
     c.env.DB.prepare("SELECT id, name, billing_cadence, recurring_amount, next_billing_date, payment_method, status FROM clients WHERE status IN ('active','retiring') AND next_billing_date IS NOT NULL ORDER BY next_billing_date ASC LIMIT 8")
       .all(),
     c.env.DB.prepare("SELECT category, ROUND(SUM(amount),2) as total, COUNT(*) as cnt FROM transactions WHERE type='expense' AND tx_date LIKE ? GROUP BY category ORDER BY total DESC")
-      .bind(`${year}-%`)
+      .bind(dateLike)
       .all(),
+    c.env.DB.prepare("SELECT DISTINCT substr(tx_date, 1, 4) AS y FROM transactions WHERE length(tx_date) >= 4 ORDER BY y DESC").all(),
   ]);
 
   const revenue = Number((rev?.total ?? 0).toFixed(2));
@@ -523,6 +525,7 @@ app.get('/api/dashboard', async (c) => {
 
   return c.json({
     year,
+    availableYears: (yearsRes.results || []).map((r: Record<string, unknown>) => String(r.y)),
     kpis: {
       revenue,
       revenueCount: rev?.cnt ?? 0,
@@ -912,34 +915,117 @@ app.post('/api/invoices/:id/send', async (c) => {
 // === Financial Ledger (NEEDs 5, 9, 10) ===
 app.get('/api/transactions', async (c) => {
   const year = c.req.query('year') || '2026';
-  const type = c.req.query('type');
+  const month = c.req.query('month') || 'all';
+  const type = c.req.query('type') || 'all';
+  const category = c.req.query('category') || 'all';
   const billableOnly = c.req.query('billable') === '1';
-  const clauses = ['t.tx_date LIKE ?'];
-  const binds: unknown[] = [`${year}-%`];
+
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+  if (year !== 'all' && month !== 'all') {
+    clauses.push('t.tx_date LIKE ?');
+    binds.push(`${year}-${month.padStart(2, '0')}-%`);
+  } else if (year !== 'all') {
+    clauses.push('t.tx_date LIKE ?');
+    binds.push(`${year}-%`);
+  } else if (month !== 'all') {
+    clauses.push('substr(t.tx_date, 6, 2) = ?');
+    binds.push(month.padStart(2, '0'));
+  }
   if (type && type !== 'all') {
     clauses.push('t.type = ?');
     binds.push(type);
   }
+  if (category && category !== 'all') {
+    clauses.push('t.category = ?');
+    binds.push(category);
+  }
   if (billableOnly) {
     clauses.push('t.is_billable = 1 AND t.billed_invoice_id IS NULL');
   }
-  const { results } = await c.env.DB.prepare(`
-    SELECT t.*, c.name AS client_name
-    FROM transactions t
-    LEFT JOIN clients c ON c.id = t.client_id
-    WHERE ${clauses.join(' AND ')}
-    ORDER BY t.tx_date DESC, t.id DESC
-    LIMIT 300
-  `)
-    .bind(...binds)
-    .all();
-  return c.json({ transactions: results });
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const [rowsRes, sumRes, yearsRes] = await Promise.all([
+    c.env.DB.prepare(`
+      SELECT t.*, c.name AS client_name
+      FROM transactions t
+      LEFT JOIN clients c ON c.id = t.client_id
+      ${where}
+      ORDER BY t.tx_date DESC, t.id DESC
+      LIMIT 1200
+    `)
+      .bind(...binds)
+      .all(),
+    c.env.DB.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN t.type='revenue' THEN t.amount ELSE 0 END), 0) AS revenue,
+        COALESCE(SUM(CASE WHEN t.type='expense' THEN t.amount ELSE 0 END), 0) AS expenses,
+        COUNT(*) AS cnt
+      FROM transactions t
+      ${where}
+    `)
+      .bind(...binds)
+      .first<{ revenue: number; expenses: number; cnt: number }>(),
+    c.env.DB.prepare("SELECT DISTINCT substr(tx_date, 1, 4) AS y FROM transactions WHERE length(tx_date) >= 4 ORDER BY y DESC").all(),
+  ]);
+
+  const revenue = Number((sumRes?.revenue ?? 0).toFixed(2));
+  const expenses = Number((sumRes?.expenses ?? 0).toFixed(2));
+  return c.json({
+    transactions: rowsRes.results || [],
+    summary: {
+      revenue,
+      expenses,
+      net: Number((revenue - expenses).toFixed(2)),
+      count: sumRes?.cnt ?? 0,
+    },
+    availableYears: (yearsRes.results || []).map((r: Record<string, unknown>) => String(r.y)),
+  });
 });
 
-app.post('/api/transactions', async (c) => {
+app.post('/api/transactions/import', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
+  const body = await c.req.json<{
+    items: Array<{
+      tx_date: string;
+      type: 'revenue' | 'expense';
+      category?: string;
+      description: string;
+      amount: number;
+      payment_source?: string;
+      external_source_id: string;
+      notes?: string;
+    }>;
+  }>();
+  const items = Array.isArray(body.items) ? body.items : [];
+  let inserted = 0;
+  let skipped = 0;
+  for (const it of items) {
+    if (!it.tx_date || !it.description || !it.amount || !it.external_source_id) continue;
+    const res = await c.env.DB.prepare(
+      `INSERT INTO transactions (tx_date, type, category, description, amount, payment_source, is_billable, external_source_id, notes)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT(external_source_id) DO NOTHING`
+    )
+      .bind(
+        it.tx_date,
+        it.type === 'revenue' ? 'revenue' : 'expense',
+        String(it.category || 'other'),
+        String(it.description).trim(),
+        Number(it.amount),
+        String(it.payment_source || 'other'),
+        String(it.external_source_id),
+        String(it.notes || '')
+      )
+      .run();
+    if (res.meta.changes > 0) inserted++;
+    else skipped++;
+  }
+  return c.json({ ok: true, inserted, skipped });
+});
+
+app.post('/api/transactions', async (c) => {
   const body = await c.req.json<Record<string, unknown>>();
   const txDate = String(body.tx_date || new Date().toISOString().slice(0, 10));
   const type = body.type === 'revenue' ? 'revenue' : 'expense';

@@ -251,8 +251,14 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-overview" class="tab active">
     <header>
-      <h1>Executive Overview (2026)</h1>
-      <button class="btn" onclick="openTxModal()">+ Log Expense / Revenue</button>
+      <h1 id="dash-heading">Executive Overview (2026)</h1>
+      <div class="toolbar" style="margin:0">
+        <select id="dash-year-filter" onchange="loadDashboard()">
+          <option value="2026">2026</option>
+          <option value="all">All Years</option>
+        </select>
+        <button class="btn" onclick="openTxModal()">+ Log Expense / Revenue</button>
+      </div>
     </header>
     <div class="grid-4" id="kpi-cards"></div>
     <div class="split">
@@ -261,7 +267,7 @@ export function renderDashboardHtml(opts: {
         <table><thead><tr><th>Client</th><th>Cadence</th><th>Next Due</th><th>Est.</th></tr></thead><tbody id="upcoming-body"></tbody></table>
       </div>
       <div class="card">
-        <h3 style="margin-bottom:12px;font-size:15px;">2026 Expenses by Category</h3>
+        <h3 id="dash-cat-heading" style="margin-bottom:12px;font-size:15px;">2026 Expenses by Category</h3>
         <table><thead><tr><th>Category</th><th>Entries</th><th>Total</th></tr></thead><tbody id="cat-body"></tbody></table>
       </div>
     </div>
@@ -364,20 +370,51 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-ledger" class="tab">
     <header>
-      <h1>2026 Financial Ledger</h1>
+      <h1 id="ledger-heading">Financial Ledger (2026)</h1>
       <div class="toolbar" style="margin:0">
         <input type="search" class="search-box" id="ledger-search" placeholder="Search description, category..." oninput="filterTable('tx-body', 'ledger-search')" />
+        <select id="tx-year-filter" onchange="loadTransactions()">
+          <option value="2026">2026</option>
+          <option value="all">All Years</option>
+        </select>
+        <select id="tx-month-filter" onchange="loadTransactions()">
+          <option value="all">All Months</option>
+          <option value="01">January</option>
+          <option value="02">February</option>
+          <option value="03">March</option>
+          <option value="04">April</option>
+          <option value="05">May</option>
+          <option value="06">June</option>
+          <option value="07">July</option>
+          <option value="08">August</option>
+          <option value="09">September</option>
+          <option value="10">October</option>
+          <option value="11">November</option>
+          <option value="12">December</option>
+        </select>
+        <select id="tx-cat-filter" onchange="loadTransactions()">
+          <option value="all">All Categories</option>
+          <option value="client_payment">Client Payment</option>
+          <option value="contractor">Contractor</option>
+          <option value="domain">Domain</option>
+          <option value="ssl">SSL</option>
+          <option value="hosting">Hosting</option>
+          <option value="ai_software">AI / Software</option>
+          <option value="home_office">Home Office</option>
+          <option value="other">Other</option>
+        </select>
         <select id="tx-type-filter" onchange="loadTransactions()">
           <option value="all">Revenue + Expenses</option>
           <option value="revenue">Revenue Only</option>
           <option value="expense">Expenses Only</option>
         </select>
         <label style="font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px;">
-          <input type="checkbox" id="tx-billable-only" onchange="loadTransactions()" /> Unbilled Pass-Throughs Only
+          <input type="checkbox" id="tx-billable-only" onchange="loadTransactions()" /> Unbilled Only
         </label>
         <button class="btn" onclick="openTxModal()">+ Add Entry</button>
       </div>
     </header>
+    <div class="grid-4" id="tx-summary-cards"></div>
     <div class="card" style="overflow-x:auto">
       <table>
         <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Source</th><th>Amount</th></tr></thead>
@@ -1185,13 +1222,26 @@ function openTxModal() {
   document.getElementById('tx-modal').classList.add('open');
 }
 
+function populateYearSelect(selId, years, current) {
+  const sel = document.getElementById(selId);
+  if (!sel || !years || !years.length) return;
+  const opts = years.map(y => '<option value="' + esc(y) + '"' + (current === y ? ' selected' : '') + '>' + esc(y) + '</option>').join('');
+  sel.innerHTML = opts + '<option value="all"' + (current === 'all' ? ' selected' : '') + '>All Years (' + esc(years[years.length - 1]) + '–' + esc(years[0]) + ')</option>';
+}
+
 async function loadDashboard() {
-  const d = await fetch('/api/dashboard?year=2026').then(r => r.json());
+  const sel = document.getElementById('dash-year-filter');
+  const year = sel ? sel.value : '2026';
+  const d = await fetch('/api/dashboard?year=' + encodeURIComponent(year)).then(r => r.json());
+  if (d.availableYears) populateYearSelect('dash-year-filter', d.availableYears, year);
+  const yrLabel = year === 'all' ? 'All-Time' : year;
+  document.getElementById('dash-heading').textContent = 'Executive Overview (' + yrLabel + ')';
+  document.getElementById('dash-cat-heading').textContent = yrLabel + ' Expenses by Category';
   const k = d.kpis;
   document.getElementById('kpi-cards').innerHTML = [
-    { l: '2026 Revenue', v: fmt(k.revenue), s: k.revenueCount + ' deposits', c: 'green' },
-    { l: '2026 Expenses', v: fmt(k.expenses), s: 'Contractors: ' + fmt(k.contractorTotal), c: 'amber' },
-    { l: '2026 Net Profit', v: fmt(k.net), s: 'Margin: ' + k.marginPct + '%', c: 'blue' },
+    { l: yrLabel + ' Revenue', v: fmt(k.revenue), s: k.revenueCount + ' deposits', c: 'green' },
+    { l: yrLabel + ' Expenses', v: fmt(k.expenses), s: 'Contractors: ' + fmt(k.contractorTotal), c: 'amber' },
+    { l: yrLabel + ' Net Profit', v: fmt(k.net), s: 'Margin: ' + k.marginPct + '%', c: 'blue' },
     { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledPassThroughTotal), s: k.unbilledPassThroughCount + ' item(s) to invoice', c: k.unbilledPassThroughCount ? 'red' : 'green' },
     { l: 'Open Invoices', v: fmt(k.unpaidTotal), s: k.unpaidCount + ' unpaid/closed/invoiced', c: 'amber' },
     { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue' },
@@ -1386,15 +1436,32 @@ async function submitNewInvoice() {
 }
 
 async function loadTransactions() {
-  const type = document.getElementById('tx-type-filter').value;
+  const year = document.getElementById('tx-year-filter').value || '2026';
+  const month = document.getElementById('tx-month-filter').value || 'all';
+  const cat = document.getElementById('tx-cat-filter').value || 'all';
+  const type = document.getElementById('tx-type-filter').value || 'all';
   const bill = document.getElementById('tx-billable-only').checked ? '&billable=1' : '';
-  const d = await fetch('/api/transactions?year=2026&type=' + type + bill).then(r => r.json());
+  const url = '/api/transactions?year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month) + '&category=' + encodeURIComponent(cat) + '&type=' + encodeURIComponent(type) + bill;
+  const d = await fetch(url).then(r => r.json());
+  if (d.availableYears) populateYearSelect('tx-year-filter', d.availableYears, year);
+  const monthName = month === 'all' ? '' : (' · ' + document.getElementById('tx-month-filter').selectedOptions[0].textContent);
+  document.getElementById('ledger-heading').textContent = 'Financial Ledger (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
+
+  const s = d.summary || { revenue: 0, expenses: 0, net: 0, count: 0 };
+  const margin = s.revenue > 0 ? ((s.net / s.revenue) * 100).toFixed(1) : '0.0';
+  document.getElementById('tx-summary-cards').innerHTML = [
+    { l: 'Filtered Revenue', v: fmt(s.revenue), s: year === 'all' ? 'All selected years' : year + monthName, c: 'green' },
+    { l: 'Filtered Expenses', v: fmt(s.expenses), s: cat === 'all' ? 'All categories' : 'Category: ' + cat, c: 'amber' },
+    { l: 'Filtered Net', v: fmt(s.net), s: 'Margin: ' + margin + '%', c: s.net >= 0 ? 'blue' : 'red' },
+    { l: 'Entries Shown', v: s.count, s: 'Use search or month/year to narrow', c: 'blue' },
+  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+
   document.getElementById('tx-body').innerHTML = (d.transactions || []).map(t =>
-    '<tr><td>' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(t.type) + '</span>' +
+    '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(t.type) + '</span>' +
     (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
     '<td>' + esc(t.category) + '</td><td>' + esc(t.description) + '</td><td>' + esc(t.payment_source) + '</td>' +
     '<td><strong>' + fmt(t.amount) + '</strong></td></tr>'
-  ).join('');
+  ).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No transactions match these filters.</td></tr>';
 }
 
 async function submitTx() {
