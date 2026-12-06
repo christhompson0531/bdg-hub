@@ -15,6 +15,29 @@ const app = new Hono<{ Bindings: AppEnv }>();
 
 app.use('/api/*', cors());
 
+const APP_ROUTES = [
+  'overview',
+  'ecosystem',
+  'leads',
+  'invoices',
+  'ledger',
+  'clients',
+  'inquiries',
+  'applicants',
+  'team',
+  'services',
+  'sites',
+] as const;
+
+function safeNextPath(raw: string | undefined): string {
+  if (!raw) return '/';
+  const s = raw.trim();
+  if (!s.startsWith('/') || s.startsWith('//')) return '/';
+  const base = s.split('?')[0].slice(1);
+  if (s === '/' || (APP_ROUTES as readonly string[]).includes(base)) return s;
+  return '/';
+}
+
 async function signSession(secret: string, payload: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -37,46 +60,217 @@ async function verifySessionCookie(cookieHeader: string, secret: string): Promis
   return timingSafeMatch(val, expected);
 }
 
+async function getAuthRateKey(req: Request, secret: string): Promise<string> {
+  const ip =
+    req.headers.get('CF-Connecting-IP') ||
+    (req.headers.get('X-Forwarded-For') || '').split(',')[0].trim() ||
+    'unknown';
+  const signed = await signSession(secret || 'bdg-fallback', `ip:${ip}`);
+  return signed.slice(-32);
+}
+
+async function getAuthAttemptState(db: D1Database, key: string): Promise<{ failed_count: number; locked_until: number; wait_sec: number }> {
+  const now = Math.floor(Date.now() / 1000);
+  const row = await db
+    .prepare('SELECT failed_count, locked_until, last_attempt_at FROM auth_attempts WHERE key = ?')
+    .bind(key)
+    .first<{ failed_count: number; locked_until: number; last_attempt_at: number }>();
+  if (!row) return { failed_count: 0, locked_until: 0, wait_sec: 0 };
+  const waitSec = Math.max(0, Number(row.locked_until || 0) - now);
+  if (waitSec === 0 && now - Number(row.last_attempt_at || 0) > 1800) {
+    await db.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(key).run();
+    return { failed_count: 0, locked_until: 0, wait_sec: 0 };
+  }
+  return { failed_count: Number(row.failed_count || 0), locked_until: Number(row.locked_until || 0), wait_sec: waitSec };
+}
+
+function lockoutSecondsForFailures(count: number): number {
+  if (count < 3) return 0;
+  if (count === 3) return 30;
+  if (count === 4) return 120;
+  if (count === 5) return 300;
+  if (count === 6) return 900;
+  return 1800;
+}
+
+async function recordAuthFailure(db: D1Database, key: string): Promise<{ failed_count: number; wait_sec: number }> {
+  const now = Math.floor(Date.now() / 1000);
+  const cur = await getAuthAttemptState(db, key);
+  const nextCount = cur.failed_count + 1;
+  const waitSec = lockoutSecondsForFailures(nextCount);
+  const lockedUntil = waitSec > 0 ? now + waitSec : 0;
+  await db
+    .prepare(
+      `INSERT INTO auth_attempts (key, failed_count, locked_until, last_attempt_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         failed_count = excluded.failed_count,
+         locked_until = excluded.locked_until,
+         last_attempt_at = excluded.last_attempt_at`
+    )
+    .bind(key, nextCount, lockedUntil, now)
+    .run();
+  return { failed_count: nextCount, wait_sec: waitSec };
+}
+
+async function createLoginChallenge(secret: string): Promise<{ question: string; token: string }> {
+  const bytes = new Uint8Array(2);
+  crypto.getRandomValues(bytes);
+  const a = 3 + (bytes[0] % 13);
+  const b = 2 + (bytes[1] % 12);
+  const ts = Math.floor(Date.now() / 1000);
+  const token = await signSession(secret, `ch:${a}:${b}:${ts}`);
+  return { question: `Security check: What is ${a} + ${b}?`, token };
+}
+
+async function verifyLoginChallenge(secret: string, token: string, answer: string): Promise<boolean> {
+  if (!token) return false;
+  const dot = token.lastIndexOf('.');
+  if (dot <= 0) return false;
+  const payload = token.slice(0, dot);
+  const expected = await signSession(secret, payload);
+  if (!timingSafeMatch(token, expected)) return false;
+  const parts = payload.split(':');
+  if (parts.length !== 4 || parts[0] !== 'ch') return false;
+  const a = Number(parts[1]);
+  const b = Number(parts[2]);
+  const ts = Number(parts[3]);
+  const now = Math.floor(Date.now() / 1000);
+  if (!ts || now - ts > 600 || now - ts < -30) return false;
+  return Number(answer.trim()) === a + b;
+}
+
 // Public login & logout routes
-app.get('/login', (c) => {
-  const err = c.req.query('err') === '1';
+app.get('/login', async (c) => {
+  const err = c.req.query('err') || '';
+  const nextPath = safeNextPath(c.req.query('next'));
   const appName = c.env.APP_NAME || 'Cakeboot v2.0';
-  return c.html(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+  const adminPass = c.env.ADMIN_PASSWORD?.trim() || '';
+  const rateKey = await getAuthRateKey(c.req.raw, adminPass);
+  const state = await getAuthAttemptState(c.env.DB, rateKey);
+  const needChallenge = Boolean(adminPass) && state.failed_count >= 2;
+  const challenge = needChallenge ? await createLoginChallenge(adminPass) : null;
+
+  let banner = '';
+  if (state.wait_sec > 0) {
+    banner = `<div class="err" id="lock-banner">Too many failed attempts (${state.failed_count}). Please wait <strong id="lock-cd">${state.wait_sec}</strong>s before trying again.</div>`;
+  } else if (err === 'challenge') {
+    banner = `<div class="err">Incorrect security check answer. Please try again.</div>`;
+  } else if (err === '1') {
+    const rem = Math.max(0, 3 - state.failed_count);
+    const extra = rem > 0 ? ` (${rem} attempt${rem === 1 ? '' : 's'} left before temporary lockout)` : '';
+    banner = `<div class="err">Invalid username or password.${extra}</div>`;
+  }
+
+  return c.html(
+    `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Sign In — ${escapeHtml(appName)}</title>
 <style>
   :root{--bg:#0b1120;--card:#111827;--border:#263348;--text:#f1f5f9;--muted:#94a3b8;--accent:#3b82f6}
   @media(prefers-color-scheme:light){:root{--bg:#f1f5f9;--card:#fff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}}
   *{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-  .box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px;width:100%;max-width:380px}
+  .box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px;width:100%;max-width:390px}
   h1{font-size:20px;margin-bottom:4px}p{font-size:13px;color:var(--muted);margin-bottom:18px}
   label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
   input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;margin-bottom:14px}
   button{width:100%;padding:10px;border:none;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
-  .err{background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#f87171;padding:9px 12px;border-radius:8px;font-size:13px;margin-bottom:14px}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .err{background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#f87171;padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:14px;line-height:1.45}
+  .ch-box{background:rgba(59,130,246,.08);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px}
+  .ch-box input{margin-bottom:0}
 </style></head><body><div class="box">
 <h1>${escapeHtml(appName)}</h1><p>Admin sign in (Cloudflare Edge)</p>
-${err ? '<div class="err">Invalid username or password.</div>' : ''}
+${banner}
 <form method="POST" action="/login">
+  <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
   <label for="u">Username</label><input id="u" name="username" value="admin" required autocomplete="username"/>
   <label for="p">Password</label><input id="p" name="password" type="password" required autocomplete="current-password" autofocus/>
-  <button type="submit">Sign In</button>
-</form></div></body></html>`);
+  ${
+    challenge
+      ? `<div class="ch-box">
+           <label for="ch">${escapeHtml(challenge.question)}</label>
+           <input type="hidden" name="ch_token" value="${escapeHtml(challenge.token)}"/>
+           <input id="ch" name="ch_answer" inputmode="numeric" required placeholder="Enter number" autocomplete="off"/>
+         </div>`
+      : ''
+  }
+  <button type="submit" id="submit-btn"${state.wait_sec > 0 ? ' disabled' : ''}>${state.wait_sec > 0 ? `Locked (${state.wait_sec}s)` : 'Sign In'}</button>
+</form></div>
+${
+  state.wait_sec > 0
+    ? `<script>
+(function(){
+  let rem = ${state.wait_sec};
+  const cd = document.getElementById('lock-cd');
+  const btn = document.getElementById('submit-btn');
+  const banner = document.getElementById('lock-banner');
+  const t = setInterval(() => {
+    rem--;
+    if (rem <= 0) {
+      clearInterval(t);
+      if (btn) { btn.disabled = false; btn.textContent = 'Sign In'; }
+      if (banner) banner.remove();
+      return;
+    }
+    if (cd) cd.textContent = String(rem);
+    if (btn) btn.textContent = 'Locked (' + rem + 's)';
+  }, 1000);
+})();
+</script>`
+    : ''
+}
+</body></html>`,
+    200,
+    { 'Cache-Control': 'no-store' }
+  );
 });
 
 app.post('/login', async (c) => {
   const adminPass = c.env.ADMIN_PASSWORD?.trim();
-  if (!adminPass) return c.redirect('/');
   const form = await c.req.parseBody();
+  const nextPath = safeNextPath(String(form.next || '/'));
+  const nextQs = nextPath !== '/' ? `&next=${encodeURIComponent(nextPath)}` : '';
+  if (!adminPass) return c.redirect(nextPath);
+
+  const rateKey = await getAuthRateKey(c.req.raw, adminPass);
+  const state = await getAuthAttemptState(c.env.DB, rateKey);
+  if (state.wait_sec > 0) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `/login?locked=1${nextQs}`,
+        'Retry-After': String(state.wait_sec),
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  // Enforce signed challenge after 2+ failed attempts
+  if (state.failed_count >= 2) {
+    const chToken = String(form.ch_token || '');
+    const chAnswer = String(form.ch_answer || '');
+    const chOk = await verifyLoginChallenge(adminPass, chToken, chAnswer);
+    if (!chOk) {
+      await new Promise((r) => setTimeout(r, 450));
+      await recordAuthFailure(c.env.DB, rateKey);
+      return c.redirect(`/login?err=challenge${nextQs}`);
+    }
+  }
+
   const user = String(form.username || '').trim();
   const pass = String(form.password || '');
   if (user === 'admin' && pass && timingSafeMatch(pass, adminPass)) {
+    await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
     const token = await signSession(adminPass, `admin:${Date.now()}`);
-    const headers = new Headers({ Location: '/', 'Cache-Control': 'no-store' });
+    const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
     headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
     headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
     return new Response(null, { status: 302, headers });
   }
-  return c.redirect('/login?err=1');
+
+  await new Promise((r) => setTimeout(r, 450));
+  await recordAuthFailure(c.env.DB, rateKey);
+  return c.redirect(`/login?err=1${nextQs}`);
 });
 
 app.get('/logout', () => {
@@ -116,7 +310,8 @@ app.use('*', async (c, next) => {
   if (c.req.path.startsWith('/api/')) {
     return c.json({ error: 'Authentication required' }, 401);
   }
-  return c.redirect('/login');
+  const target = safeNextPath(c.req.path);
+  return c.redirect(target !== '/' ? `/login?next=${encodeURIComponent(target)}` : '/login');
 });
 
 function timingSafeMatch(a: string, b: string): boolean {
@@ -163,16 +358,18 @@ async function checkWebhookAuth(req: Request, env: AppEnv): Promise<boolean> {
   return timingSafeMatch(token, expected);
 }
 
-// === UI ===
-app.get('/', (c) => {
-  return c.html(
-    renderDashboardHtml({
-      appName: c.env.APP_NAME || 'BDG Hub',
-      stagingMode: c.env.STAGING_MODE === 'true',
-      stagingTestEmail: c.env.STAGING_TEST_EMAIL || 'test@example.com',
-    })
-  );
-});
+// === UI (SPA routes for every tab) ===
+const buildDashboardHtml = (env: AppEnv) =>
+  renderDashboardHtml({
+    appName: env.APP_NAME || 'BDG Hub',
+    stagingMode: env.STAGING_MODE === 'true',
+    stagingTestEmail: env.STAGING_TEST_EMAIL || 'test@example.com',
+  });
+
+app.get('/', (c) => c.html(buildDashboardHtml(c.env)));
+for (const route of APP_ROUTES) {
+  app.get(`/${route}`, (c) => c.html(buildDashboardHtml(c.env)));
+}
 
 app.get('/api/health', async (c) => {
   return c.json({ ok: true, service: 'bdg-hub', timestamp: new Date().toISOString() });

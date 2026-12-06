@@ -49,7 +49,7 @@ export function renderDashboardHtml(opts: {
   .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; margin-top: 3px; }
   .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .11em; color: var(--heading-accent); font-weight: 800; padding: 12px 8px 5px; margin-top: 8px; border-top: 1px solid var(--border); user-select: none; }
   .brand + .nav-group { border-top: none; margin-top: 2px; padding-top: 4px; }
-  .nav-btn { background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
+  .nav-btn { display: block; text-decoration: none; background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
   .nav-btn:hover { background: var(--surface-2); color: var(--text); border-left-color: var(--muted); }
   .nav-btn.active { background: var(--nav-active-bg); color: var(--nav-active-fg); border-left-color: var(--accent); font-weight: 600; }
   main { flex: 1; padding: 28px 32px; overflow-y: auto; max-width: 1400px; }
@@ -125,20 +125,20 @@ export function renderDashboardHtml(opts: {
 <aside>
   <div class="brand">Cakeboot v2.0 <small>Cloudflare Edge · D1 + n8n</small></div>
   <div class="nav-group">Command Center</div>
-  <button class="nav-btn active" onclick="showTab('overview', this)">Overview</button>
-  <button class="nav-btn" onclick="showTab('ecosystem', this)">Ecosystem Map</button>
+  <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
+  <a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
   <div class="nav-group">Growth &amp; Finance</div>
-  <button class="nav-btn" onclick="showTab('leads', this)">Leads &amp; Outreach</button>
-  <button class="nav-btn" onclick="showTab('invoices', this)">Invoices</button>
-  <button class="nav-btn" onclick="showTab('ledger', this)">Financial Ledger</button>
+  <a class="nav-btn" href="/leads" data-tab="leads" onclick="return navTo('leads', this, event)">Leads &amp; Outreach</a>
+  <a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
+  <a class="nav-btn" href="/ledger" data-tab="ledger" onclick="return navTo('ledger', this, event)">Financial Ledger</a>
   <div class="nav-group">CRM &amp; Workspace</div>
-  <button class="nav-btn" onclick="showTab('clients', this)">Projects &amp; Clients</button>
-  <button class="nav-btn" onclick="showTab('inquiries', this)">Inquiries</button>
-  <button class="nav-btn" onclick="showTab('applicants', this)">Applicants</button>
-  <button class="nav-btn" onclick="showTab('team', this)">Partners &amp; Team</button>
-  <button class="nav-btn" onclick="showTab('services', this)">Services</button>
+  <a class="nav-btn" href="/clients" data-tab="clients" onclick="return navTo('clients', this, event)">Projects &amp; Clients</a>
+  <a class="nav-btn" href="/inquiries" data-tab="inquiries" onclick="return navTo('inquiries', this, event)">Inquiries</a>
+  <a class="nav-btn" href="/applicants" data-tab="applicants" onclick="return navTo('applicants', this, event)">Applicants</a>
+  <a class="nav-btn" href="/team" data-tab="team" onclick="return navTo('team', this, event)">Partners &amp; Team</a>
+  <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
   <div class="nav-group">Infrastructure</div>
-  <button class="nav-btn" onclick="showTab('sites', this)">Sites &amp; SSL Registry</button>
+  <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
   <div class="theme-switch">
     <div style="font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700;margin-bottom:6px;padding:0 4px">Appearance</div>
     <div class="theme-pills" role="group" aria-label="Color theme">
@@ -667,11 +667,59 @@ function toast(msg, ok = true) {
   setTimeout(() => { el.innerHTML = ''; }, 5000);
 }
 
-function showTab(name, btn) {
+const APP_TITLE = ${JSON.stringify(opts.appName)};
+const VALID_TABS = {
+  overview: 'Overview',
+  ecosystem: 'Ecosystem Map',
+  leads: 'Leads & Outreach',
+  invoices: 'Invoices',
+  ledger: 'Financial Ledger',
+  clients: 'Projects & Clients',
+  inquiries: 'Inquiries',
+  applicants: 'Applicants',
+  team: 'Partners & Team',
+  services: 'Services',
+  sites: 'Sites & SSL Registry',
+};
+
+function isStandaloneOrigin() {
+  const p = window.location.pathname;
+  return p === '/' || Boolean(VALID_TABS[p.replace(/^\\/+|\\/+$/g, '')]);
+}
+
+function getTabFromUrl() {
+  const seg = window.location.pathname.replace(/^\\/+|\\/+$/g, '');
+  if (VALID_TABS[seg]) return seg;
+  const qp = new URLSearchParams(window.location.search).get('tab');
+  if (qp && VALID_TABS[qp]) return qp;
+  return 'overview';
+}
+
+function navTo(name, el, ev) {
+  if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button === 1)) return true;
+  if (ev) ev.preventDefault();
+  showTab(name, el, true);
+  return false;
+}
+
+function showTab(name, btn, pushUrl = false) {
+  if (!VALID_TABS[name]) name = 'overview';
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
-  if (btn) btn.classList.add('active');
+  const activeBtn = btn || document.querySelector('.nav-btn[data-tab="' + name + '"]');
+  if (activeBtn) activeBtn.classList.add('active');
+  document.title = VALID_TABS[name] + ' — ' + APP_TITLE;
+  if (pushUrl) {
+    if (isStandaloneOrigin()) {
+      const target = '/' + name;
+      if (window.location.pathname !== target) history.pushState({ tab: name }, '', target);
+    } else {
+      const u = new URL(window.location.href);
+      u.searchParams.set('tab', name);
+      history.pushState({ tab: name }, '', u.toString());
+    }
+  }
   if (name === 'overview') loadDashboard();
   if (name === 'ecosystem') loadEcosystem();
   if (name === 'invoices') loadInvoices();
@@ -684,6 +732,10 @@ function showTab(name, btn) {
   if (name === 'leads') loadLeads();
   if (name === 'sites') loadSites();
 }
+
+window.addEventListener('popstate', () => {
+  showTab(getTabFromUrl(), null, false);
+});
 
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 function openTxModal() {
@@ -1463,7 +1515,11 @@ if (window.matchMedia) {
 }
 
 applyTheme(localStorage.getItem('bdg_theme') || 'system');
-loadDashboard();
+const _initTab = getTabFromUrl();
+if (isStandaloneOrigin() && window.location.pathname === '/') {
+  history.replaceState({ tab: _initTab }, '', '/' + _initTab);
+}
+showTab(_initTab, null, false);
 </script>
 </body>
 </html>`;
