@@ -119,15 +119,15 @@ export function renderDashboardHtml(opts: {
   .foot-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
   .foot-btn.logout-btn:hover { background: rgba(239,68,68,.14); color: var(--red); border-color: rgba(239,68,68,.3); }
   .tip { position: relative; }
-  .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); padding: 5px 9px; border-radius: 7px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; font-size: 11px; font-weight: 500; line-height: 1.35; white-space: normal; width: max-content; max-width: 215px; pointer-events: none; opacity: 0; transform: translateY(3px); transition: opacity .12s ease, transform .12s ease; z-index: 60; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
+  .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); padding: 5px 9px; border-radius: 7px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; font-size: 11px; font-weight: 500; line-height: 1.35; white-space: normal; width: max-content; max-width: 176px; pointer-events: none; visibility: hidden; opacity: 0; transform: translateY(3px); transition: opacity .12s ease, transform .12s ease, visibility .12s ease; z-index: 60; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
   .tip-l::after { left: 0; }
   .tip-c::after { left: 50%; transform: translate(-50%, 3px); }
   .tip-r::after { right: 0; }
-  .tip:hover::after, .tip:focus-visible::after { opacity: 1; transform: translateY(0); }
+  .tip:hover::after, .tip:focus-visible::after { visibility: visible; opacity: 1; transform: translateY(0); }
   .tip-c:hover::after, .tip-c:focus-visible::after { transform: translate(-50%, 0); }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
-  aside { width: 248px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+  aside { width: 248px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; position: sticky; top: 0; height: 100vh; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
   .brand { padding: 4px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
   .brand-biz { font-weight: 700; font-size: 15px; line-height: 1.25; color: var(--text); letter-spacing: -.01em; }
   .brand-sub { display: block; color: var(--muted); font-weight: 500; font-size: 11px; margin-top: 3px; }
