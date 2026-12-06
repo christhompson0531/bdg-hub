@@ -105,9 +105,9 @@ export function renderDashboardHtml(opts: {
   }
   [data-theme="light"] .b-paid, [data-theme="light"] .b-up, [data-theme="light"] .b-active, [data-theme="light"] .b-cloudflare, [data-theme="light"] .b-revenue { background: rgba(5,150,105,.12); color: #047857; }
   [data-theme="light"] .b-unpaid, [data-theme="light"] .b-down, [data-theme="light"] .b-expense { background: rgba(220,38,38,.12); color: #b91c1c; }
-  [data-theme="light"] .b-invoiced, [data-theme="light"] .b-retiring, [data-theme="light"] .b-billable { background: rgba(217,119,6,.13); color: #b45309; }
+  [data-theme="light"] .b-invoiced, [data-theme="light"] .b-retiring, [data-theme="light"] .b-billable, [data-theme="light"] .b-sent { background: rgba(217,119,6,.13); color: #b45309; }
   [data-theme="light"] .b-closed { background: rgba(37,99,235,.12); color: #1d4ed8; }
-  [data-theme="light"] .b-archived, [data-theme="light"] .b-unknown, [data-theme="light"] .b-none { background: rgba(100,116,139,.14); color: #475569; }
+  [data-theme="light"] .b-archived, [data-theme="light"] .b-inactive, [data-theme="light"] .b-unknown, [data-theme="light"] .b-none { background: rgba(100,116,139,.14); color: #475569; }
   [data-theme="light"] .alert-warn { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
   [data-theme="light"] .alert-ok { background: #d1fae5; border-color: #10b981; color: #065f46; }
   [data-theme="light"] .btn-ghost:hover { background: #cbd5e1; }
@@ -183,9 +183,9 @@ export function renderDashboardHtml(opts: {
   .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: capitalize; }
   .b-paid, .b-up, .b-active, .b-cloudflare { background: rgba(16,185,129,.15); color: #34d399; }
   .b-unpaid, .b-down, .b-expense { background: rgba(239,68,68,.15); color: #f87171; }
-  .b-invoiced, .b-retiring, .b-billable { background: rgba(245,158,11,.15); color: #fbbf24; }
+  .b-invoiced, .b-retiring, .b-billable, .b-sent { background: rgba(245,158,11,.15); color: #fbbf24; }
   .b-closed { background: rgba(59,130,246,.18); color: #60a5fa; }
-  .b-archived, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
+  .b-archived, .b-inactive, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
   .status-select { padding: 4px 8px; font-size: 12px; font-weight: 600; border-radius: 999px; cursor: pointer; }
   .btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
   .b-revenue { background: rgba(16,185,129,.15); color: #34d399; }
@@ -1510,6 +1510,21 @@ export function renderDashboardHtml(opts: {
 <script${nonceAttr}>
 const fmt = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const LABEL_MAP = {
+  ach: 'ACH', ssl: 'SSL', ai_software: 'AI / Software', client_payment: 'Client Payment',
+  home_office: 'Home Office', ad_hoc: 'Ad-Hoc', every_4_months: 'Every 4 Months',
+  annual_dec: 'Annual (Dec)', do_not_contact: 'Do Not Contact',
+  letsencrypt: "Let's Encrypt", positivessl: 'PositiveSSL', cloudflare: 'Cloudflare',
+  namecheap: 'Namecheap', starone: 'Star One', chase_visa: 'Chase Visa', citibank: 'Citibank',
+  cpanel: 'cPanel', wp: 'WordPress', bdg: 'BDG', scr: 'SCR',
+};
+const fmtLabel = (v) => {
+  const raw = String(v ?? '').trim();
+  if (!raw) return '—';
+  const key = raw.toLowerCase();
+  if (LABEL_MAP[key]) return LABEL_MAP[key];
+  return raw.replace(/[_-]+/g, ' ').replace(/\\b\\w/g, ch => ch.toUpperCase());
+};
 const safeUrl = (u) => {
   const s = String(u ?? '').trim();
   if (!s) return '';
@@ -2020,12 +2035,12 @@ async function loadDashboard() {
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
   document.getElementById('upcoming-body').innerHTML = (d.upcomingBilling || []).map(u =>
-    '<tr><td><strong>' + esc(u.name) + '</strong> <span class="badge b-' + esc(u.status) + '">' + esc(u.status) + '</span></td>' +
-    '<td>' + esc(u.billing_cadence) + '</td><td>' + esc(u.next_billing_date) + '</td><td>' + fmt(u.recurring_amount) + '</td></tr>'
+    '<tr><td><strong>' + esc(u.name) + '</strong> <span class="badge b-' + esc(u.status) + '">' + esc(fmtLabel(u.status)) + '</span></td>' +
+    '<td>' + esc(fmtLabel(u.billing_cadence)) + '</td><td>' + esc(u.next_billing_date) + '</td><td>' + fmt(u.recurring_amount) + '</td></tr>'
   ).join('');
 
   document.getElementById('cat-body').innerHTML = (d.expensesByCategory || []).map(c =>
-    '<tr><td>' + esc(c.category) + '</td><td>' + c.cnt + '</td><td><strong>' + fmt(c.total) + '</strong></td></tr>'
+    '<tr><td>' + esc(fmtLabel(c.category)) + '</td><td>' + c.cnt + '</td><td><strong>' + fmt(c.total) + '</strong></td></tr>'
   ).join('');
 }
 
@@ -2110,7 +2125,7 @@ async function updateInvoiceStatus(id, status) {
     body: JSON.stringify({ status, log_revenue: status === 'paid' })
   });
   if (res.ok) {
-    toast('Invoice status updated to ' + status.toUpperCase());
+    toast('Invoice status updated to ' + fmtLabel(status));
     loadInvoices();
     loadDashboard();
   } else {
@@ -2191,7 +2206,7 @@ async function openViewInvoiceModal(id) {
     inv.sent_at ? ('Sent: ' + inv.sent_at.slice(0, 16)) : '',
     inv.paid_at ? ('Paid: ' + inv.paid_at.slice(0, 10)) : '',
   ].filter(Boolean).join(' · ');
-  document.getElementById('vi-status-badge').innerHTML = '<span class="badge b-' + esc(inv.status) + '">' + esc(inv.status) + '</span>';
+  document.getElementById('vi-status-badge').innerHTML = '<span class="badge b-' + esc(inv.status) + '">' + esc(fmtLabel(inv.status)) + '</span>';
   document.getElementById('vi-billing').innerHTML =
     '<strong>Bill To:</strong> ' + esc(inv.billing_address || inv.client_name) +
     (inv.billing_email ? ('<div style="color:var(--muted);margin-top:3px">Email: ' + esc(inv.billing_email) + '</div>') : '');
@@ -2269,7 +2284,7 @@ async function openNewInvoiceModal(preselectClientId) {
   const sel = document.getElementById('ni-client');
   sel.disabled = false;
   sel.innerHTML = (d.clients || []).map(c =>
-    '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(c.status) + ')' : '') + '</option>'
+    '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(fmtLabel(c.status)) + ')' : '') + '</option>'
   ).join('');
   const activeFilterCli = document.getElementById('inv-client-filter')?.value;
   if (preselectClientId) sel.value = String(preselectClientId);
@@ -2292,7 +2307,7 @@ async function openEditInvoiceModal(id) {
   document.getElementById('ni-submit-btn').textContent = 'Save Changes';
   const sel = document.getElementById('ni-client');
   sel.innerHTML = (cliRes.clients || []).map(c =>
-    '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(c.status) + ')' : '') + '</option>'
+    '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(fmtLabel(c.status)) + ')' : '') + '</option>'
   ).join('');
   sel.value = String(inv.client_id);
   sel.disabled = true;
@@ -2438,9 +2453,9 @@ function renderTransactionsTable() {
   if (txPage > totalPages) txPage = totalPages;
   const slice = rows.slice((txPage - 1) * effPer, txPage * effPer);
   document.getElementById('tx-body').innerHTML = slice.map(t =>
-    '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(t.type) + '</span>' +
+    '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(fmtLabel(t.type)) + '</span>' +
     (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
-    '<td>' + esc(t.category) + '</td><td>' + esc(t.description) + '</td><td>' + esc(t.payment_source) + '</td>' +
+    '<td>' + esc(fmtLabel(t.category)) + '</td><td>' + esc(t.description) + '</td><td>' + esc(fmtLabel(t.payment_source)) + '</td>' +
     '<td><strong>' + fmt(t.amount) + '</strong></td>' +
     '<td style="display:flex;gap:6px;white-space:nowrap">' +
     '<button class="btn btn-sm btn-ghost" onclick="openTxModal(' + t.id + ')">Edit</button>' +
@@ -2545,8 +2560,8 @@ function renderClientsTable() {
 
   document.getElementById('clients-body').innerHTML = rows.map(c =>
     '<tr><td><strong>' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform || '') + '</div></td>' +
-      '<td><span class="badge b-' + esc(c.status) + '">' + esc(c.status) + '</span></td>' +
-      '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(c.payment_method) + '</td><td>' + esc(c.billing_cadence) + '</td>' +
+      '<td><span class="badge b-' + esc(c.status) + '">' + esc(fmtLabel(c.status)) + '</span></td>' +
+      '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(fmtLabel(c.payment_method)) + '</td><td>' + esc(fmtLabel(c.billing_cadence)) + '</td>' +
       '<td>' + (CAN_VIEW_FINANCE && c.invoice_count ? ('<button class="btn btn-sm btn-ghost" onclick="viewClientInvoices(' + c.id + ')">' + c.invoice_count + ' inv</button>') : esc(String(c.invoice_count || 0))) + '</td>' +
       '<td>' + fmt(c.open_balance) + '</td>' +
       '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" onclick="openClientVault(' + c.id + ')">' + (c.secret_count ? (c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
@@ -2716,8 +2731,8 @@ function renderSitesTable() {
   document.getElementById('sites-body').innerHTML = rows.map(s =>
     '<tr><td><a href="https://' + esc(s.domain) + '" target="_blank" rel="noopener noreferrer" style="color:var(--text);text-decoration:none;font-weight:700">' + esc(s.domain) + ' &#8599;</a></td><td>' + esc(s.client_name || 'BDG / Misc') + '</td>' +
     '<td>' + esc(s.host_provider) + '</td><td>' + esc(s.registrar) + '</td>' +
-    '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(s.cdn_provider) + '</span></td>' +
-    '<td>' + esc(s.ssl_provider) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(s.uptime_status) + '</span></td>' +
+    '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(fmtLabel(s.cdn_provider)) + '</span></td>' +
+    '<td>' + esc(fmtLabel(s.ssl_provider)) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(fmtLabel(s.uptime_status)) + '</span></td>' +
     '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + (s.secret_count ? (s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
     '<td style="display:flex;gap:6px;white-space:nowrap">' +
     (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openSiteModal(' + s.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteSite(' + s.id + ', this.dataset.domain)" data-domain="' + esc(s.domain) + '">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
@@ -3170,7 +3185,7 @@ function renderLeadsTable() {
       '<td><div style="display:flex;gap:4px;flex-wrap:wrap">' + (chips.join('') || '<span class="badge b-closed">Clean</span>') + '</div>' +
       (detailTxt ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">' + detailTxt + '</div>' : '') + '</td>' +
       '<td>' + contactHtml + '</td>' +
-      '<td><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' ? 'paid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(l.status) + '</span></td>' +
+      '<td><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' ? 'paid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(fmtLabel(l.status)) + '</span></td>' +
       '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
       '<button class="btn btn-sm btn-green" onclick="openLeadModal(' + l.id + ')">Review</button>' +
       (l.status !== 'dismissed' && l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'dismissed\\')">Skip</button>' : '') +
@@ -3280,7 +3295,7 @@ async function markLeadSentManual() {
     })
   });
   closeModal('lead-modal');
-  toast('Lead marked SENT and moved out of Qualified queue!');
+  toast('Lead marked Sent and moved out of Qualified queue!');
   loadLeads();
 }
 
@@ -3289,7 +3304,7 @@ async function setLeadStatus(id, status) {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status })
   });
-  toast('Lead updated to ' + status);
+  toast('Lead updated to ' + fmtLabel(status));
   loadLeads();
 }
 
@@ -3492,7 +3507,7 @@ function renderServicesTable() {
   document.getElementById('services-body').innerHTML = rows.map(s => {
     const nextSt = s.status === 'active' ? 'inactive' : 'active';
     return '<tr><td><strong>' + esc(s.category_name) + '</strong></td><td>' + esc(s.name) + '</td>' +
-      '<td><span class="badge b-' + esc(s.status) + '">' + esc(s.status) + '</span></td>' +
+      '<td><span class="badge b-' + esc(s.status) + '">' + esc(fmtLabel(s.status)) + '</span></td>' +
       '<td style="display:flex;gap:6px">' +
       '<button class="btn btn-sm btn-ghost" onclick="openServiceModal(' + s.id + ')">Edit</button>' +
       '<button class="btn btn-sm btn-ghost" onclick="toggleService(' + s.id + ', \\'' + nextSt + '\\')">' + (s.status === 'active' ? 'Deactivate' : 'Activate') + '</button>' +
@@ -3530,7 +3545,7 @@ async function submitService() {
 
 async function toggleService(id, status) {
   await fetch('/api/services/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
-  toast('Service marked ' + status);
+  toast('Service marked ' + fmtLabel(status));
   loadServices();
 }
 
@@ -3548,10 +3563,10 @@ async function loadTeam() {
   teamCache = {};
   document.getElementById('team-body').innerHTML = (d.team || []).map(m => {
     teamCache[m.id] = m;
-    return '<tr><td><strong>' + esc(m.name) + '</strong></td><td><span class="badge b-closed">' + esc(m.role) + '</span></td>' +
+    return '<tr><td><strong>' + esc(m.name) + '</strong></td><td><span class="badge b-closed">' + esc(fmtLabel(m.role)) + '</span></td>' +
       '<td>' + esc(m.email || '—') + '</td><td>' + esc(m.mobile || '—') + '</td>' +
       '<td>' + esc([m.city, m.state].filter(Boolean).join(', ') || '—') + '</td>' +
-      '<td><span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span></td>' +
+      '<td><span class="badge b-' + esc(m.status) + '">' + esc(fmtLabel(m.status)) + '</span></td>' +
       '<td style="display:flex;gap:6px">' +
       (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteTeamMember(' + m.id + ')">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
       '</td></tr>';
@@ -3653,7 +3668,7 @@ function renderEmpRoster() {
       '<td><span class="badge tip tip-c" style="background:' + rb.bg + ';color:#fff;display:inline-flex;align-items:center;gap:4px" data-tip="' + esc(rb.tip) + '">' + rb.icon + ' ' + esc(rb.label) + '</span></td>' +
       '<td style="font-size:12px;color:var(--text-soft)">' + esc(contact) + '</td>' +
       '<td style="font-size:12px;color:var(--muted)">' + esc(loc) + '</td>' +
-      '<td><span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span></td>' +
+      '<td><span class="badge b-' + esc(m.status) + '">' + esc(fmtLabel(m.status)) + '</span></td>' +
       '<td><button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button></td>' +
     '</tr>';
   }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:18px">No team members match this role filter.</td></tr>';
@@ -3665,7 +3680,7 @@ async function loadEmployees() {
   const k = d.kpis || {};
   const rc = k.roleCounts || {};
   const empCards = [
-    { l: 'Active Team', v: k.activeTeam || 0, s: (rc.director || 0) + ' dir · ' + (rc.partner || 0) + ' partners · ' + (rc.associate || 0) + ' assoc · ' + (k.inactiveTeam || 0) + ' inactive', c: 'blue' },
+    { l: 'Active Team', v: k.activeTeam || 0, s: (rc.director || 0) + ' Director · ' + (rc.partner || 0) + ' Partners · ' + (rc.associate || 0) + ' Associates · ' + (k.inactiveTeam || 0) + ' Inactive', c: 'blue' },
     ...(d.canViewFinance ? [{ l: CURRENT_YEAR + ' Contractor Spend', v: fmt(k.contractorTotal), s: (k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of ' + CURRENT_YEAR + ' rev', c: 'amber' }] : []),
     { l: 'Hiring Pipeline', v: k.realApplicants || 0, s: (k.applicantsNew || 0) + ' new · ' + (k.applicantsReviewing || 0) + ' reviewing · ' + (k.applicantsHired || 0) + ' hired', c: 'green' },
     { l: 'Managed Workload', v: (k.activeClients || 0) + ' Clients', s: (k.sitesUp || 0) + '/' + (k.sitesTotal || 0) + ' sites up' + (k.sitesDown ? ' · ' + k.sitesDown + ' down' : ''), c: k.sitesDown ? 'amber' : 'green' },
@@ -3677,14 +3692,14 @@ async function loadEmployees() {
   const payoutsEl = document.getElementById('emp-payouts-body');
   if (payoutsEl) {
     payoutsEl.innerHTML = (d.contractorPayouts || []).map(p =>
-      '<tr><td style="white-space:nowrap">' + esc(p.tx_date) + '</td><td>' + esc(p.description) + '</td><td>' + esc(p.payment_source || '—') + '</td><td><strong>' + fmt(p.amount) + '</strong></td></tr>'
+      '<tr><td style="white-space:nowrap">' + esc(p.tx_date) + '</td><td>' + esc(p.description) + '</td><td>' + esc(fmtLabel(p.payment_source)) + '</td><td><strong>' + fmt(p.amount) + '</strong></td></tr>'
     ).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:16px">No contractor payouts logged for 2026.</td></tr>';
   }
 
   document.getElementById('emp-apps-body').innerHTML = (d.recentApplicants || []).map(a =>
     '<tr><td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + '</div></td>' +
     '<td style="font-size:12px">' + esc([a.city, a.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(a.schedule || '') + '</div></td>' +
-    '<td><span class="badge b-' + (a.status === 'hired' ? 'up' : a.status === 'reviewing' ? 'closed' : 'invoiced') + '">' + esc(a.status) + '</span></td></tr>'
+    '<td><span class="badge b-' + (a.status === 'hired' ? 'up' : a.status === 'reviewing' ? 'closed' : 'invoiced') + '">' + esc(fmtLabel(a.status)) + '</span></td></tr>'
   ).join('') || '<tr><td colspan="3" style="text-align:center;color:var(--muted);padding:16px">No active applicants.</td></tr>';
 
   const clientsHtml = (d.activeClients || []).map(cl =>
@@ -3916,7 +3931,7 @@ async function loadInquiries() {
     return '<tr><td style="white-space:nowrap">' + esc((q.created_at || '').slice(0, 10)) + '</td>' +
     '<td><strong>' + esc(q.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(q.email) + (q.phone ? ' · ' + esc(q.phone) : '') + '</div></td>' +
     '<td style="max-width:420px;font-size:12px;color:var(--text-soft)">' + esc((q.requirement || '').slice(0, 180)) + ((q.requirement || '').length > 180 ? '…' : '') + '</td>' +
-    '<td><span class="badge b-' + (q.status === 'spam' ? 'unpaid' : q.status === 'reviewed' ? 'up' : 'sent') + '">' + esc(q.status) + '</span></td>' +
+    '<td><span class="badge b-' + (q.status === 'spam' ? 'unpaid' : q.status === 'reviewed' ? 'up' : 'sent') + '">' + esc(fmtLabel(q.status)) + '</span></td>' +
     '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
     '<button class="btn btn-sm btn-ghost" onclick="viewInquiry(' + q.id + ')">View</button>' +
     (q.status !== 'reviewed' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'reviewed\\')">Reviewed</button>' : '') +
@@ -3929,7 +3944,7 @@ async function loadInquiries() {
 function viewInquiry(id) {
   const q = inquiriesCache[id];
   if (!q) return;
-  openDetailModal(q.name, [q.email, q.phone, (q.created_at || '').slice(0, 10), 'Status: ' + q.status].filter(Boolean).join(' · '), q.requirement || '');
+  openDetailModal(q.name, [q.email, q.phone, (q.created_at || '').slice(0, 10), 'Status: ' + fmtLabel(q.status)].filter(Boolean).join(' · '), q.requirement || '');
 }
 
 async function deleteInquiry(id) {
@@ -3941,7 +3956,7 @@ async function deleteInquiry(id) {
 
 async function setInqStatus(id, status) {
   await fetch('/api/inquiries/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
-  toast('Inquiry marked ' + status);
+  toast('Inquiry marked ' + fmtLabel(status));
   loadInquiries();
 }
 
@@ -3961,7 +3976,7 @@ async function loadApplicants() {
     '<td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + (a.mobile ? ' · ' + esc(a.mobile) : '') + '</div></td>' +
     '<td style="font-size:12px">' + esc([a.city, a.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(a.schedule || '') + '</div></td>' +
     '<td style="max-width:340px;font-size:12px;color:var(--text-soft)">' + esc((a.comment || '').slice(0, 140)) + (safeUrl(a.profile_link) ? '<div><a href="' + esc(safeUrl(a.profile_link)) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Profile &#8599;</a></div>' : '') + '</td>' +
-    '<td><span class="badge b-' + (a.status === 'spam' ? 'unpaid' : a.status === 'hired' ? 'up' : 'sent') + '">' + esc(a.status) + '</span></td>' +
+    '<td><span class="badge b-' + (a.status === 'spam' ? 'unpaid' : a.status === 'hired' ? 'up' : 'sent') + '">' + esc(fmtLabel(a.status)) + '</span></td>' +
     '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
     '<button class="btn btn-sm btn-ghost" onclick="viewApplicant(' + a.id + ')">View</button>' +
     (a.status !== 'reviewing' && a.status !== 'hired' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'reviewing\\')">Review</button>' : '') +
@@ -3975,7 +3990,7 @@ async function loadApplicants() {
 function viewApplicant(id) {
   const a = applicantsCache[id];
   if (!a) return;
-  const meta = [a.email, a.mobile, [a.city, a.state].filter(Boolean).join(', '), a.schedule, 'Status: ' + a.status].filter(Boolean).join(' · ');
+  const meta = [a.email, a.mobile, [a.city, a.state].filter(Boolean).join(', '), a.schedule, 'Status: ' + fmtLabel(a.status)].filter(Boolean).join(' · ');
   openDetailModal(a.name, meta, (a.comment || '(No notes)') + (a.profile_link ? '\\n\\nProfile: ' + a.profile_link : ''));
 }
 
@@ -4000,7 +4015,7 @@ async function deleteApplicant(id) {
 
 async function setAppStatus(id, status) {
   await fetch('/api/applicants/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
-  toast('Applicant marked ' + status);
+  toast('Applicant marked ' + fmtLabel(status));
   loadApplicants();
 }
 
