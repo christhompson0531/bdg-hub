@@ -15,9 +15,80 @@ const app = new Hono<{ Bindings: AppEnv }>();
 
 app.use('/api/*', cors());
 
+async function signSession(secret: string, payload: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
+  const hex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${payload}.${hex}`;
+}
+
+async function verifySessionCookie(cookieHeader: string, secret: string): Promise<boolean> {
+  const m = cookieHeader.match(/(?:^|;\s*)bdg_session=([^;]+)/);
+  if (!m) return false;
+  const val = decodeURIComponent(m[1]);
+  const dot = val.lastIndexOf('.');
+  if (dot <= 0) return false;
+  const payload = val.slice(0, dot);
+  const parts = payload.split(':');
+  const issuedAt = Number(parts[1] || 0);
+  if (!issuedAt || Date.now() - issuedAt > 2592000 * 1000) return false;
+  const expected = await signSession(secret, payload);
+  return timingSafeMatch(val, expected);
+}
+
+// Public login & logout routes
+app.get('/login', (c) => {
+  const err = c.req.query('err') === '1';
+  const appName = c.env.APP_NAME || 'Cakeboot v2.0';
+  return c.html(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Sign In — ${escapeHtml(appName)}</title>
+<style>
+  :root{--bg:#0b1120;--card:#111827;--border:#263348;--text:#f1f5f9;--muted:#94a3b8;--accent:#3b82f6}
+  @media(prefers-color-scheme:light){:root{--bg:#f1f5f9;--card:#fff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}}
+  *{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px;width:100%;max-width:380px}
+  h1{font-size:20px;margin-bottom:4px}p{font-size:13px;color:var(--muted);margin-bottom:18px}
+  label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
+  input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;margin-bottom:14px}
+  button{width:100%;padding:10px;border:none;border-radius:8px;background:var(--accent);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+  .err{background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#f87171;padding:9px 12px;border-radius:8px;font-size:13px;margin-bottom:14px}
+</style></head><body><div class="box">
+<h1>${escapeHtml(appName)}</h1><p>Admin sign in (Cloudflare Edge)</p>
+${err ? '<div class="err">Invalid username or password.</div>' : ''}
+<form method="POST" action="/login">
+  <label for="u">Username</label><input id="u" name="username" value="admin" required autocomplete="username"/>
+  <label for="p">Password</label><input id="p" name="password" type="password" required autocomplete="current-password" autofocus/>
+  <button type="submit">Sign In</button>
+</form></div></body></html>`);
+});
+
+app.post('/login', async (c) => {
+  const adminPass = c.env.ADMIN_PASSWORD?.trim();
+  if (!adminPass) return c.redirect('/');
+  const form = await c.req.parseBody();
+  const user = String(form.username || '').trim();
+  const pass = String(form.password || '');
+  if (user === 'admin' && pass && timingSafeMatch(pass, adminPass)) {
+    const token = await signSession(adminPass, `admin:${Date.now()}`);
+    const headers = new Headers({ Location: '/', 'Cache-Control': 'no-store' });
+    headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+    headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+    return new Response(null, { status: 302, headers });
+  }
+  return c.redirect('/login?err=1');
+});
+
+app.get('/logout', () => {
+  const headers = new Headers({ Location: '/login', 'Cache-Control': 'no-store' });
+  headers.append('Set-Cookie', 'bdg_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  headers.append('Set-Cookie', 'bdg_logged_out=1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000');
+  return new Response(null, { status: 302, headers });
+});
+
 // Protect UI & API when ADMIN_PASSWORD or API_TOKEN is configured (production edge safety)
 app.use('*', async (c, next) => {
-  if (c.req.path === '/api/health') return next();
+  if (c.req.path === '/api/health' || c.req.path === '/login' || c.req.path === '/logout') return next();
   const adminPass = c.env.ADMIN_PASSWORD?.trim();
   const apiToken = c.env.API_TOKEN?.trim();
   if (!adminPass && !apiToken) return next(); // local dev without auth secrets
@@ -27,20 +98,25 @@ app.use('*', async (c, next) => {
     const token = auth.slice(7).trim();
     if (token && timingSafeMatch(token, apiToken)) return next();
   }
-  if (adminPass && auth.startsWith('Basic ')) {
-    try {
-      const decoded = atob(auth.slice(6).trim());
-      const idx = decoded.indexOf(':');
-      const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
-      if (pass && timingSafeMatch(pass, adminPass)) return next();
-    } catch {
-      // fall through to 401
+  if (adminPass) {
+    const cookie = c.req.header('Cookie') || '';
+    if (cookie && (await verifySessionCookie(cookie, adminPass))) return next();
+    const loggedOut = /(?:^|;\s*)bdg_logged_out=1(?:;|$)/.test(cookie);
+    if (!loggedOut && auth.startsWith('Basic ')) {
+      try {
+        const decoded = atob(auth.slice(6).trim());
+        const idx = decoded.indexOf(':');
+        const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
+        if (pass && timingSafeMatch(pass, adminPass)) return next();
+      } catch {
+        // fall through
+      }
     }
   }
-  return new Response('Authentication required', {
-    status: 401,
-    headers: { 'WWW-Authenticate': 'Basic realm="BDG Hub Admin"' },
-  });
+  if (c.req.path.startsWith('/api/')) {
+    return c.json({ error: 'Authentication required' }, 401);
+  }
+  return c.redirect('/login');
 });
 
 function timingSafeMatch(a: string, b: string): boolean {
@@ -192,6 +268,41 @@ app.post('/api/clients', async (c) => {
     )
     .run();
   return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.patch('/api/clients/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>();
+  await c.env.DB.prepare(
+    `UPDATE clients SET
+      name = COALESCE(NULLIF(?, ''), name),
+      status = COALESCE(?, status),
+      billing_email = COALESCE(?, billing_email),
+      billing_cc = COALESCE(?, billing_cc),
+      payment_method = COALESCE(?, payment_method),
+      billing_cadence = COALESCE(?, billing_cadence),
+      recurring_amount = COALESCE(?, recurring_amount),
+      next_billing_date = COALESCE(?, next_billing_date),
+      platform = COALESCE(?, platform),
+      notes = COALESCE(?, notes),
+      updated_at = datetime('now')
+     WHERE id = ?`
+  )
+    .bind(
+      b.name !== undefined ? String(b.name).trim() : null,
+      b.status ? String(b.status) : null,
+      b.billing_email !== undefined ? String(b.billing_email) : null,
+      b.billing_cc !== undefined ? String(b.billing_cc) : null,
+      b.payment_method ? String(b.payment_method) : null,
+      b.billing_cadence ? String(b.billing_cadence) : null,
+      b.recurring_amount !== undefined ? Number(b.recurring_amount) : null,
+      b.next_billing_date !== undefined ? (b.next_billing_date ? String(b.next_billing_date) : null) : null,
+      b.platform !== undefined ? String(b.platform) : null,
+      b.notes !== undefined ? String(b.notes) : null,
+      id
+    )
+    .run();
+  return c.json({ ok: true, id });
 });
 
 // === Invoices ===
@@ -1093,9 +1204,75 @@ app.post('/api/team', async (c) => {
   return c.json({ ok: true, id: res.meta.last_row_id }, 201);
 });
 
+app.patch('/api/team/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>();
+  await c.env.DB.prepare(
+    `UPDATE team_members SET
+      name = COALESCE(NULLIF(?, ''), name),
+      role = COALESCE(?, role),
+      email = COALESCE(?, email),
+      mobile = COALESCE(?, mobile),
+      city = COALESCE(?, city),
+      state = COALESCE(?, state),
+      status = COALESCE(?, status)
+     WHERE id = ?`
+  )
+    .bind(
+      b.name !== undefined ? String(b.name).trim() : null,
+      b.role ? String(b.role) : null,
+      b.email !== undefined ? String(b.email) : null,
+      b.mobile !== undefined ? String(b.mobile) : null,
+      b.city !== undefined ? String(b.city) : null,
+      b.state !== undefined ? String(b.state) : null,
+      b.status ? String(b.status) : null,
+      id
+    )
+    .run();
+  return c.json({ ok: true, id });
+});
+
 app.get('/api/services', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT * FROM service_catalog ORDER BY category_name ASC, name ASC').all();
   return c.json({ services: results });
+});
+
+app.post('/api/services', async (c) => {
+  const b = await c.req.json<{ category_name?: string; name?: string; status?: string }>();
+  const name = String(b.name || '').trim();
+  const cat = String(b.category_name || 'General').trim() || 'General';
+  if (!name) return c.json({ error: 'Service name is required' }, 400);
+  const st = b.status === 'inactive' ? 'inactive' : 'active';
+  const res = await c.env.DB.prepare('INSERT INTO service_catalog (category_name, name, status) VALUES (?, ?, ?)')
+    .bind(cat, name, st)
+    .run();
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.patch('/api/services/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<{ category_name?: string; name?: string; status?: string }>();
+  await c.env.DB.prepare(
+    `UPDATE service_catalog SET
+      category_name = COALESCE(NULLIF(?, ''), category_name),
+      name = COALESCE(NULLIF(?, ''), name),
+      status = COALESCE(?, status)
+     WHERE id = ?`
+  )
+    .bind(
+      b.category_name !== undefined ? String(b.category_name).trim() : null,
+      b.name !== undefined ? String(b.name).trim() : null,
+      b.status && ['active', 'inactive'].includes(b.status) ? b.status : null,
+      id
+    )
+    .run();
+  return c.json({ ok: true, id });
+});
+
+app.delete('/api/services/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  await c.env.DB.prepare('DELETE FROM service_catalog WHERE id = ?').bind(id).run();
+  return c.json({ ok: true, id });
 });
 
 export default app;

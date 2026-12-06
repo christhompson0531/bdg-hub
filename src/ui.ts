@@ -145,6 +145,10 @@ export function renderDashboardHtml(opts: {
       <button class="theme-pill" id="th-light" onclick="setTheme('light')">Light</button>
       <button class="theme-pill" id="th-dark" onclick="setTheme('dark')">Dark</button>
     </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding:0 4px;font-size:11px;color:var(--muted)">
+      <span>Signed in: <strong>Admin</strong></span>
+      <a href="/logout" style="color:var(--red);text-decoration:none;font-weight:600">Sign Out</a>
+    </div>
   </div>
 </aside>
 
@@ -349,21 +353,25 @@ export function renderDashboardHtml(opts: {
           <option value="associate">Associates</option>
           <option value="admin">Admins</option>
         </select>
+        <button class="btn" onclick="openTeamModal()">+ Add Member</button>
       </div>
     </header>
     <div class="card" style="overflow-x:auto">
       <table>
-        <thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Phone</th><th>Location</th><th>Status</th></tr></thead>
+        <thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Phone</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody id="team-body"></tbody>
       </table>
     </div>
   </section>
 
   <section id="tab-services" class="tab">
-    <header><h1>Service Catalog</h1></header>
+    <header>
+      <h1>Service Catalog</h1>
+      <button class="btn" onclick="openServiceModal()">+ Add Service</button>
+    </header>
     <div class="card" style="overflow-x:auto">
       <table>
-        <thead><tr><th>Category</th><th>Service Name</th><th>Status</th></tr></thead>
+        <thead><tr><th>Category</th><th>Service Name</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody id="services-body"></tbody>
       </table>
     </div>
@@ -463,6 +471,49 @@ export function renderDashboardHtml(opts: {
         <button class="btn btn-ghost" onclick="closeModal('lead-modal')">Cancel</button>
         <button class="btn btn-green" onclick="submitSendLead()">Approve &amp; Send via Brevo</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Add/Edit Service Modal -->
+<div class="modal-bg" id="svc-modal">
+  <div class="modal">
+    <h2 style="font-size:18px;margin-bottom:14px;" id="svc-modal-title">Add Service</h2>
+    <input type="hidden" id="svc-id" />
+    <div class="form-group"><label>Category</label>
+      <input id="svc-cat" list="svc-cats" placeholder="e.g. Websites, Hosting, Software, Security" />
+      <datalist id="svc-cats"><option value="Websites"><option value="Hosting"><option value="Software"><option value="Digital Marketing & Design"><option value="Security"></datalist>
+    </div>
+    <div class="form-group"><label>Service Name</label><input id="svc-name" placeholder="e.g. Managed Cloudflare CDN + SSL Care Plan" /></div>
+    <div class="form-group"><label>Status</label><select id="svc-status"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn btn-ghost" onclick="closeModal('svc-modal')">Cancel</button>
+      <button class="btn" onclick="submitService()">Save Service</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add/Edit Team Member Modal -->
+<div class="modal-bg" id="team-modal">
+  <div class="modal">
+    <h2 style="font-size:18px;margin-bottom:14px;" id="team-modal-title">Add Team Member</h2>
+    <input type="hidden" id="tm-id" />
+    <div class="split">
+      <div class="form-group"><label>Full Name</label><input id="tm-name" /></div>
+      <div class="form-group"><label>Role</label><select id="tm-role"><option value="partner">Partner</option><option value="associate">Associate</option><option value="director">Director</option><option value="admin">Admin</option></select></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Email</label><input id="tm-email" /></div>
+      <div class="form-group"><label>Phone</label><input id="tm-mobile" /></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>City</label><input id="tm-city" /></div>
+      <div class="form-group"><label>State</label><input id="tm-state" /></div>
+    </div>
+    <div class="form-group"><label>Status</label><select id="tm-status"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn btn-ghost" onclick="closeModal('team-modal')">Cancel</button>
+      <button class="btn" onclick="submitTeam()">Save Member</button>
     </div>
   </div>
 </div>
@@ -980,22 +1031,112 @@ function copyEcosystemBrief() {
   navigator.clipboard.writeText(lines.join('\\n')).then(() => toast('Live AI Ecosystem Brief copied to clipboard!'));
 }
 
+let svcCache = {};
+let teamCache = {};
+
 async function loadServices() {
   const d = await fetch('/api/services').then(r => r.json());
-  document.getElementById('services-body').innerHTML = (d.services || []).map(s =>
-    '<tr><td><strong>' + esc(s.category_name) + '</strong></td><td>' + esc(s.name) + '</td><td><span class="badge b-' + esc(s.status) + '">' + esc(s.status) + '</span></td></tr>'
-  ).join('');
+  svcCache = {};
+  document.getElementById('services-body').innerHTML = (d.services || []).map(s => {
+    svcCache[s.id] = s;
+    const nextSt = s.status === 'active' ? 'inactive' : 'active';
+    return '<tr><td><strong>' + esc(s.category_name) + '</strong></td><td>' + esc(s.name) + '</td>' +
+      '<td><span class="badge b-' + esc(s.status) + '">' + esc(s.status) + '</span></td>' +
+      '<td style="display:flex;gap:6px">' +
+      '<button class="btn btn-sm btn-ghost" onclick="openServiceModal(' + s.id + ')">Edit</button>' +
+      '<button class="btn btn-sm btn-ghost" onclick="toggleService(' + s.id + ', \\'' + nextSt + '\\')">' + (s.status === 'active' ? 'Deactivate' : 'Activate') + '</button>' +
+      '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteService(' + s.id + ')">Delete</button>' +
+      '</td></tr>';
+  }).join('');
+}
+
+function openServiceModal(id) {
+  const s = id ? svcCache[id] : null;
+  document.getElementById('svc-modal-title').textContent = s ? 'Edit Service' : 'Add Service';
+  document.getElementById('svc-id').value = s ? s.id : '';
+  document.getElementById('svc-cat').value = s ? s.category_name : 'Websites';
+  document.getElementById('svc-name').value = s ? s.name : '';
+  document.getElementById('svc-status').value = s ? s.status : 'active';
+  document.getElementById('svc-modal').classList.add('open');
+}
+
+async function submitService() {
+  const id = document.getElementById('svc-id').value;
+  const payload = {
+    category_name: document.getElementById('svc-cat').value,
+    name: document.getElementById('svc-name').value,
+    status: document.getElementById('svc-status').value,
+  };
+  const res = await fetch(id ? ('/api/services/' + id) : '/api/services', {
+    method: id ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  closeModal('svc-modal');
+  if (res.ok) { toast(id ? 'Service updated!' : 'Service added!'); loadServices(); }
+  else toast('Failed to save service', false);
+}
+
+async function toggleService(id, status) {
+  await fetch('/api/services/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+  toast('Service marked ' + status);
+  loadServices();
+}
+
+async function deleteService(id) {
+  if (!confirm('Delete this service from the catalog?')) return;
+  await fetch('/api/services/' + id, { method: 'DELETE' });
+  toast('Service deleted');
+  loadServices();
 }
 
 async function loadTeam() {
   const role = document.getElementById('team-role-filter').value;
   const d = await fetch('/api/team?role=' + encodeURIComponent(role)).then(r => r.json());
-  document.getElementById('team-body').innerHTML = (d.team || []).map(m =>
-    '<tr><td><strong>' + esc(m.name) + '</strong></td><td><span class="badge b-closed">' + esc(m.role) + '</span></td>' +
-    '<td>' + esc(m.email || '—') + '</td><td>' + esc(m.mobile || '—') + '</td>' +
-    '<td>' + esc([m.city, m.state].filter(Boolean).join(', ') || '—') + '</td>' +
-    '<td><span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span></td></tr>'
-  ).join('');
+  teamCache = {};
+  document.getElementById('team-body').innerHTML = (d.team || []).map(m => {
+    teamCache[m.id] = m;
+    return '<tr><td><strong>' + esc(m.name) + '</strong></td><td><span class="badge b-closed">' + esc(m.role) + '</span></td>' +
+      '<td>' + esc(m.email || '—') + '</td><td>' + esc(m.mobile || '—') + '</td>' +
+      '<td>' + esc([m.city, m.state].filter(Boolean).join(', ') || '—') + '</td>' +
+      '<td><span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span></td>' +
+      '<td><button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button></td></tr>';
+  }).join('');
+}
+
+function openTeamModal(id) {
+  const m = id ? teamCache[id] : null;
+  document.getElementById('team-modal-title').textContent = m ? 'Edit Team Member' : 'Add Team Member';
+  document.getElementById('tm-id').value = m ? m.id : '';
+  document.getElementById('tm-name').value = m ? m.name : '';
+  document.getElementById('tm-role').value = m ? m.role : 'partner';
+  document.getElementById('tm-email').value = m ? (m.email || '') : '';
+  document.getElementById('tm-mobile').value = m ? (m.mobile || '') : '';
+  document.getElementById('tm-city').value = m ? (m.city || '') : '';
+  document.getElementById('tm-state').value = m ? (m.state || '') : '';
+  document.getElementById('tm-status').value = m ? (m.status || 'active') : 'active';
+  document.getElementById('team-modal').classList.add('open');
+}
+
+async function submitTeam() {
+  const id = document.getElementById('tm-id').value;
+  const payload = {
+    name: document.getElementById('tm-name').value,
+    role: document.getElementById('tm-role').value,
+    email: document.getElementById('tm-email').value,
+    mobile: document.getElementById('tm-mobile').value,
+    city: document.getElementById('tm-city').value,
+    state: document.getElementById('tm-state').value,
+    status: document.getElementById('tm-status').value,
+  };
+  const res = await fetch(id ? ('/api/team/' + id) : '/api/team', {
+    method: id ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  closeModal('team-modal');
+  if (res.ok) { toast(id ? 'Member updated!' : 'Member added!'); loadTeam(); }
+  else toast('Failed to save member', false);
 }
 
 async function loadInquiries() {
