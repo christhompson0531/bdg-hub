@@ -182,7 +182,7 @@ function normalizeRole(r: unknown): AppRole {
   return 'associate';
 }
 
-function parseSessionParts(cookieHeader: string): { username: string; role: AppRole; issuedAt: number } | null {
+function parseSessionParts(cookieHeader: string): { username: string; role: AppRole; issuedAt: number; authMethod: 'password' | 'magic' } | null {
   const m = cookieHeader.match(/(?:^|;\s*)bdg_session=([^;]+)/);
   if (!m) return null;
   const val = decodeURIComponent(m[1]);
@@ -191,10 +191,15 @@ function parseSessionParts(cookieHeader: string): { username: string; role: AppR
   const payload = val.slice(0, dot);
   const parts = payload.split(':');
   if (parts.length === 2) {
-    return { username: parts[0] || 'admin', role: 'admin', issuedAt: Number(parts[1] || 0) };
+    return { username: parts[0] || 'admin', role: 'admin', issuedAt: Number(parts[1] || 0), authMethod: 'password' };
   }
   if (parts.length >= 3) {
-    return { username: parts[0] || 'admin', role: normalizeRole(parts[1]), issuedAt: Number(parts[2] || 0) };
+    return {
+      username: parts[0] || 'admin',
+      role: normalizeRole(parts[1]),
+      issuedAt: Number(parts[2] || 0),
+      authMethod: parts[3] === 'magic' ? 'magic' : 'password',
+    };
   }
   return null;
 }
@@ -202,26 +207,37 @@ function parseSessionParts(cookieHeader: string): { username: string; role: AppR
 async function resolveRequestRole(
   req: Request,
   env: AppEnv
-): Promise<{ username: string; displayName: string; actualRole: AppRole; effectiveRole: AppRole; isPreview: boolean }> {
+): Promise<{
+  username: string;
+  displayName: string;
+  actualRole: AppRole;
+  effectiveRole: AppRole;
+  isPreview: boolean;
+  authMethod: 'password' | 'magic' | 'bearer';
+  hasPassword: boolean;
+}> {
   const auth = req.headers.get('Authorization') || '';
   const apiToken = env.API_TOKEN?.trim();
   if (apiToken && auth.startsWith('Bearer ') && timingSafeMatch(auth.slice(7).trim(), apiToken)) {
-    return { username: 'automation', displayName: 'Automation', actualRole: 'admin', effectiveRole: 'admin', isPreview: false };
+    return { username: 'automation', displayName: 'Automation', actualRole: 'admin', effectiveRole: 'admin', isPreview: false, authMethod: 'bearer', hasPassword: true };
   }
   const cookie = req.headers.get('Cookie') || '';
   const sess = parseSessionParts(cookie);
   let username = sess?.username || 'admin';
   let displayName = username;
   let actualRole: AppRole = sess?.role || 'admin';
+  const authMethod: 'password' | 'magic' = sess?.authMethod || 'password';
+  let hasPassword = true;
 
   // Enforce live D1 role and pull exact case-sensitive employee name from team_members
   if (username.includes('@')) {
-    const member = await env.DB.prepare('SELECT name, role, status FROM team_members WHERE LOWER(TRIM(email)) = ?')
+    const member = await env.DB.prepare('SELECT name, role, status, password_hash FROM team_members WHERE LOWER(TRIM(email)) = ?')
       .bind(username.toLowerCase())
-      .first<{ name: string; role: string; status: string }>();
+      .first<{ name: string; role: string; status: string; password_hash?: string }>();
     if (member) {
       actualRole = normalizeRole(member.role);
       if (member.name && member.name.trim()) displayName = member.name.trim();
+      hasPassword = Boolean(member.password_hash && member.password_hash.trim());
     }
   } else if (username === 'admin') {
     const adminRow = await env.DB.prepare(
@@ -244,7 +260,7 @@ async function resolveRequestRole(
       }
     }
   }
-  return { username, displayName, actualRole, effectiveRole, isPreview };
+  return { username, displayName, actualRole, effectiveRole, isPreview, authMethod, hasPassword };
 }
 
 async function verifySessionCookie(cookieHeader: string, secret: string, maxAgeSec = 7 * 86400): Promise<boolean> {
@@ -432,30 +448,24 @@ async function resolveAuthEmailTarget(
       .map((s) => String(s || '').trim().toLowerCase())
       .filter(Boolean)
   );
-  const member = await env.DB.prepare("SELECT email, name, role FROM team_members WHERE LOWER(TRIM(email)) = ? AND status = 'active'")
+  const member = await env.DB.prepare(
+    "SELECT email, name, role FROM team_members WHERE LOWER(TRIM(email)) = ? AND status = 'active' AND role != 'candidate'"
+  )
     .bind(email)
     .first<{ email: string; name: string; role: string }>();
 
-  if (purpose === 'magic_login') {
-    if (member) {
-      const role = normalizeRole(member.role);
-      const isAdmin = role === 'admin';
-      return {
-        email: member.email.trim().toLowerCase(),
-        username: member.email.trim().toLowerCase(),
-        role,
-        isAdminEmail: isAdmin,
-        deliverDirectInStaging: isAdmin || adminEmails.has(email),
-      };
-    }
-    if (adminEmails.has(email)) {
-      return { email, username: 'admin', role: 'admin', isAdminEmail: true, deliverDirectInStaging: true };
-    }
-    return null;
+  if (member) {
+    const role = normalizeRole(member.role);
+    const isAdmin = role === 'admin';
+    return {
+      email: member.email.trim().toLowerCase(),
+      username: member.email.trim().toLowerCase(),
+      role,
+      isAdminEmail: isAdmin,
+      deliverDirectInStaging: isAdmin || adminEmails.has(email),
+    };
   }
-
-  // password_reset is Admin-only (matches active admin in team_members or configured adminEmails)
-  if ((member && normalizeRole(member.role) === 'admin') || adminEmails.has(email)) {
+  if (adminEmails.has(email)) {
     return { email, username: 'admin', role: 'admin', isAdminEmail: true, deliverDirectInStaging: true };
   }
   return null;
@@ -523,7 +533,7 @@ app.get('/login', async (c) => {
 <div id="pane-password"${mode !== 'password' ? ' class="hidden"' : ''}>
   <form method="POST" action="/login">
     <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
-    <label for="u">Username</label><input id="u" name="username" value="admin" required autocomplete="username"/>
+    <label for="u">Username or Email</label><input id="u" name="username" placeholder="admin or you@company.com" required autocomplete="username"/>
     <div class="lbl-row">
       <label for="p">Password</label>
       <button type="button" class="link" data-pane="reset">Forgot password?</button>
@@ -560,8 +570,8 @@ app.get('/login', async (c) => {
 <div id="pane-reset"${mode !== 'reset' ? ' class="hidden"' : ''}>
   <form method="POST" action="/auth/request-link">
     <input type="hidden" name="purpose" value="password_reset"/>
-    <label for="r-email">Admin Email Address</label>
-    <input id="r-email" name="email" type="email" required placeholder="info@bootstrapdigitalgroup.com" autocomplete="email"/>
+    <label for="r-email">Work Email Address</label>
+    <input id="r-email" name="email" type="email" required placeholder="you@company.com" autocomplete="email"/>
     <button type="submit" class="primary">Send Password Reset Link</button>
   </form>
   <div style="text-align:center;margin-top:14px">
@@ -742,7 +752,7 @@ app.post('/auth/verify', async (c) => {
   const cs = await getCompanySettings(c.env.DB, c.env);
   const maxAge = cs.session_ttl_days * 86400;
   const role = normalizeRole(row.role);
-  const sessToken = await signSession(sessionSecret, `${row.username}:${role}:${Date.now()}`);
+  const sessToken = await signSession(sessionSecret, `${row.username}:${role}:${Date.now()}:magic`);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: row.username, role, action: 'auth.magic_link_login', target: row.email });
   const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
@@ -798,10 +808,10 @@ app.post('/auth/reset', async (c) => {
   const tokenHash = await sha256Hex(token);
   const now = Math.floor(Date.now() / 1000);
   const row = await c.env.DB.prepare(
-    "SELECT email, expires_at, used_at FROM auth_tokens WHERE token_hash = ? AND purpose = 'password_reset'"
+    "SELECT email, username, role, expires_at, used_at FROM auth_tokens WHERE token_hash = ? AND purpose = 'password_reset'"
   )
     .bind(tokenHash)
-    .first<{ email: string; expires_at: number; used_at: number | null }>();
+    .first<{ email: string; username: string; role: string; expires_at: number; used_at: number | null }>();
   if (!row || row.used_at !== null || row.expires_at < now) {
     return c.redirect('/login?err=token');
   }
@@ -811,9 +821,22 @@ app.post('/auth/reset', async (c) => {
   if (upd.meta.changes === 0) return c.redirect('/login?err=token');
 
   const newHash = await hashPasswordPbkdf2(newPw);
-  await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
-    .bind(newHash)
-    .run();
+  const targetRole = normalizeRole(row.role);
+  if (row.username.includes('@')) {
+    await c.env.DB.prepare('UPDATE team_members SET password_hash = ? WHERE LOWER(TRIM(email)) = ?')
+      .bind(newHash, row.username.toLowerCase())
+      .run();
+  }
+  if (row.username === 'admin' || targetRole === 'admin') {
+    await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
+      .bind(newHash)
+      .run();
+    if (row.username === 'admin') {
+      await c.env.DB.prepare("UPDATE team_members SET password_hash = ? WHERE role = 'admin' AND status = 'active'")
+        .bind(newHash)
+        .run();
+    }
+  }
 
   const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
   const rateKey = await getAuthRateKey(c.req.raw, fallback || sessionSecret);
@@ -821,8 +844,8 @@ app.post('/auth/reset', async (c) => {
 
   const cs = await getCompanySettings(c.env.DB, c.env);
   const maxAge = cs.session_ttl_days * 86400;
-  const sessToken = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
-  await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.password_reset_complete', target: row.email });
+  const sessToken = await signSession(sessionSecret, `${row.username}:${targetRole}:${Date.now()}:pw`);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: row.username, role: targetRole, action: 'auth.password_reset_complete', target: row.email });
   const headers = new Headers({ Location: '/overview', 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
   headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
@@ -901,23 +924,51 @@ app.post('/login', async (c) => {
     }
   }
 
-  const user = String(form.username || '').trim();
+  const user = String(form.username || '').trim().toLowerCase();
   const pass = String(form.password || '');
-  if (user === 'admin' && (await verifyAdminPassword(pass, c.env.DB, c.env))) {
+  let loginOk = false;
+  let loginUsername = 'admin';
+  let loginRole: AppRole = 'admin';
+
+  if (user === 'admin') {
+    loginOk = await verifyAdminPassword(pass, c.env.DB, c.env);
+  } else if (user.includes('@')) {
+    const member = await c.env.DB.prepare(
+      "SELECT email, role, password_hash FROM team_members WHERE LOWER(TRIM(email)) = ? AND status = 'active' AND role != 'candidate'"
+    )
+      .bind(user)
+      .first<{ email: string; role: string; password_hash?: string }>();
+    if (member) {
+      const mRole = normalizeRole(member.role);
+      const mHash = (member.password_hash || '').trim();
+      if (mHash) {
+        loginOk = await verifyPasswordPbkdf2(pass, mHash);
+      } else if (mRole === 'admin') {
+        loginOk = await verifyAdminPassword(pass, c.env.DB, c.env);
+      }
+      if (loginOk) {
+        loginUsername = member.email.trim().toLowerCase();
+        loginRole = mRole;
+      }
+    }
+  }
+
+  if (loginOk) {
     const cs = await getCompanySettings(c.env.DB, c.env);
-    if (cs.admin_totp_enabled) {
-      const pendingToken = await signSession(sessionSecret, `2fa:admin:${Date.now()}`);
-      await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.login_2fa_challenge' });
+    if (loginRole === 'admin' && cs.admin_totp_enabled) {
+      const pendingToken = await signSession(sessionSecret, `2fa:${loginUsername}:${Date.now()}`);
+      await logAudit(c.env.DB, c.req.raw, c.env, { actor: loginUsername, role: 'admin', action: 'auth.login_2fa_challenge' });
       const headers = new Headers({ Location: `/login/2fa${nextPath !== '/' ? `?next=${encodeURIComponent(nextPath)}` : ''}`, 'Cache-Control': 'no-store' });
       headers.append('Set-Cookie', `bdg_2fa_pending=${encodeURIComponent(pendingToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=300`);
       return new Response(null, { status: 302, headers });
     }
     await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
     const maxAge = cs.session_ttl_days * 86400;
-    const token = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
-    await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.login_success' });
+    const token = await signSession(sessionSecret, `${loginUsername}:${loginRole}:${Date.now()}:pw`);
+    await logAudit(c.env.DB, c.req.raw, c.env, { actor: loginUsername, role: loginRole, action: 'auth.login_success' });
     const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
     headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
+    headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
     headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
     return new Response(null, { status: 302, headers });
   }
@@ -928,19 +979,19 @@ app.post('/login', async (c) => {
   return c.redirect(`/login?err=1${nextQs}`);
 });
 
-async function verifyPending2faCookie(cookieHeader: string, secret: string): Promise<boolean> {
+async function verifyPending2faCookie(cookieHeader: string, secret: string): Promise<string | null> {
   const m = cookieHeader.match(/(?:^|;\s*)bdg_2fa_pending=([^;]+)/);
-  if (!m) return false;
+  if (!m) return null;
   const val = decodeURIComponent(m[1]);
   const dot = val.lastIndexOf('.');
-  if (dot <= 0) return false;
+  if (dot <= 0) return null;
   const payload = val.slice(0, dot);
   const parts = payload.split(':');
-  if (parts.length !== 3 || parts[0] !== '2fa' || parts[1] !== 'admin') return false;
+  if (parts.length !== 3 || parts[0] !== '2fa' || !parts[1]) return null;
   const issued = Number(parts[2] || 0);
-  if (!issued || Date.now() - issued > 300 * 1000) return false;
+  if (!issued || Date.now() - issued > 300 * 1000) return null;
   const expected = await signSession(secret, payload);
-  return timingSafeMatch(val, expected);
+  return timingSafeMatch(val, expected) ? parts[1] : null;
 }
 
 app.get('/login/2fa', async (c) => {
@@ -974,7 +1025,8 @@ app.post('/login/2fa', async (c) => {
   const code = String(form.code || '').replace(/\s+/g, '');
   const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
   const cookie = c.req.header('Cookie') || '';
-  if (!sessionSecret || !(await verifyPending2faCookie(cookie, sessionSecret))) {
+  const pendingUser = sessionSecret ? await verifyPending2faCookie(cookie, sessionSecret) : null;
+  if (!pendingUser) {
     return c.redirect('/login');
   }
   const rateSecret = fallback || sessionSecret;
@@ -988,8 +1040,8 @@ app.post('/login/2fa', async (c) => {
     await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
     const cs = await getCompanySettings(c.env.DB, c.env);
     const maxAge = cs.session_ttl_days * 86400;
-    const token = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
-    await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.login_2fa_success' });
+    const token = await signSession(sessionSecret, `${pendingUser}:admin:${Date.now()}:pw`);
+    await logAudit(c.env.DB, c.req.raw, c.env, { actor: pendingUser, role: 'admin', action: 'auth.login_2fa_success' });
     const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
     headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
     headers.append('Set-Cookie', 'bdg_2fa_pending=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
@@ -1061,7 +1113,7 @@ app.use('*', async (c, next) => {
       const parsed = parseSessionParts(cookie);
       if (parsed && parsed.username.includes('@')) {
         const activeMember = await c.env.DB.prepare(
-          "SELECT id FROM team_members WHERE LOWER(email) = ? AND status = 'active'"
+          "SELECT id FROM team_members WHERE LOWER(TRIM(email)) = ? AND status = 'active' AND role != 'candidate'"
         )
           .bind(parsed.username.toLowerCase())
           .first<{ id: number }>();
@@ -1140,17 +1192,30 @@ app.use('*', async (c, next) => {
   return next();
 });
 
-// Admin-only password rotation (stores PBKDF2-SHA256 hash in D1 & revokes old sessions)
+// Self-service password change/reset for any authenticated user (skips current password after verified email-token sign-in or first-time setup)
 app.post('/api/auth/change-password', async (c) => {
   const ctx = await resolveRequestRole(c.req.raw, c.env);
-  if (ctx.actualRole !== 'admin') return c.json({ error: 'Admin access required' }, 403);
+  if (ctx.authMethod === 'bearer') return c.json({ error: 'Sign in with a user session to change password' }, 403);
   const b = await c.req.json<{ current_password?: string; new_password?: string; confirm_password?: string }>();
   const cur = String(b.current_password || '');
   const nextPw = String(b.new_password || '');
   const confirm = String(b.confirm_password || '');
 
-  if (!(await verifyAdminPassword(cur, c.env.DB, c.env))) {
-    return c.json({ error: 'Current password is incorrect.' }, 400);
+  const canSkipCurrent = ctx.authMethod === 'magic' || !ctx.hasPassword;
+  if (!canSkipCurrent) {
+    let curOk = false;
+    if (ctx.username.includes('@')) {
+      const m = await c.env.DB.prepare('SELECT password_hash FROM team_members WHERE LOWER(TRIM(email)) = ?')
+        .bind(ctx.username.toLowerCase())
+        .first<{ password_hash?: string }>();
+      if (m?.password_hash) curOk = await verifyPasswordPbkdf2(cur, m.password_hash);
+      else if (ctx.actualRole === 'admin') curOk = await verifyAdminPassword(cur, c.env.DB, c.env);
+    } else {
+      curOk = await verifyAdminPassword(cur, c.env.DB, c.env);
+    }
+    if (!curOk) {
+      return c.json({ error: 'Current password is incorrect.' }, 400);
+    }
   }
   if (nextPw.length < 10) {
     return c.json({ error: 'New password must be at least 10 characters long.' }, 400);
@@ -1160,18 +1225,34 @@ app.post('/api/auth/change-password', async (c) => {
   }
 
   const newHash = await hashPasswordPbkdf2(nextPw);
-  await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
-    .bind(newHash)
-    .run();
+  if (ctx.username.includes('@')) {
+    await c.env.DB.prepare('UPDATE team_members SET password_hash = ? WHERE LOWER(TRIM(email)) = ?')
+      .bind(newHash, ctx.username.toLowerCase())
+      .run();
+  }
+  if (ctx.username === 'admin' || ctx.actualRole === 'admin') {
+    await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
+      .bind(newHash)
+      .run();
+    if (ctx.username === 'admin') {
+      await c.env.DB.prepare("UPDATE team_members SET password_hash = ? WHERE role = 'admin' AND status = 'active'")
+        .bind(newHash)
+        .run();
+    }
+  }
 
   const { sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
   const cs = await getCompanySettings(c.env.DB, c.env);
   const maxAge = cs.session_ttl_days * 86400;
-  const newToken = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
-  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'auth.password_changed' });
+  const newToken = await signSession(sessionSecret, `${ctx.username}:${ctx.actualRole}:${Date.now()}:pw`);
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: canSkipCurrent ? 'auth.password_set_via_email_session' : 'auth.password_changed',
+  });
   const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(newToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
-  return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+  return new Response(JSON.stringify({ ok: true, rotatedAllSessions: ctx.actualRole === 'admin' }), { status: 200, headers });
 });
 
 // Admin-only TOTP 2FA setup / enable / disable
@@ -1336,6 +1417,8 @@ const buildDashboardHtml = async (env: AppEnv, req: Request, cspNonce: string) =
     stagingMode: env.STAGING_MODE === 'true',
     stagingTestEmail: env.STAGING_TEST_EMAIL || 'test@example.com',
     cspNonce,
+    canResetPasswordDirect: ctx.authMethod === 'magic' || !ctx.hasPassword,
+    authMethod: ctx.authMethod,
   });
 };
 

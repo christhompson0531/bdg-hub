@@ -9,6 +9,8 @@ export function renderDashboardHtml(opts: {
   stagingMode: boolean;
   stagingTestEmail: string;
   cspNonce?: string;
+  canResetPasswordDirect?: boolean;
+  authMethod?: 'password' | 'magic' | 'bearer';
 }): string {
   const canViewFinance = opts.role === 'admin' || opts.role === 'director';
   const isAdmin = opts.role === 'admin';
@@ -303,11 +305,7 @@ export function renderDashboardHtml(opts: {
   </div>
   <div class="sidebar-foot">
     <div class="user-card">
-      ${
-        isRealAdmin
-          ? `<div class="user-ident tip tip-l" data-tip="${rm.tip} · Click to change password" tabindex="0" role="button" onclick="openPasswordModal()" onkeydown="if(event.key==='Enter'||event.key===' ')openPasswordModal()">`
-          : `<div class="user-ident tip tip-l" data-tip="${rm.tip}" style="cursor:default">`
-      }
+      <div class="user-ident tip tip-l" data-tip="${rm.tip} · Click to ${opts.canResetPasswordDirect ? 'set or reset' : 'change'} password" tabindex="0" role="button" onclick="openPasswordModal()" onkeydown="if(event.key==='Enter'||event.key===' ')openPasswordModal()">
         <div class="avatar-wrap">
           <div class="avatar-circle" id="sidebar-avatar">${avatarInner}</div>
           <span class="role-emblem" style="background:${rm.bg};color:${rm.fg}" aria-label="${rm.label}">${rm.svg}</span>
@@ -1311,12 +1309,14 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
-<!-- Change Admin Password Modal -->
+<!-- Change / Reset Password Modal -->
 <div class="modal-bg" id="password-modal">
   <div class="modal" style="max-width:440px">
-    <h2 style="font-size:18px;margin-bottom:6px;">Change Admin Password</h2>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:14px;">Stored as PBKDF2-SHA256 (100k rounds). Changing your password immediately signs out all other devices.</p>
-    <div class="form-group">
+    <h2 style="font-size:18px;margin-bottom:6px;" id="pw-modal-title">Change Password</h2>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:14px;" id="pw-modal-sub">Stored securely with PBKDF2-SHA256 (100k rounds) for your account (${user}).</p>
+    <div id="pw-magic-note" class="alert alert-ok" style="display:none;font-size:12px;margin-bottom:14px">Signed in via verified email link — set a new password below without needing your old password.</div>
+    <div id="pw-err" class="alert alert-warn" style="display:none;font-size:12px;margin-bottom:12px"></div>
+    <div class="form-group" id="pw-current-group">
       <label>Current Password</label>
       <input id="pw-current" type="password" autocomplete="current-password" placeholder="Enter current password" />
     </div>
@@ -1632,6 +1632,8 @@ async function setPreviewRole(role) {
   else toast('Failed to switch role preview', false);
 }
 
+let CAN_RESET_PW_DIRECT = ${opts.canResetPasswordDirect ? 'true' : 'false'};
+
 function openPasswordModal() {
   document.getElementById('pw-current').value = '';
   document.getElementById('pw-new').value = '';
@@ -1639,8 +1641,22 @@ function openPasswordModal() {
   ['pw-new', 'pw-confirm'].forEach(id => { document.getElementById(id).type = 'password'; });
   const link = document.getElementById('pw-vis-link');
   if (link) link.textContent = 'Show';
+  const errEl = document.getElementById('pw-err');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+  const curGrp = document.getElementById('pw-current-group');
+  const magicNote = document.getElementById('pw-magic-note');
+  const titleEl = document.getElementById('pw-modal-title');
+  if (CAN_RESET_PW_DIRECT) {
+    if (curGrp) curGrp.style.display = 'none';
+    if (magicNote) magicNote.style.display = 'block';
+    if (titleEl) titleEl.textContent = 'Set / Reset Password';
+  } else {
+    if (curGrp) curGrp.style.display = 'block';
+    if (magicNote) magicNote.style.display = 'none';
+    if (titleEl) titleEl.textContent = 'Change Password';
+  }
   document.getElementById('password-modal').classList.add('open');
-  setTimeout(() => document.getElementById('pw-current').focus(), 40);
+  setTimeout(() => document.getElementById(CAN_RESET_PW_DIRECT ? 'pw-new' : 'pw-current').focus(), 40);
 }
 
 function togglePwVisibility() {
@@ -1664,12 +1680,18 @@ function genAdminPassword() {
 }
 
 async function submitPasswordChange() {
+  const errEl = document.getElementById('pw-err');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+  const showPwErr = (m) => {
+    if (errEl) { errEl.textContent = m; errEl.style.display = 'block'; }
+    toast(m, false);
+  };
   const current_password = document.getElementById('pw-current').value;
   const new_password = document.getElementById('pw-new').value;
   const confirm_password = document.getElementById('pw-confirm').value;
-  if (!current_password || !new_password) { toast('Please fill in current and new password', false); return; }
-  if (new_password.length < 10) { toast('New password must be at least 10 characters', false); return; }
-  if (new_password !== confirm_password) { toast('New passwords do not match', false); return; }
+  if (!CAN_RESET_PW_DIRECT && !current_password) { showPwErr('Please enter your current password.'); return; }
+  if (!new_password || new_password.length < 10) { showPwErr('New password must be at least 10 characters.'); return; }
+  if (new_password !== confirm_password) { showPwErr('New passwords do not match.'); return; }
   const res = await fetch('/api/auth/change-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1677,10 +1699,11 @@ async function submitPasswordChange() {
   });
   const d = await res.json().catch(() => ({}));
   if (res.ok) {
+    CAN_RESET_PW_DIRECT = false;
     closeModal('password-modal');
-    toast('Admin password updated! All other sessions have been signed out.');
+    toast(d.rotatedAllSessions ? 'Password updated! All other sessions have been signed out.' : 'Password saved! You can now sign in with your email & password.');
   } else {
-    toast(d.error || 'Failed to update password', false);
+    showPwErr(d.error || 'Failed to update password');
   }
 }
 
