@@ -12,9 +12,36 @@ export function renderDashboardHtml(opts: {
 <style>
   :root {
     --bg: #0b1120; --surface: #111827; --surface-2: #1e293b; --border: #263348;
-    --text: #f1f5f9; --muted: #94a3b8; --accent: #3b82f6; --accent-hover: #2563eb;
+    --text: #f1f5f9; --text-soft: #cbd5e1; --muted: #94a3b8; --accent: #3b82f6; --accent-hover: #2563eb;
     --green: #10b981; --amber: #f59e0b; --red: #ef4444; --purple: #8b5cf6;
+    --row-hover: rgba(30,41,59,.45); --nav-active-bg: rgba(59,130,246,.16); --nav-active-fg: #93c5fd;
+    --heading-accent: #93c5fd; --svg-box-bg: #0f172a; --svg-title: #f8fafc; --svg-sub: #94a3b8;
+    --brain-bg: linear-gradient(135deg, #172554 0%, #1e1b4b 55%, #0f172a 100%);
+    --brain-fg: #f8fafc; --brain-sub: #cbd5e1; --brain-eyebrow: #93c5fd;
+    --term-bg: #030712; --term-border: #1e293b; --term-fg: #e2e8f0;
   }
+  [data-theme="light"] {
+    --bg: #f1f5f9; --surface: #ffffff; --surface-2: #e2e8f0; --border: #cbd5e1;
+    --text: #0f172a; --text-soft: #334155; --muted: #475569; --accent: #2563eb; --accent-hover: #1d4ed8;
+    --green: #059669; --amber: #d97706; --red: #dc2626; --purple: #7c3aed;
+    --row-hover: rgba(226,232,240,.55); --nav-active-bg: rgba(37,99,235,.12); --nav-active-fg: #1d4ed8;
+    --heading-accent: #1d4ed8; --svg-box-bg: #ffffff; --svg-title: #0f172a; --svg-sub: #475569;
+    --brain-bg: linear-gradient(135deg, #eff6ff 0%, #eef2ff 60%, #f8fafc 100%);
+    --brain-fg: #0f172a; --brain-sub: #334155; --brain-eyebrow: #1d4ed8;
+    --term-bg: #0f172a; --term-border: #334155; --term-fg: #f1f5f9;
+  }
+  [data-theme="light"] .b-paid, [data-theme="light"] .b-up, [data-theme="light"] .b-active, [data-theme="light"] .b-cloudflare, [data-theme="light"] .b-revenue { background: rgba(5,150,105,.12); color: #047857; }
+  [data-theme="light"] .b-unpaid, [data-theme="light"] .b-down, [data-theme="light"] .b-expense { background: rgba(220,38,38,.12); color: #b91c1c; }
+  [data-theme="light"] .b-invoiced, [data-theme="light"] .b-retiring, [data-theme="light"] .b-billable { background: rgba(217,119,6,.13); color: #b45309; }
+  [data-theme="light"] .b-closed { background: rgba(37,99,235,.12); color: #1d4ed8; }
+  [data-theme="light"] .b-archived, [data-theme="light"] .b-unknown, [data-theme="light"] .b-none { background: rgba(100,116,139,.14); color: #475569; }
+  [data-theme="light"] .alert-warn { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
+  [data-theme="light"] .alert-ok { background: #d1fae5; border-color: #10b981; color: #065f46; }
+  [data-theme="light"] .btn-ghost:hover { background: #cbd5e1; }
+  .theme-switch { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); }
+  .theme-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
+  .theme-pill { background: transparent; border: none; color: var(--muted); font-size: 11px; font-weight: 600; padding: 5px 4px; border-radius: 6px; cursor: pointer; transition: all .15s; }
+  .theme-pill.active { background: var(--accent); color: #fff; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
   aside { width: 235px; background: var(--surface); border-right: 1px solid var(--border); padding: 20px 14px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
@@ -23,7 +50,7 @@ export function renderDashboardHtml(opts: {
   .nav-group { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #64748b; font-weight: 700; padding: 10px 10px 4px; margin-top: 4px; }
   .nav-btn { background: transparent; border: none; color: var(--muted); text-align: left; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
   .nav-btn:hover { background: var(--surface-2); color: var(--text); }
-  .nav-btn.active { background: rgba(59,130,246,.16); color: #93c5fd; }
+  .nav-btn.active { background: var(--nav-active-bg); color: var(--nav-active-fg); }
   main { flex: 1; padding: 28px 32px; overflow-y: auto; max-width: 1400px; }
   header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 12px; flex-wrap: wrap; }
   h1 { font-size: 22px; font-weight: 700; }
@@ -36,7 +63,7 @@ export function renderDashboardHtml(opts: {
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { text-align: left; padding: 10px 12px; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
   td { padding: 10px 12px; border-bottom: 1px solid rgba(38,51,72,.55); vertical-align: middle; }
-  tr:hover td { background: rgba(30,41,59,.45); }
+  tr:hover td { background: var(--row-hover); }
   .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: capitalize; }
   .b-paid, .b-up, .b-active, .b-cloudflare { background: rgba(16,185,129,.15); color: #34d399; }
   .b-unpaid, .b-down, .b-expense { background: rgba(239,68,68,.15); color: #f87171; }
@@ -66,24 +93,32 @@ export function renderDashboardHtml(opts: {
   .alert-ok { background: rgba(16,185,129,.13); border: 1px solid rgba(16,185,129,.4); color: #6ee7b7; }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .eco-pillars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
-  .eco-brain { background: linear-gradient(135deg, #172554 0%, #1e1b4b 55%, #0f172a 100%); border: 1px solid #3b82f6; border-radius: 14px; padding: 18px 22px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 18px; flex-wrap: wrap; }
+  .eco-brain { background: var(--brain-bg); color: var(--brain-fg); border: 1px solid var(--accent); border-radius: 14px; padding: 18px 22px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 18px; flex-wrap: wrap; }
   .eco-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 16px; }
   .eco-dept { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-  .eco-dept h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #93c5fd; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
-  .eco-proc { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(38,51,72,.5); font-size: 12px; }
+  .eco-dept h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--heading-accent); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+  .eco-proc { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
   .eco-proc:last-child { border-bottom: none; }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; flex-shrink: 0; margin-top: 4px; }
   .dot-autopilot { background: #10b981; box-shadow: 0 0 6px #10b981; }
   .dot-approval { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
   .dot-manual { background: #ef4444; }
   .dot-planned { background: #64748b; }
-  .term-box { background: #030712; border: 1px solid #1e293b; border-radius: 12px; padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65; color: #e2e8f0; }
+  .term-box { background: var(--term-bg); border: 1px solid var(--term-border); border-radius: 12px; padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65; color: var(--term-fg); }
   .prog-bar { height: 8px; background: rgba(148,163,184,.2); border-radius: 999px; overflow: hidden; width: 220px; margin-top: 6px; }
   .prog-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #10b981); border-radius: 999px; transition: width .3s; }
   @media (max-width: 1100px) { .eco-grid, .eco-pillars { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 860px) { body { flex-direction: column; } aside { width: 100%; flex-direction: row; overflow-x: auto; } .split, .eco-grid, .eco-pillars { grid-template-columns: 1fr; } }
   @media print { aside, .no-print { display: none !important; } body { background: #fff; color: #111; } main { padding: 8px; max-width: 100%; } .card, .eco-dept { border-color: #cbd5e1; background: #fff; color: #111; } .eco-brain { background: #0f172a; color: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style>
+<script>
+(function(){
+  const saved = localStorage.getItem('bdg_theme') || 'system';
+  const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const eff = saved === 'system' ? (sysDark ? 'dark' : 'light') : saved;
+  document.documentElement.setAttribute('data-theme', eff);
+})();
+</script>
 </head>
 <body>
 <aside>
@@ -103,6 +138,14 @@ export function renderDashboardHtml(opts: {
   <button class="nav-btn" onclick="showTab('services', this)">Services</button>
   <div class="nav-group">Infrastructure</div>
   <button class="nav-btn" onclick="showTab('sites', this)">Sites &amp; SSL Registry</button>
+  <div class="theme-switch">
+    <div style="font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700;margin-bottom:6px;padding:0 4px">Appearance</div>
+    <div class="theme-pills" role="group" aria-label="Color theme">
+      <button class="theme-pill" id="th-system" onclick="setTheme('system')">Auto</button>
+      <button class="theme-pill" id="th-light" onclick="setTheme('light')">Light</button>
+      <button class="theme-pill" id="th-dark" onclick="setTheme('dark')">Dark</button>
+    </div>
+  </div>
 </aside>
 
 <main>
@@ -162,15 +205,15 @@ export function renderDashboardHtml(opts: {
 
     <div class="eco-brain">
       <div>
-        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#93c5fd;font-weight:700">The Company Brain</div>
-        <div style="font-size:20px;font-weight:700;margin-top:2px">Antigravity AI · Cloudflare Edge · Raspberry Pi n8n (bootpie)</div>
-        <div style="font-size:12px;color:#cbd5e1;margin-top:4px">Brevo Transactional API · OpenStreetMap Overpass · Brave Search · Gemini LLM · cPanel API · AX86 Router Storage</div>
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--brain-eyebrow);font-weight:700">The Company Brain</div>
+        <div style="font-size:20px;font-weight:700;margin-top:2px;color:var(--brain-fg)">Antigravity AI · Cloudflare Edge · Raspberry Pi n8n (bootpie)</div>
+        <div style="font-size:12px;color:var(--brain-sub);margin-top:4px">Brevo Transactional API · OpenStreetMap Overpass · Brave Search · Gemini LLM · cPanel API · AX86 Router Storage</div>
       </div>
       <div style="text-align:right">
-        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#93c5fd">Zero-Human Autonomy Progress</div>
-        <div style="font-size:24px;font-weight:800;color:#34d399" id="eco-score">--%</div>
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--brain-eyebrow)">Zero-Human Autonomy Progress</div>
+        <div style="font-size:24px;font-weight:800;color:var(--green)" id="eco-score">--%</div>
         <div class="prog-bar"><div class="prog-fill" id="eco-bar" style="width:0%"></div></div>
-        <div style="font-size:11px;color:#cbd5e1;margin-top:5px" id="eco-legend">Loading...</div>
+        <div style="font-size:11px;color:var(--brain-sub);margin-top:5px" id="eco-legend">Loading...</div>
       </div>
     </div>
 
@@ -781,12 +824,16 @@ function setEcoView(mode) {
 }
 
 function renderFlowSvg(t, a) {
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const boxFill = isLight ? '#ffffff' : '#0f172a';
+  const titleFill = isLight ? '#0f172a' : '#f8fafc';
+  const subFill = isLight ? '#475569' : '#94a3b8';
   const box = (x, y, w, h, title, sub, stroke, badge) =>
     '<g>' +
-    '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="10" fill="#0f172a" stroke="' + stroke + '" stroke-width="1.6" />' +
-    '<text x="' + (x + 12) + '" y="' + (y + 22) + '" fill="#f8fafc" font-size="12" font-weight="700" font-family="Inter,sans-serif">' + esc(title) + '</text>' +
-    '<text x="' + (x + 12) + '" y="' + (y + 39) + '" fill="#94a3b8" font-size="10.5" font-family="Inter,sans-serif">' + esc(sub) + '</text>' +
-    (badge ? '<rect x="' + (x + 12) + '" y="' + (y + 47) + '" width="' + Math.min(w - 24, badge.length * 6.4 + 14) + '" height="17" rx="8" fill="' + stroke + '" fill-opacity="0.18" />' +
+    '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="10" fill="' + boxFill + '" stroke="' + stroke + '" stroke-width="1.6" />' +
+    '<text x="' + (x + 12) + '" y="' + (y + 22) + '" fill="' + titleFill + '" font-size="12" font-weight="700" font-family="Inter,sans-serif">' + esc(title) + '</text>' +
+    '<text x="' + (x + 12) + '" y="' + (y + 39) + '" fill="' + subFill + '" font-size="10.5" font-family="Inter,sans-serif">' + esc(sub) + '</text>' +
+    (badge ? '<rect x="' + (x + 12) + '" y="' + (y + 47) + '" width="' + Math.min(w - 24, badge.length * 6.4 + 14) + '" height="17" rx="8" fill="' + stroke + '" fill-opacity="0.16" />' +
       '<text x="' + (x + 19) + '" y="' + (y + 59) + '" fill="' + stroke + '" font-size="10" font-weight="700" font-family="Inter,sans-serif">' + esc(badge) + '</text>' : '') +
     '</g>';
   const arrow = (d, color, label, lx, ly) =>
@@ -994,6 +1041,31 @@ async function setAppStatus(id, status) {
   loadApplicants();
 }
 
+function applyTheme(mode) {
+  const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const eff = mode === 'system' ? (sysDark ? 'dark' : 'light') : mode;
+  document.documentElement.setAttribute('data-theme', eff);
+  ['system', 'light', 'dark'].forEach(k => {
+    const el = document.getElementById('th-' + k);
+    if (el) el.classList.toggle('active', k === mode);
+  });
+  if (lastEcoData) {
+    document.getElementById('eco-svg-container').innerHTML = renderFlowSvg(lastEcoData.liveTelemetry || {}, lastEcoData.autonomy || {});
+  }
+}
+
+function setTheme(mode) {
+  localStorage.setItem('bdg_theme', mode);
+  applyTheme(mode);
+}
+
+if (window.matchMedia) {
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if ((localStorage.getItem('bdg_theme') || 'system') === 'system') applyTheme('system');
+  });
+}
+
+applyTheme(localStorage.getItem('bdg_theme') || 'system');
 loadDashboard();
 </script>
 </body>
