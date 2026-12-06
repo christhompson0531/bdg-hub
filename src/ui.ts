@@ -256,7 +256,7 @@ export function renderDashboardHtml(opts: {
     <div class="brand-row">
       <div>
         <div class="brand-biz" id="brand-biz-name">${biz}</div>
-        <div class="brand-sub" id="brand-sub-text">${escHtml(opts.appName)}</div>
+        <div class="brand-sub" id="brand-sub-text">${escHtml(opts.appName)}${opts.stagingMode ? ' <span class="badge b-invoiced" style="margin-left:4px;font-size:9.5px;padding:1px 6px;vertical-align:middle">STAGING</span>' : ''}</div>
       </div>
       <button type="button" class="mob-toggle" id="mob-nav-btn" aria-expanded="false" onclick="toggleMobileNav()">&#9776; Menu</button>
     </div>

@@ -35,5 +35,29 @@
       "pattern": "cakeboot.bootstrapdigitalgroup.com",
       "custom_domain": true
     }
-  ]
+  ],
+  "env": {
+    "staging": {
+      "name": "bdg-hub-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "bdg-hub-db-staging",
+          "database_id": "69f6e12f-4dc8-46bf-b284-a924324c3122",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "vars": {
+        "STAGING_MODE": "true"
+      },
+      "routes": [
+        {
+          "pattern": "cakeboot-staging.bootstrapdigitalgroup.com",
+          "custom_domain": true
+        }
+      ]
+    }
+  }
 }
