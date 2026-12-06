@@ -414,7 +414,7 @@ async function resolveAuthEmailTarget(
   emailRaw: string,
   purpose: 'magic_login' | 'password_reset',
   env: AppEnv
-): Promise<{ email: string; username: string; role: AppRole; isAdminEmail: boolean } | null> {
+): Promise<{ email: string; username: string; role: AppRole; isAdminEmail: boolean; deliverDirectInStaging: boolean } | null> {
   const email = emailRaw.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
   const cs = await getCompanySettings(env.DB, env);
@@ -423,16 +423,31 @@ async function resolveAuthEmailTarget(
       .map((s) => String(s || '').trim().toLowerCase())
       .filter(Boolean)
   );
-  if (adminEmails.has(email)) {
-    return { email, username: 'admin', role: 'admin', isAdminEmail: true };
-  }
+  const member = await env.DB.prepare("SELECT email, name, role FROM team_members WHERE LOWER(TRIM(email)) = ? AND status = 'active'")
+    .bind(email)
+    .first<{ email: string; name: string; role: string }>();
+
   if (purpose === 'magic_login') {
-    const member = await env.DB.prepare("SELECT email, name, role FROM team_members WHERE LOWER(email) = ? AND status = 'active'")
-      .bind(email)
-      .first<{ email: string; name: string; role: string }>();
     if (member) {
-      return { email: member.email.toLowerCase(), username: member.email.toLowerCase(), role: normalizeRole(member.role), isAdminEmail: false };
+      const role = normalizeRole(member.role);
+      const isAdmin = role === 'admin';
+      return {
+        email: member.email.trim().toLowerCase(),
+        username: member.email.trim().toLowerCase(),
+        role,
+        isAdminEmail: isAdmin,
+        deliverDirectInStaging: isAdmin || adminEmails.has(email),
+      };
     }
+    if (adminEmails.has(email)) {
+      return { email, username: 'admin', role: 'admin', isAdminEmail: true, deliverDirectInStaging: true };
+    }
+    return null;
+  }
+
+  // password_reset is Admin-only (matches active admin in team_members or configured adminEmails)
+  if ((member && normalizeRole(member.role) === 'admin') || adminEmails.has(email)) {
+    return { email, username: 'admin', role: 'admin', isAdminEmail: true, deliverDirectInStaging: true };
   }
   return null;
 }
@@ -626,7 +641,7 @@ app.post('/auth/request-link', async (c) => {
 
     const origin = new URL(c.req.url).origin;
     const cs = await getCompanySettings(c.env.DB, c.env);
-    const isStagingNonAdmin = c.env.STAGING_MODE === 'true' && !target.isAdminEmail && Boolean(c.env.STAGING_TEST_EMAIL);
+    const isStagingNonAdmin = c.env.STAGING_MODE === 'true' && !target.deliverDirectInStaging && Boolean(c.env.STAGING_TEST_EMAIL);
     const deliverTo = isStagingNonAdmin ? String(c.env.STAGING_TEST_EMAIL) : target.email;
     const stagingPrefix = isStagingNonAdmin ? `[STAGING for ${target.email}] ` : '';
 
@@ -1298,7 +1313,7 @@ function getSessionUsername(cookieHeader: string): string {
 const buildDashboardHtml = async (env: AppEnv, req: Request, cspNonce: string) => {
   const [cs, ctx] = await Promise.all([getCompanySettings(env.DB, env), resolveRequestRole(req, env)]);
   const displayUser =
-    ctx.actualRole === 'admin' && cs.admin_display_name && cs.admin_display_name !== 'admin'
+    ctx.username === 'admin' && cs.admin_display_name && cs.admin_display_name !== 'admin'
       ? cs.admin_display_name
       : ctx.username;
   return renderDashboardHtml({
