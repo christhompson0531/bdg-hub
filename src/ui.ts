@@ -1070,6 +1070,9 @@ export function renderDashboardHtml(opts: {
     <div class="form-group"><label>CC</label><input id="send-cc" /></div>
     <div class="form-group"><label>Subject</label><input id="send-subject" /></div>
     <div class="form-group"><label>Message</label><textarea id="send-body" rows="6"></textarea></div>
+    <div style="font-size:12px;color:var(--muted);margin:-4px 0 12px;line-height:1.45;">
+      Saves the PDF in Cloudflare, attaches it to this email, and includes a secure online View &amp; Download share link (copyable from Invoices afterward).
+    </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
       <button class="btn btn-ghost" onclick="closeModal('send-modal')">Cancel</button>
       <button class="btn btn-green" onclick="submitSendInvoice()">Send PDF via Brevo</button>
@@ -1229,6 +1232,8 @@ export function renderDashboardHtml(opts: {
       <div id="vi-remark" style="font-size:12.5px;color:var(--muted);line-height:1.5"></div>
       <div id="vi-totals" style="text-align:right;font-size:13px;line-height:1.8"></div>
     </div>
+    <div id="vi-share-bar" style="display:none;margin-bottom:14px;padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);font-size:12px;"></div>
+    <div id="vi-email-logs" style="display:none;margin-bottom:14px;font-size:12px;color:var(--muted);"></div>
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border)">
       <div style="display:flex;gap:8px;flex-wrap:wrap" id="vi-actions"></div>
       <button class="btn btn-ghost" onclick="closeModal('view-invoice-modal')">Close</button>
@@ -2032,6 +2037,7 @@ async function loadInvoices() {
       (canSend
         ? '<button class="btn btn-sm btn-green" onclick="openSendModal(' + inv.id + ')">Send</button>'
         : '<button class="btn btn-sm btn-ghost" disabled title="Set status to Closed before sending via Brevo">Send</button>') +
+      (inv.share_token ? '<button class="btn btn-sm btn-ghost" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)" title="Copy Cloudflare invoice share link">Copy Link</button>' : '') +
       (inv.status !== 'paid' ? '<button class="btn btn-sm btn-ghost" onclick="markPaid(' + inv.id + ')">Mark Paid</button>' : '') +
       '<button class="btn btn-sm btn-ghost" style="color:var(--red)" data-no="' + esc(inv.invoice_no) + '" onclick="deleteInvoice(' + inv.id + ', this.dataset.no)">Delete</button>' +
       '</td></tr>';
@@ -2081,8 +2087,27 @@ async function submitSendInvoice() {
   });
   const d = await res.json();
   closeModal('send-modal');
-  if (res.ok) { toast('Invoice PDF sent via Brevo to ' + d.sentTo + ' (ID: ' + d.messageId + ')'); loadInvoices(); }
+  if (res.ok) { toast('Invoice PDF & share link sent via Brevo to ' + d.sentTo + ' (use Copy Link to share)'); loadInvoices(); }
   else toast('Send failed: ' + (d.error || 'Unknown error'), false);
+}
+
+async function copyInvoiceShareLink(token) {
+  if (!token) { toast('No share link available yet — send this invoice first', false); return; }
+  const url = window.location.origin + '/i/' + encodeURIComponent(token);
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Invoice share link copied: ' + url);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = url;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast('Invoice share link copied: ' + url);
+  }
 }
 
 async function markPaid(id) {
@@ -2126,9 +2151,37 @@ async function openViewInvoiceModal(id) {
     '<div>Subtotal: <strong>' + fmt(inv.subtotal) + '</strong></div>' +
     '<div>Tax (' + Number(inv.tax_rate || 0).toFixed(1) + '%): <strong>' + fmt(inv.tax_amount) + '</strong></div>' +
     '<div style="font-size:16px;margin-top:4px">Total: <strong class="' + (inv.status === 'paid' ? 'green' : 'blue') + '">' + fmt(inv.payable_amount) + '</strong></div>';
+  const shareBar = document.getElementById('vi-share-bar');
+  if (inv.share_token) {
+    const shareUrl = window.location.origin + '/i/' + encodeURIComponent(inv.share_token);
+    shareBar.style.display = 'flex';
+    shareBar.style.alignItems = 'center';
+    shareBar.style.justifyContent = 'space-between';
+    shareBar.style.gap = '10px';
+    shareBar.style.flexWrap = 'wrap';
+    shareBar.innerHTML =
+      '<div style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong style="color:var(--text)">Cloudflare Share Link:</strong> <a href="' + esc(shareUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--heading-accent)">' + esc(shareUrl) + '</a></div>' +
+      '<button type="button" class="btn btn-sm" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)">Copy Share Link</button>';
+  } else {
+    shareBar.style.display = 'none';
+    shareBar.innerHTML = '';
+  }
+  const logsEl = document.getElementById('vi-email-logs');
+  const emailLogs = d.emailLogs || [];
+  if (emailLogs.length) {
+    logsEl.style.display = 'block';
+    logsEl.innerHTML = '<strong style="color:var(--text)">Delivery History:</strong><div style="margin-top:4px;display:flex;flex-direction:column;gap:3px">' +
+      emailLogs.slice(0, 5).map(l =>
+        '<div>' + esc((l.created_at || '').slice(0, 16)) + ' · To: ' + esc(l.to_emails || '') + (l.is_test_mode ? ' <span class="badge b-invoiced" style="font-size:10px;padding:1px 6px">Test</span>' : '') + (l.http_status >= 200 && l.http_status < 300 ? ' <span class="green">Sent</span>' : ' <span class="red">Failed</span>') + '</div>'
+      ).join('') + '</div>';
+  } else {
+    logsEl.style.display = 'none';
+    logsEl.innerHTML = '';
+  }
   document.getElementById('vi-actions').innerHTML =
     '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf" target="_blank" rel="noopener noreferrer">Preview PDF</a>' +
     '<a class="btn btn-sm" href="/api/invoices/' + inv.id + '/pdf?download=1">Download PDF</a>' +
+    (inv.share_token ? '<button type="button" class="btn btn-sm btn-ghost" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)">Copy Link</button>' : '') +
     '<button type="button" class="btn btn-sm btn-ghost" onclick="closeModal(\\'view-invoice-modal\\');openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
     (inv.status === 'closed' ? '<button type="button" class="btn btn-sm btn-green" onclick="closeModal(\\'view-invoice-modal\\');openSendModal(' + inv.id + ')">Send via Brevo</button>' : '');
   document.getElementById('view-invoice-modal').classList.add('open');

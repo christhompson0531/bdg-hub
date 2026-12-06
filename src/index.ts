@@ -1092,7 +1092,8 @@ app.use('*', async (c, next) => {
     c.req.path === '/auth/verify' ||
     c.req.path === '/auth/reset' ||
     c.req.path === '/favicon.svg' ||
-    c.req.path === '/favicon.ico'
+    c.req.path === '/favicon.ico' ||
+    /^\/i\/[A-Za-z0-9_-]{24,64}$/.test(c.req.path)
   ) {
     return next();
   }
@@ -1354,6 +1355,73 @@ function uint8ToBase64(bytes: Uint8Array): string {
     bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(bin);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function ensureInvoiceShareToken(db: D1Database, invoiceId: number): Promise<string> {
+  const row = await db.prepare('SELECT share_token FROM invoices WHERE id = ?').bind(invoiceId).first<{ share_token?: string | null }>();
+  if (row?.share_token && row.share_token.trim().length >= 24) {
+    return row.share_token.trim();
+  }
+  const token = generateUrlSafeToken(24);
+  await db
+    .prepare("UPDATE invoices SET share_token = ?, share_created_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+    .bind(token, invoiceId)
+    .run();
+  return token;
+}
+
+async function archiveInvoicePdf(
+  db: D1Database,
+  env: AppEnv,
+  invoiceId: number,
+  invoiceNo: string,
+  pdfBytes: Uint8Array
+): Promise<void> {
+  const b64 = uint8ToBase64(pdfBytes);
+  await db
+    .prepare(
+      `INSERT INTO invoice_pdfs (invoice_id, invoice_no, pdf_base64, size_bytes, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(invoice_id) DO UPDATE SET
+         invoice_no = excluded.invoice_no,
+         pdf_base64 = excluded.pdf_base64,
+         size_bytes = excluded.size_bytes,
+         updated_at = datetime('now')`
+    )
+    .bind(invoiceId, invoiceNo, b64, pdfBytes.byteLength)
+    .run();
+  if (env.FILES) {
+    const key = `invoices/invoice-${invoiceNo}.pdf`;
+    await env.FILES.put(key, pdfBytes, { httpMetadata: { contentType: 'application/pdf' } });
+    await db.prepare('UPDATE invoices SET r2_pdf_key = ? WHERE id = ?').bind(key, invoiceId).run();
+  }
+}
+
+async function refreshArchivedInvoicePdf(db: D1Database, env: AppEnv, invoiceId: number): Promise<void> {
+  const row = await db
+    .prepare(
+      `SELECT i.*, c.name AS client_name, c.billing_email AS client_email, p.invoice_id AS has_archive
+       FROM invoices i
+       JOIN clients c ON c.id = i.client_id
+       LEFT JOIN invoice_pdfs p ON p.invoice_id = i.id
+       WHERE i.id = ? AND i.is_deleted = 0`
+    )
+    .bind(invoiceId)
+    .first<PdfInvoiceRecord & { share_token?: string | null; has_archive?: number | null }>();
+  if (!row || (!row.share_token && !row.has_archive)) return;
+  const [{ results }, cs] = await Promise.all([
+    db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC').bind(invoiceId).all<PdfInvoiceItem>(),
+    getCompanySettings(db, env),
+  ]);
+  const pdfBytes = await generateInvoicePdf(row, results, cs);
+  await archiveInvoicePdf(db, env, invoiceId, row.invoice_no, pdfBytes);
 }
 
 function parseEmailList(raw: string | undefined): Array<{ email: string }> {
@@ -1842,6 +1910,7 @@ app.patch('/api/invoices/:id/status', async (c) => {
         .run();
     }
   }
+  await refreshArchivedInvoicePdf(c.env.DB, c.env, id);
   return c.json({ ok: true, id, status });
 });
 
@@ -1908,6 +1977,7 @@ app.patch('/api/invoices/:id', async (c) => {
   )
     .bind(invoiceDate, dueDate, status, taxRate, subtotal, taxAmount, payable, remark, billingAddress, id)
     .run();
+  await refreshArchivedInvoicePdf(c.env.DB, c.env, id);
   return c.json({ ok: true, id, payable_amount: payable });
 });
 
@@ -1935,13 +2005,54 @@ app.get('/api/invoices/:id/pdf', async (c) => {
   ]);
 
   const pdfBytes = await generateInvoicePdf(invoice, results, cs);
-  if (c.env.FILES) {
-    const key = `invoices/invoice-${invoice.invoice_no}.pdf`;
-    c.executionCtx.waitUntil(
-      c.env.FILES.put(key, pdfBytes, { httpMetadata: { contentType: 'application/pdf' } }).then(() =>
-        c.env.DB.prepare('UPDATE invoices SET r2_pdf_key = ? WHERE id = ?').bind(key, id).run()
-      )
-    );
+  await archiveInvoicePdf(c.env.DB, c.env, id, invoice.invoice_no, pdfBytes);
+
+  const disp = c.req.query('download') === '1' ? 'attachment' : 'inline';
+  return new Response(pdfBytes, {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `${disp}; filename="invoice-${invoice.invoice_no}.pdf"`,
+    },
+  });
+});
+
+// Public tokenized invoice PDF share link (stored in Cloudflare D1 / R2, no Box dependency)
+app.get('/i/:token', async (c) => {
+  const token = String(c.req.param('token') || '').trim();
+  if (!/^[A-Za-z0-9_-]{24,64}$/.test(token)) {
+    return c.text('Invoice link not found.', 404);
+  }
+  const invoice = await c.env.DB.prepare(
+    `SELECT i.*, c.name AS client_name, c.billing_email AS client_email
+     FROM invoices i JOIN clients c ON c.id = i.client_id
+     WHERE i.share_token = ? AND i.is_deleted = 0`
+  )
+    .bind(token)
+    .first<PdfInvoiceRecord & { id: number; r2_pdf_key?: string | null }>();
+  if (!invoice) {
+    return c.text('Invoice link not found or revoked.', 404);
+  }
+
+  let pdfBytes: Uint8Array | null = null;
+  if (c.env.FILES && invoice.r2_pdf_key) {
+    const obj = await c.env.FILES.get(invoice.r2_pdf_key);
+    if (obj) pdfBytes = new Uint8Array(await obj.arrayBuffer());
+  }
+  if (!pdfBytes) {
+    const archived = await c.env.DB.prepare('SELECT pdf_base64 FROM invoice_pdfs WHERE invoice_id = ?')
+      .bind(invoice.id)
+      .first<{ pdf_base64: string }>();
+    if (archived?.pdf_base64) {
+      pdfBytes = base64ToUint8(archived.pdf_base64);
+    }
+  }
+  if (!pdfBytes) {
+    const [{ results }, cs] = await Promise.all([
+      c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC').bind(invoice.id).all<PdfInvoiceItem>(),
+      getCompanySettings(c.env.DB, c.env),
+    ]);
+    pdfBytes = await generateInvoicePdf(invoice, results, cs);
+    await archiveInvoicePdf(c.env.DB, c.env, invoice.id, invoice.invoice_no, pdfBytes);
   }
 
   const disp = c.req.query('download') === '1' ? 'attachment' : 'inline';
@@ -1949,6 +2060,8 @@ app.get('/api/invoices/:id/pdf', async (c) => {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `${disp}; filename="invoice-${invoice.invoice_no}.pdf"`,
+      'X-Robots-Tag': 'noindex, nofollow, noarchive',
+      'Cache-Control': 'private, no-store',
     },
   });
 });
@@ -1994,25 +2107,45 @@ app.post('/api/invoices/:id/send', async (c) => {
   let subject = (body.subject || `Bootstrap Digital Group Invoice #${invoice.invoice_no} — ${invoice.client_name}`).trim();
   if (isTestMode && !subject.toUpperCase().includes('[TEST]')) subject = `[TEST] ${subject}`;
 
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const shareToken = await ensureInvoiceShareToken(c.env.DB, id);
+  const shareOrigin = new URL(c.req.url).origin;
+  const shareUrl = `${shareOrigin}/i/${shareToken}`;
+  const downloadUrl = `${shareUrl}?download=1`;
+
   const plainBody = (
     body.message ||
     `Hi ${invoice.client_name} team,\n\nPlease find attached Invoice #${invoice.invoice_no} dated ${invoice.invoice_date} in the amount of $${Number(invoice.payable_amount).toFixed(2)} from ${c.env.SENDER_NAME}.\n\nBest,\n${c.env.SENDER_NAME}`
   ).trim();
 
-  let htmlContent = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1e293b;">${escapeHtml(plainBody).replace(/\n/g, '<br>')}</div>`;
+  const textContent = plainBody.includes(shareUrl)
+    ? plainBody
+    : `${plainBody}\n\nView Invoice Online: ${shareUrl}\nDownload PDF: ${downloadUrl}`;
+
+  const shareCardHtml = `<div style="margin-top:20px;padding:16px 18px;border:1px solid #dbe3ed;border-radius:10px;background:#f8fafc;">
+    <div style="font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#64748b;margin-bottom:8px;">Invoice #${escapeHtml(invoice.invoice_no)} · $${Number(invoice.payable_amount).toFixed(2)}</div>
+    <div style="margin-bottom:10px;">
+      <a href="${escapeHtml(shareUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:13.5px;padding:10px 18px;border-radius:8px;margin-right:10px;">View Invoice Online</a>
+      <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#ffffff;color:#1e293b;text-decoration:none;font-weight:600;font-size:13px;padding:9px 14px;border-radius:8px;border:1px solid #cbd5e1;">Download PDF</a>
+    </div>
+    <div style="font-size:11.5px;color:#64748b;word-break:break-all;">Direct link: <a href="${escapeHtml(shareUrl)}" style="color:#2563eb;">${escapeHtml(shareUrl)}</a></div>
+  </div>`;
+
+  let htmlContent = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.55;color:#1e293b;max-width:600px;">${escapeHtml(plainBody).replace(/\n/g, '<br>')}${shareCardHtml}</div>`;
   if (isTestMode) {
     htmlContent = `<p style="background:#fef3c7;border:1px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:12px;"><strong>STAGING TEST MODE</strong> — Intended To: ${escapeHtml(body.to_emails || invoice.billing_email || '(none)')}</p>${htmlContent}`;
   }
 
-  const cs = await getCompanySettings(c.env.DB, c.env);
   const pdfBytes = await generateInvoicePdf(invoice, items, cs);
+  await archiveInvoicePdf(c.env.DB, c.env, id, invoice.invoice_no, pdfBytes);
+
   const brevoPayload: Record<string, unknown> = {
     sender: { email: c.env.SENDER_EMAIL, name: c.env.SENDER_NAME },
     replyTo: { email: c.env.SENDER_EMAIL, name: c.env.SENDER_NAME },
     to: toList,
     subject,
     htmlContent,
-    textContent: plainBody,
+    textContent,
     attachment: [{ name: `invoice-${invoice.invoice_no}.pdf`, content: uint8ToBase64(pdfBytes) }],
     tags: isTestMode ? ['bdg-invoice', 'staging-test'] : ['bdg-invoice'],
   };
@@ -2053,7 +2186,7 @@ app.post('/api/invoices/:id/send', async (c) => {
     .bind(sentToStr, respData.messageId || '', id)
     .run();
 
-  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode, status: 'invoiced' });
+  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode, status: 'invoiced', shareToken, shareUrl });
 });
 
 // === Financial Ledger (NEEDs 5, 9, 10) ===
