@@ -162,6 +162,8 @@ export function renderDashboardHtml(opts: {
   .btn-green { background: #059669; } .btn-green:hover { background: #047857; }
   .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
   input, select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit; }
+  .search-box { width: 225px; padding-left: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m21 21-4.3-4.3'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: 10px center; }
+  .search-box:focus { outline: none; border-color: var(--accent); }
   .tab { display: none; } .tab.active { display: block; }
   .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.68); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
   .modal-bg.open { display: flex; }
@@ -341,6 +343,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Invoices</h1>
       <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="invoices-search" placeholder="Search invoices, clients..." oninput="filterTable('invoices-body', 'invoices-search')" />
         <select id="inv-status-filter" onchange="loadInvoices()">
           <option value="all">All Statuses</option>
           <option value="unpaid">Unpaid</option>
@@ -363,6 +366,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>2026 Financial Ledger</h1>
       <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="ledger-search" placeholder="Search description, category..." oninput="filterTable('tx-body', 'ledger-search')" />
         <select id="tx-type-filter" onchange="loadTransactions()">
           <option value="all">Revenue + Expenses</option>
           <option value="revenue">Revenue Only</option>
@@ -385,7 +389,10 @@ export function renderDashboardHtml(opts: {
   <section id="tab-clients" class="tab">
     <header>
       <h1>Projects &amp; Clients</h1>
-      <button class="btn" onclick="openClientModal()">+ Add Project / Client</button>
+      <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="clients-search" placeholder="Search clients, email, stack..." oninput="filterTable('clients-body', 'clients-search')" />
+        <button class="btn" onclick="openClientModal()">+ Add Project / Client</button>
+      </div>
     </header>
     <div class="card" style="overflow-x:auto">
       <table>
@@ -399,6 +406,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Inquiries (Legacy Contacts)</h1>
       <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="inquiries-search" placeholder="Search name, email, message..." oninput="filterTable('inquiries-body', 'inquiries-search')" />
         <select id="inq-filter" onchange="loadInquiries()">
           <option value="real">Real Inquiries (Hide Spam)</option>
           <option value="new">New Only</option>
@@ -420,6 +428,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Applicants</h1>
       <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="applicants-search" placeholder="Search applicant, city, notes..." oninput="filterTable('applicants-body', 'applicants-search')" />
         <select id="app-filter" onchange="loadApplicants()">
           <option value="real">Real Applicants (Hide Spam)</option>
           <option value="new">New</option>
@@ -444,6 +453,7 @@ export function renderDashboardHtml(opts: {
         <h1>Employee &amp; Workforce Dashboard</h1>
       </div>
       <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="emp-search" placeholder="Search team, email, city..." oninput="filterTable('emp-roster-body', 'emp-search')" />
         <select id="emp-role-filter" onchange="renderEmpRoster()">
           <option value="all">All Roles</option>
           <option value="admin">Admins</option>
@@ -499,6 +509,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Partners, Directors &amp; Associates</h1>
       <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="team-search" placeholder="Search name, role, email..." oninput="filterTable('team-body', 'team-search')" />
         <select id="team-role-filter" onchange="loadTeam()">
           <option value="all">All Roles</option>
           <option value="director">Directors</option>
@@ -520,7 +531,10 @@ export function renderDashboardHtml(opts: {
   <section id="tab-services" class="tab">
     <header>
       <h1>Service Catalog</h1>
-      <button class="btn" onclick="openServiceModal()">+ Add Service</button>
+      <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="services-search" placeholder="Search services, category..." oninput="filterTable('services-body', 'services-search')" />
+        <button class="btn" onclick="openServiceModal()">+ Add Service</button>
+      </div>
     </header>
     <div class="card" style="overflow-x:auto">
       <table>
@@ -534,6 +548,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Leads &amp; Automated Outreach</h1>
       <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="leads-search" placeholder="Search business, domain, bug..." oninput="filterTable('leads-body', 'leads-search')" />
         <select id="lead-campaign-filter" onchange="loadLeads()">
           <option value="all">All Campaigns</option>
           <option value="bdg-local">BDG Local (San Jose / South Bay)</option>
@@ -569,7 +584,10 @@ export function renderDashboardHtml(opts: {
   <section id="tab-sites" class="tab">
     <header>
       <h1>Sites, Domains &amp; SSL Registry</h1>
-      <button class="btn btn-ghost" onclick="navTo('vault', null, null)">Open Secret Vault</button>
+      <div class="toolbar" style="margin:0">
+        <input type="search" class="search-box" id="sites-search" placeholder="Search domain, client, host..." oninput="filterTable('sites-body', 'sites-search')" />
+        <button class="btn btn-ghost" onclick="navTo('vault', null, null)">Open Secret Vault</button>
+      </div>
     </header>
     <div class="card" style="overflow-x:auto">
       <table>
@@ -585,7 +603,7 @@ export function renderDashboardHtml(opts: {
         <h1>Secret Vault &amp; 2FA <span class="badge b-up" id="vault-enc-badge" style="vertical-align:middle;margin-left:6px">AES-256-GCM</span></h1>
       </div>
       <div class="toolbar" style="margin:0">
-        <input id="vault-search" placeholder="Search domain, client, account..." oninput="debounceVault()" style="width:200px" />
+        <input type="search" class="search-box" id="vault-search" placeholder="Search domain, client, login..." oninput="renderVaultGroups()" style="width:240px" />
         <select id="vault-group-by" onchange="renderVaultGroups()">
           <option value="domain">Group by Domain</option>
           <option value="client">Group by Client / Project</option>
@@ -1024,6 +1042,66 @@ function toast(msg, ok = true) {
   el.innerHTML = '<div class="alert ' + (ok ? 'alert-ok' : 'alert-warn') + '">' + esc(msg) + '</div>';
   setTimeout(() => { el.innerHTML = ''; }, 5000);
 }
+
+function filterTable(tbodyId, inputId) {
+  const tbody = document.getElementById(tbodyId);
+  const inp = document.getElementById(inputId);
+  if (!tbody || !inp) return;
+  const terms = inp.value.trim().toLowerCase().split(/\\s+/).filter(Boolean);
+  const prevEmpty = tbody.querySelector('tr.search-empty-row');
+  if (prevEmpty) prevEmpty.remove();
+  const rows = [...tbody.querySelectorAll('tr')];
+  let shown = 0;
+  for (const tr of rows) {
+    if (!terms.length) { tr.style.display = ''; shown++; continue; }
+    const hay = (tr.textContent || '').toLowerCase();
+    const ok = terms.every(t => hay.includes(t));
+    tr.style.display = ok ? '' : 'none';
+    if (ok) shown++;
+  }
+  if (terms.length && rows.length > 0 && shown === 0) {
+    const cols = tbody.closest('table')?.querySelectorAll('thead th').length || 6;
+    const empty = document.createElement('tr');
+    empty.className = 'search-empty-row';
+    empty.innerHTML = '<td colspan="' + cols + '" style="text-align:center;color:var(--muted);padding:18px">No rows match "' + esc(inp.value.trim()) + '".</td>';
+    tbody.appendChild(empty);
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const tag = (document.activeElement?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const activeSearch = document.querySelector('.tab.active .search-box');
+    if (activeSearch) { e.preventDefault(); activeSearch.focus(); activeSearch.select(); }
+  }
+});
+
+let _reapplyingSearch = false;
+[
+  ['invoices-body', 'invoices-search'],
+  ['tx-body', 'ledger-search'],
+  ['clients-body', 'clients-search'],
+  ['sites-body', 'sites-search'],
+  ['leads-body', 'leads-search'],
+  ['services-body', 'services-search'],
+  ['team-body', 'team-search'],
+  ['emp-roster-body', 'emp-search'],
+  ['inquiries-body', 'inquiries-search'],
+  ['applicants-body', 'applicants-search'],
+].forEach(([tbId, inpId]) => {
+  const tb = document.getElementById(tbId);
+  if (!tb) return;
+  new MutationObserver(() => {
+    if (_reapplyingSearch) return;
+    const inp = document.getElementById(inpId);
+    if (inp && inp.value.trim()) {
+      _reapplyingSearch = true;
+      filterTable(tbId, inpId);
+      _reapplyingSearch = false;
+    }
+  }).observe(tb, { childList: true });
+});
 
 let APP_BIZ_NAME = ${JSON.stringify(opts.businessName || 'Bootstrap Digital Group')};
 const VALID_TABS = {
@@ -1467,8 +1545,7 @@ async function loadVault() {
   const domain = domSel.value || 'all';
   const clientId = cliSel.value || 'all';
   const cat = document.getElementById('vault-cat-filter').value || 'all';
-  const q = document.getElementById('vault-search').value.trim();
-  const url = '/api/vault?domain=' + encodeURIComponent(domain) + '&client_id=' + encodeURIComponent(clientId) + '&category=' + encodeURIComponent(cat) + (q ? '&q=' + encodeURIComponent(q) : '');
+  const url = '/api/vault?domain=' + encodeURIComponent(domain) + '&client_id=' + encodeURIComponent(clientId) + '&category=' + encodeURIComponent(cat);
   const d = await fetch(url).then(r => r.json());
 
   const curDom = domSel.value || 'all';
@@ -1516,8 +1593,15 @@ async function loadVault() {
 
 function renderVaultGroups() {
   const mode = document.getElementById('vault-group-by').value || 'domain';
+  const terms = (document.getElementById('vault-search')?.value || '').trim().toLowerCase().split(/\\s+/).filter(Boolean);
+  const filteredRows = terms.length
+    ? vaultRows.filter(r => {
+        const hay = [r.domain, r.client_name, r.customer_group, r.account_label, r.category, VAULT_CAT_LABELS[r.category], r.username, r.login_url, r.twofa_hint, r.has_totp ? '2fa totp authenticator' : '', r.has_backup_codes ? 'backup recovery' : ''].join(' ').toLowerCase();
+        return terms.every(t => hay.includes(t));
+      })
+    : vaultRows;
   const groups = new Map();
-  for (const r of vaultRows) {
+  for (const r of filteredRows) {
     const key = mode === 'client' ? (r.client_name || r.customer_group || 'BDG / Internal') : r.domain;
     if (!groups.has(key)) {
       groups.set(key, {
