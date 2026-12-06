@@ -7,6 +7,8 @@ type AppEnv = Env & {
   FILES?: R2Bucket;
   API_TOKEN?: string;
   ADMIN_PASSWORD?: string;
+  BUSINESS_NAME?: string;
+  USER_AVATAR_URL?: string;
   OUTREACH_SENDER_EMAIL?: string;
   N8N_SHEET_SYNC_WEBHOOK_URL?: string;
 };
@@ -144,7 +146,8 @@ async function verifyLoginChallenge(secret: string, token: string, answer: strin
 app.get('/login', async (c) => {
   const err = c.req.query('err') || '';
   const nextPath = safeNextPath(c.req.query('next'));
-  const appName = c.env.APP_NAME || 'Cakeboot v2.0';
+  const businessName = c.env.BUSINESS_NAME || 'Bootstrap Digital Group';
+  const appName = c.env.APP_NAME || 'Cakeboot v2.0 by BDG';
   const adminPass = c.env.ADMIN_PASSWORD?.trim() || '';
   const rateKey = await getAuthRateKey(c.req.raw, adminPass);
   const state = await getAuthAttemptState(c.env.DB, rateKey);
@@ -179,7 +182,7 @@ app.get('/login', async (c) => {
   .ch-box{background:rgba(59,130,246,.08);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px}
   .ch-box input{margin-bottom:0}
 </style></head><body><div class="box">
-<h1>${escapeHtml(appName)}</h1><p>Admin sign in (Cloudflare Edge)</p>
+<h1>${escapeHtml(businessName)}</h1><p>Cakeboot v2.0 by BDG · Sign In</p>
 ${banner}
 <form method="POST" action="/login">
   <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
@@ -359,16 +362,28 @@ async function checkWebhookAuth(req: Request, env: AppEnv): Promise<boolean> {
 }
 
 // === UI (SPA routes for every tab) ===
-const buildDashboardHtml = (env: AppEnv) =>
+function getSessionUsername(cookieHeader: string): string {
+  const m = cookieHeader.match(/(?:^|;\s*)bdg_session=([^;]+)/);
+  if (!m) return 'admin';
+  const val = decodeURIComponent(m[1]);
+  const user = val.split(':')[0]?.trim();
+  return user || 'admin';
+}
+
+const buildDashboardHtml = (env: AppEnv, cookieHeader = '') =>
   renderDashboardHtml({
-    appName: env.APP_NAME || 'BDG Hub',
+    businessName: env.BUSINESS_NAME || 'Bootstrap Digital Group',
+    appName: env.APP_NAME || 'Cakeboot v2.0 by BDG',
+    username: getSessionUsername(cookieHeader),
+    role: 'admin',
+    avatarUrl: env.USER_AVATAR_URL || '',
     stagingMode: env.STAGING_MODE === 'true',
     stagingTestEmail: env.STAGING_TEST_EMAIL || 'test@example.com',
   });
 
-app.get('/', (c) => c.html(buildDashboardHtml(c.env)));
+app.get('/', (c) => c.html(buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
 for (const route of APP_ROUTES) {
-  app.get(`/${route}`, (c) => c.html(buildDashboardHtml(c.env)));
+  app.get(`/${route}`, (c) => c.html(buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
 }
 
 app.get('/api/health', async (c) => {

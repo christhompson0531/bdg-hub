@@ -1,14 +1,68 @@
 export function renderDashboardHtml(opts: {
+  businessName: string;
   appName: string;
+  username: string;
+  role: 'admin' | 'director' | 'partner' | 'associate';
+  avatarUrl?: string;
   stagingMode: boolean;
   stagingTestEmail: string;
 }): string {
+  const escHtml = (s: string) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const biz = escHtml(opts.businessName || 'Bootstrap Digital Group');
+  const user = escHtml(opts.username || 'admin');
+  const initials = escHtml(
+    (opts.username || 'AD')
+      .split(/[\s._-]+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p) => p[0].toUpperCase())
+      .join('') || 'AD'
+  ).slice(0, 2);
+  const roleMeta: Record<string, { label: string; tip: string; bg: string; fg: string; svg: string }> = {
+    admin: {
+      label: 'Admin',
+      tip: 'Admin · Full System Access (Billing, CRM & Settings)',
+      bg: 'linear-gradient(135deg, #f59e0b, #d97706)',
+      fg: '#ffffff',
+      svg: '<svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/></svg>',
+    },
+    director: {
+      label: 'Director',
+      tip: 'Director · Operations & Client Management',
+      bg: 'linear-gradient(135deg, #8b5cf6, #6d28d9)',
+      fg: '#ffffff',
+      svg: '<svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M12 2l9 10-9 10L3 12 12 2z"/></svg>',
+    },
+    partner: {
+      label: 'Partner',
+      tip: 'Partner · Project & Client Collaborator',
+      bg: 'linear-gradient(135deg, #3b82f6, #1d4ed8)',
+      fg: '#ffffff',
+      svg: '<svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M12 2l8 4v6c0 5.2-3.4 9.7-8 11-4.6-1.3-8-5.8-8-11V6l8-4z"/></svg>',
+    },
+    associate: {
+      label: 'Associate',
+      tip: 'Associate · Standard Workspace Access',
+      bg: 'linear-gradient(135deg, #10b981, #059669)',
+      fg: '#ffffff',
+      svg: '<svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>',
+    },
+  };
+  const rm = roleMeta[opts.role] || roleMeta.admin;
+  const avatarInner = opts.avatarUrl
+    ? `<img src="${escHtml(opts.avatarUrl)}" alt="${user}" />`
+    : `<span>${initials}</span>`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>${opts.appName}</title>
+<title>${biz} — ${escHtml(opts.appName)}</title>
 <style>
   :root {
     --bg: #0b1120; --surface: #111827; --surface-2: #1e293b; --border: #263348;
@@ -38,15 +92,37 @@ export function renderDashboardHtml(opts: {
   [data-theme="light"] .alert-warn { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
   [data-theme="light"] .alert-ok { background: #d1fae5; border-color: #10b981; color: #065f46; }
   [data-theme="light"] .btn-ghost:hover { background: #cbd5e1; }
-  .theme-switch { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); flex-shrink: 0; }
-  .theme-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
-  .theme-pill { background: transparent; border: none; color: var(--muted); font-size: 11px; font-weight: 600; padding: 5px 4px; border-radius: 6px; cursor: pointer; transition: all .15s; }
-  .theme-pill.active { background: var(--accent); color: #fff; }
+  .sidebar-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; }
+  .theme-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
+  .theme-label { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
+  .theme-seg { display: inline-flex; align-items: center; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 3px; }
+  .theme-pill { background: transparent; border: none; color: var(--muted); width: 28px; height: 24px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .15s; position: relative; }
+  .theme-pill:hover { color: var(--text); background: var(--surface-2); }
+  .theme-pill.active { background: var(--accent); color: #fff; box-shadow: 0 1px 4px rgba(37,99,235,.35); }
+  .user-card { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
+  .user-ident { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; position: relative; cursor: default; }
+  .avatar-wrap { position: relative; width: 34px; height: 34px; flex-shrink: 0; }
+  .avatar-circle { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, #2563eb, #7c3aed); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1.5px solid var(--border); letter-spacing: .03em; }
+  .avatar-circle img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .role-emblem { position: absolute; right: -3px; bottom: -2px; width: 17px; height: 17px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+  .user-meta { min-width: 0; flex: 1; }
+  .user-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+  .user-role-sub { font-size: 10.5px; color: var(--muted); display: flex; align-items: center; gap: 4px; margin-top: 1px; }
+  .logout-icon { width: 30px; height: 30px; border-radius: 8px; border: 1px solid transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; flex-shrink: 0; transition: all .15s; position: relative; }
+  .logout-icon:hover { background: rgba(239,68,68,.14); color: var(--red); border-color: rgba(239,68,68,.3); }
+  .tip { position: relative; }
+  .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); padding: 5px 9px; border-radius: 7px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; font-size: 11px; font-weight: 500; line-height: 1.35; white-space: normal; width: max-content; max-width: 215px; pointer-events: none; opacity: 0; transform: translateY(3px); transition: opacity .12s ease, transform .12s ease; z-index: 60; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
+  .tip-l::after { left: 0; }
+  .tip-c::after { left: 50%; transform: translate(-50%, 3px); }
+  .tip-r::after { right: 0; }
+  .tip:hover::after, .tip:focus-visible::after { opacity: 1; transform: translateY(0); }
+  .tip-c:hover::after, .tip-c:focus-visible::after { transform: translate(-50%, 0); }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
-  aside { width: 244px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
-  .brand { font-weight: 700; font-size: 16px; padding: 6px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
-  .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; margin-top: 3px; }
+  aside { width: 248px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+  .brand { padding: 4px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+  .brand-biz { font-weight: 700; font-size: 15px; line-height: 1.25; color: var(--text); letter-spacing: -.01em; }
+  .brand-sub { display: block; color: var(--muted); font-weight: 500; font-size: 11px; margin-top: 3px; }
   .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .11em; color: var(--heading-accent); font-weight: 800; padding: 12px 8px 5px; margin-top: 8px; border-top: 1px solid var(--border); user-select: none; }
   .brand + .nav-group { border-top: none; margin-top: 2px; padding-top: 4px; }
   .nav-btn { display: block; text-decoration: none; background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
@@ -123,7 +199,10 @@ export function renderDashboardHtml(opts: {
 </head>
 <body>
 <aside>
-  <div class="brand">Cakeboot v2.0 <small>Cloudflare Edge · D1 + n8n</small></div>
+  <div class="brand">
+    <div class="brand-biz">${biz}</div>
+    <div class="brand-sub">Cakeboot v2.0 by BDG</div>
+  </div>
   <div class="nav-group">Command Center</div>
   <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
   <a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
@@ -139,16 +218,35 @@ export function renderDashboardHtml(opts: {
   <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
   <div class="nav-group">Infrastructure</div>
   <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
-  <div class="theme-switch">
-    <div style="font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700;margin-bottom:6px;padding:0 4px">Appearance</div>
-    <div class="theme-pills" role="group" aria-label="Color theme">
-      <button class="theme-pill" id="th-system" onclick="setTheme('system')">Auto</button>
-      <button class="theme-pill" id="th-light" onclick="setTheme('light')">Light</button>
-      <button class="theme-pill" id="th-dark" onclick="setTheme('dark')">Dark</button>
+  <div class="sidebar-foot">
+    <div class="theme-row">
+      <span class="theme-label">Theme</span>
+      <div class="theme-seg" role="group" aria-label="Color theme">
+        <button class="theme-pill tip tip-c" id="th-system" onclick="setTheme('system')" data-tip="Auto · Follow OS theme" aria-label="Auto (Follow OS theme)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        </button>
+        <button class="theme-pill tip tip-c" id="th-light" onclick="setTheme('light')" data-tip="Light mode" aria-label="Light mode">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <button class="theme-pill tip tip-r" id="th-dark" onclick="setTheme('dark')" data-tip="Dark mode" aria-label="Dark mode">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </div>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding:0 4px;font-size:11px;color:var(--muted)">
-      <span>Signed in: <strong>Admin</strong></span>
-      <a href="/logout" style="color:var(--red);text-decoration:none;font-weight:600">Sign Out</a>
+    <div class="user-card">
+      <div class="user-ident tip tip-l" data-tip="${rm.tip}" tabindex="0">
+        <div class="avatar-wrap">
+          <div class="avatar-circle">${avatarInner}</div>
+          <span class="role-emblem" style="background:${rm.bg};color:${rm.fg}" aria-label="${rm.label}">${rm.svg}</span>
+        </div>
+        <div class="user-meta">
+          <div class="user-name">${user}</div>
+          <div class="user-role-sub">${rm.label}</div>
+        </div>
+      </div>
+      <a class="logout-icon tip tip-r" href="/logout" data-tip="Sign out" aria-label="Sign out">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </a>
     </div>
   </div>
 </aside>
