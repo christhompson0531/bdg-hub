@@ -623,11 +623,14 @@ app.patch('/api/clients/:id', async (c) => {
 
 // === Invoices ===
 app.get('/api/invoices', async (c) => {
-  const clientId = c.req.query('client_id');
-  const status = c.req.query('status');
+  const clientId = c.req.query('client_id') || 'all';
+  const status = c.req.query('status') || 'all';
+  const year = c.req.query('year') || 'all';
+  const month = c.req.query('month') || 'all';
+
   const clauses = ['i.is_deleted = 0'];
   const binds: unknown[] = [];
-  if (clientId) {
+  if (clientId && clientId !== 'all') {
     clauses.push('i.client_id = ?');
     binds.push(Number(clientId));
   }
@@ -635,16 +638,66 @@ app.get('/api/invoices', async (c) => {
     clauses.push('i.status = ?');
     binds.push(status);
   }
-  const sql = `
-    SELECT i.*, c.name AS client_name, c.billing_email, c.billing_cc
-    FROM invoices i
-    JOIN clients c ON c.id = i.client_id
-    WHERE ${clauses.join(' AND ')}
-    ORDER BY i.invoice_date DESC, i.id DESC
-    LIMIT 200
-  `;
-  const { results } = await c.env.DB.prepare(sql).bind(...binds).all();
-  return c.json({ invoices: results });
+  if (year !== 'all' && month !== 'all') {
+    clauses.push('i.invoice_date LIKE ?');
+    binds.push(`${year}-${month.padStart(2, '0')}-%`);
+  } else if (year !== 'all') {
+    clauses.push('i.invoice_date LIKE ?');
+    binds.push(`${year}-%`);
+  } else if (month !== 'all') {
+    clauses.push('substr(i.invoice_date, 6, 2) = ?');
+    binds.push(month.padStart(2, '0'));
+  }
+
+  const where = clauses.join(' AND ');
+  const [rowsRes, sumRes, yearsRes, clientsRes] = await Promise.all([
+    c.env.DB.prepare(`
+      SELECT i.*, c.name AS client_name, c.billing_email, c.billing_cc
+      FROM invoices i
+      JOIN clients c ON c.id = i.client_id
+      WHERE ${where}
+      ORDER BY i.invoice_date DESC, i.id DESC
+      LIMIT 400
+    `)
+      .bind(...binds)
+      .all(),
+    c.env.DB.prepare(`
+      SELECT
+        COALESCE(SUM(i.payable_amount), 0) AS total_billed,
+        COALESCE(SUM(CASE WHEN i.status = 'paid' THEN i.payable_amount ELSE 0 END), 0) AS paid_total,
+        SUM(CASE WHEN i.status = 'paid' THEN 1 ELSE 0 END) AS paid_count,
+        COALESCE(SUM(CASE WHEN i.status IN ('unpaid','closed','invoiced') THEN i.payable_amount ELSE 0 END), 0) AS open_total,
+        SUM(CASE WHEN i.status IN ('unpaid','closed','invoiced') THEN 1 ELSE 0 END) AS open_count,
+        COUNT(*) AS cnt
+      FROM invoices i
+      WHERE ${where}
+    `)
+      .bind(...binds)
+      .first<{
+        total_billed: number;
+        paid_total: number;
+        paid_count: number;
+        open_total: number;
+        open_count: number;
+        cnt: number;
+      }>(),
+    c.env.DB.prepare("SELECT DISTINCT substr(invoice_date, 1, 4) AS y FROM invoices WHERE is_deleted = 0 AND length(invoice_date) >= 4 ORDER BY y DESC").all(),
+    c.env.DB.prepare('SELECT id, name FROM clients ORDER BY name ASC').all(),
+  ]);
+
+  return c.json({
+    invoices: rowsRes.results || [],
+    summary: {
+      totalBilled: Number((sumRes?.total_billed ?? 0).toFixed(2)),
+      paidTotal: Number((sumRes?.paid_total ?? 0).toFixed(2)),
+      paidCount: Number(sumRes?.paid_count ?? 0),
+      openTotal: Number((sumRes?.open_total ?? 0).toFixed(2)),
+      openCount: Number(sumRes?.open_count ?? 0),
+      count: Number(sumRes?.cnt ?? 0),
+    },
+    availableYears: (yearsRes.results || []).map((r: Record<string, unknown>) => String(r.y)),
+    clients: clientsRes.results || [],
+  });
 });
 
 app.get('/api/invoices/:id', async (c) => {
@@ -1543,17 +1596,34 @@ app.post('/api/ecosystem/sync', async (c) => {
 // === Cakeboot CRM Parity APIs (Inquiries, Applicants, Team/Partners, Services) ===
 app.get('/api/inquiries', async (c) => {
   const status = c.req.query('status') || 'real';
-  let where = "status != 'spam'";
+  const year = c.req.query('year') || 'all';
+  const month = c.req.query('month') || 'all';
+  const clauses: string[] = [];
   const binds: unknown[] = [];
-  if (status === 'all') where = '1=1';
-  else if (status !== 'real') {
-    where = 'status = ?';
+  if (status === 'real') clauses.push("status != 'spam'");
+  else if (status !== 'all') {
+    clauses.push('status = ?');
     binds.push(status);
   }
-  const { results } = await c.env.DB.prepare(`SELECT * FROM inquiries WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT 200`)
-    .bind(...binds)
-    .all();
-  return c.json({ inquiries: results });
+  if (year !== 'all' && month !== 'all') {
+    clauses.push('created_at LIKE ?');
+    binds.push(`${year}-${month.padStart(2, '0')}-%`);
+  } else if (year !== 'all') {
+    clauses.push('created_at LIKE ?');
+    binds.push(`${year}-%`);
+  } else if (month !== 'all') {
+    clauses.push('substr(created_at, 6, 2) = ?');
+    binds.push(month.padStart(2, '0'));
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const [rowsRes, yearsRes] = await Promise.all([
+    c.env.DB.prepare(`SELECT * FROM inquiries ${where} ORDER BY created_at DESC, id DESC LIMIT 300`).bind(...binds).all(),
+    c.env.DB.prepare("SELECT DISTINCT substr(created_at, 1, 4) AS y FROM inquiries WHERE length(created_at) >= 4 ORDER BY y DESC").all(),
+  ]);
+  return c.json({
+    inquiries: rowsRes.results || [],
+    availableYears: (yearsRes.results || []).map((r: Record<string, unknown>) => String(r.y)),
+  });
 });
 
 app.patch('/api/inquiries/:id', async (c) => {
@@ -1566,17 +1636,34 @@ app.patch('/api/inquiries/:id', async (c) => {
 
 app.get('/api/applicants', async (c) => {
   const status = c.req.query('status') || 'real';
-  let where = "status != 'spam'";
+  const year = c.req.query('year') || 'all';
+  const month = c.req.query('month') || 'all';
+  const clauses: string[] = [];
   const binds: unknown[] = [];
-  if (status === 'all') where = '1=1';
-  else if (status !== 'real') {
-    where = 'status = ?';
+  if (status === 'real') clauses.push("status != 'spam'");
+  else if (status !== 'all') {
+    clauses.push('status = ?');
     binds.push(status);
   }
-  const { results } = await c.env.DB.prepare(`SELECT * FROM applicants WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT 200`)
-    .bind(...binds)
-    .all();
-  return c.json({ applicants: results });
+  if (year !== 'all' && month !== 'all') {
+    clauses.push('created_at LIKE ?');
+    binds.push(`${year}-${month.padStart(2, '0')}-%`);
+  } else if (year !== 'all') {
+    clauses.push('created_at LIKE ?');
+    binds.push(`${year}-%`);
+  } else if (month !== 'all') {
+    clauses.push('substr(created_at, 6, 2) = ?');
+    binds.push(month.padStart(2, '0'));
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const [rowsRes, yearsRes] = await Promise.all([
+    c.env.DB.prepare(`SELECT * FROM applicants ${where} ORDER BY created_at DESC, id DESC LIMIT 300`).bind(...binds).all(),
+    c.env.DB.prepare("SELECT DISTINCT substr(created_at, 1, 4) AS y FROM applicants WHERE length(created_at) >= 4 ORDER BY y DESC").all(),
+  ]);
+  return c.json({
+    applicants: rowsRes.results || [],
+    availableYears: (yearsRes.results || []).map((r: Record<string, unknown>) => String(r.y)),
+  });
 });
 
 app.patch('/api/applicants/:id', async (c) => {
@@ -1589,8 +1676,18 @@ app.patch('/api/applicants/:id', async (c) => {
 
 app.get('/api/team', async (c) => {
   const role = c.req.query('role') || 'all';
-  const where = role !== 'all' ? 'WHERE role = ?' : '';
-  const binds = role !== 'all' ? [role] : [];
+  const status = c.req.query('status') || 'all';
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+  if (role !== 'all') {
+    clauses.push('role = ?');
+    binds.push(role);
+  }
+  if (status !== 'all') {
+    clauses.push('status = ?');
+    binds.push(status);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM team_members ${where} ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'director' THEN 1 WHEN 'partner' THEN 2 WHEN 'associate' THEN 3 ELSE 4 END, name ASC`
   )
