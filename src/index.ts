@@ -193,6 +193,42 @@ async function verifyLoginChallenge(secret: string, token: string, answer: strin
   return Number(answer.trim()) === a + b;
 }
 
+const CAKEBOOT_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#1e3a8a"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="50%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="frost" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#93c5fd"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" stroke="#60a5fa" stroke-opacity="0.45" stroke-width="2"/>
+  <path d="M35 8 L24 23 H32 L29 31 L41 16 H33 Z" fill="url(#spark)"/>
+  <rect x="17" y="31" width="30" height="7" rx="3.5" fill="#f8fafc"/>
+  <path d="M17 35.5 Q22 39 27 35.5 T37 35.5 T47 35.5 L47 39 Q47 40.5 45.5 40.5 H18.5 Q17 40.5 17 39 Z" fill="url(#frost)"/>
+  <rect x="13" y="42" width="38" height="8" rx="4" fill="#e2e8f0"/>
+  <rect x="10" y="51.5" width="44" height="4.5" rx="2.25" fill="#60a5fa"/>
+</svg>`;
+
+app.get('/favicon.svg', () =>
+  new Response(CAKEBOOT_FAVICON_SVG, {
+    headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' },
+  })
+);
+app.get('/favicon.ico', () =>
+  new Response(CAKEBOOT_FAVICON_SVG, {
+    headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' },
+  })
+);
+
 // Public login & logout routes
 app.get('/login', async (c) => {
   const err = c.req.query('err') || '';
@@ -220,6 +256,7 @@ app.get('/login', async (c) => {
   return c.html(
     `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Sign In — ${escapeHtml(appName)}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>
   :root{--bg:#0b1120;--card:#111827;--border:#263348;--text:#f1f5f9;--muted:#94a3b8;--accent:#3b82f6}
   @media(prefers-color-scheme:light){:root{--bg:#f1f5f9;--card:#fff;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--accent:#2563eb}}
@@ -337,7 +374,15 @@ app.get('/logout', () => {
 
 // Protect UI & API when ADMIN_PASSWORD or API_TOKEN is configured (production edge safety)
 app.use('*', async (c, next) => {
-  if (c.req.path === '/api/health' || c.req.path === '/login' || c.req.path === '/logout') return next();
+  if (
+    c.req.path === '/api/health' ||
+    c.req.path === '/login' ||
+    c.req.path === '/logout' ||
+    c.req.path === '/favicon.svg' ||
+    c.req.path === '/favicon.ico'
+  ) {
+    return next();
+  }
   const adminPass = c.env.ADMIN_PASSWORD?.trim();
   const apiToken = c.env.API_TOKEN?.trim();
   if (!adminPass && !apiToken) return next(); // local dev without auth secrets
@@ -505,7 +550,8 @@ app.get('/api/clients', async (c) => {
     SELECT c.*,
       (SELECT COUNT(*) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0) AS invoice_count,
       (SELECT COALESCE(SUM(i.payable_amount),0) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid','closed','invoiced')) AS open_balance,
-      (SELECT COUNT(*) FROM sites s WHERE s.client_id = c.id) AS site_count
+      (SELECT COUNT(*) FROM sites s WHERE s.client_id = c.id) AS site_count,
+      (SELECT COUNT(*) FROM domain_secrets ds WHERE ds.client_id = c.id) AS secret_count
     FROM clients c
     ORDER BY CASE c.status WHEN 'active' THEN 0 WHEN 'retiring' THEN 1 ELSE 2 END, c.name ASC
   `).all();
@@ -1757,6 +1803,65 @@ async function decryptVaultText(blob: string, env: AppEnv): Promise<string> {
   return new TextDecoder().decode(plain);
 }
 
+function extractBase32Secret(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.toLowerCase().startsWith('otpauth://')) {
+    try {
+      const u = new URL(s);
+      const sec = u.searchParams.get('secret') || '';
+      return sec.replace(/[\s-]+/g, '').toUpperCase();
+    } catch {
+      return '';
+    }
+  }
+  return s.replace(/[\s-]+/g, '').toUpperCase();
+}
+
+function base32ToBytes(b32: string): Uint8Array {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const clean = b32.replace(/=+$/g, '').replace(/[\s-]+/g, '').toUpperCase();
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (let i = 0; i < clean.length; i++) {
+    const idx = alphabet.indexOf(clean[i]);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+async function generateTotpCode(base32Secret: string): Promise<{ code: string; remaining: number; period: number }> {
+  const period = 30;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const counter = Math.floor(nowSec / period);
+  const remaining = period - (nowSec % period);
+  const keyBytes = base32ToBytes(base32Secret);
+  if (keyBytes.byteLength === 0) throw new Error('Invalid TOTP seed');
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  const msg = new Uint8Array(8);
+  let c = counter;
+  for (let i = 7; i >= 0; i--) {
+    msg[i] = c & 0xff;
+    c = Math.floor(c / 256);
+  }
+  const hmac = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg));
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const bin =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  const code = String(bin % 1_000_000).padStart(6, '0');
+  return { code, remaining, period };
+}
+
 const VAULT_CATS = new Set(['cms', 'hosting', 'ftp', 'email', 'cdn', 'registrar', 'plugin', 'other']);
 
 function normalizeVaultDomain(raw: string): string {
@@ -1770,31 +1875,46 @@ function normalizeVaultDomain(raw: string): string {
 
 app.get('/api/vault', async (c) => {
   const domain = (c.req.query('domain') || '').trim().toLowerCase();
+  const clientId = (c.req.query('client_id') || '').trim();
   const category = (c.req.query('category') || 'all').trim().toLowerCase();
   const q = (c.req.query('q') || '').trim().toLowerCase();
 
   const clauses: string[] = [];
   const binds: unknown[] = [];
   if (domain && domain !== 'all') {
-    clauses.push('LOWER(domain) = ?');
+    clauses.push('LOWER(ds.domain) = ?');
     binds.push(domain);
   }
+  if (clientId && clientId !== 'all') {
+    if (clientId === 'unassigned') {
+      clauses.push('ds.client_id IS NULL');
+    } else {
+      clauses.push('ds.client_id = ?');
+      binds.push(Number(clientId));
+    }
+  }
   if (category && category !== 'all') {
-    clauses.push('category = ?');
+    clauses.push('ds.category = ?');
     binds.push(category);
   }
   if (q) {
-    clauses.push('(LOWER(domain) LIKE ? OR LOWER(customer_group) LIKE ? OR LOWER(account_label) LIKE ? OR LOWER(username) LIKE ? OR LOWER(login_url) LIKE ?)');
+    clauses.push(
+      '(LOWER(ds.domain) LIKE ? OR LOWER(ds.customer_group) LIKE ? OR LOWER(COALESCE(cl.name, "")) LIKE ? OR LOWER(ds.account_label) LIKE ? OR LOWER(ds.username) LIKE ? OR LOWER(ds.login_url) LIKE ?)'
+    );
     const like = `%${q}%`;
-    binds.push(like, like, like, like, like);
+    binds.push(like, like, like, like, like, like);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  const [rowsRes, domRes, sitesRes] = await Promise.all([
+  const [rowsRes, domRes, sitesRes, clientsRes] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT id, site_id, domain, customer_group, account_label, category, login_url, username,
-              has_password, has_notes, twofa_hint, created_at, updated_at
-       FROM domain_secrets ${where}
-       ORDER BY customer_group ASC, domain ASC, category ASC, account_label ASC`
+      `SELECT ds.id, ds.site_id, ds.client_id, cl.name AS client_name, ds.domain, ds.customer_group,
+              ds.account_label, ds.category, ds.login_url, ds.username,
+              ds.has_password, ds.has_notes, ds.has_totp, ds.has_backup_codes, ds.twofa_hint,
+              ds.created_at, ds.updated_at
+       FROM domain_secrets ds
+       LEFT JOIN clients cl ON cl.id = ds.client_id
+       ${where}
+       ORDER BY COALESCE(cl.name, ds.customer_group, ds.domain) ASC, ds.domain ASC, ds.category ASC, ds.account_label ASC`
     )
       .bind(...binds)
       .all(),
@@ -1804,7 +1924,12 @@ app.get('/api/vault', async (c) => {
        GROUP BY domain
        ORDER BY domain ASC`
     ).all(),
-    c.env.DB.prepare('SELECT id, domain FROM sites ORDER BY domain ASC').all(),
+    c.env.DB.prepare('SELECT id, domain, client_id FROM sites ORDER BY domain ASC').all(),
+    c.env.DB.prepare(
+      `SELECT c.id, c.name, c.status,
+              (SELECT COUNT(*) FROM domain_secrets ds WHERE ds.client_id = c.id) AS secret_count
+       FROM clients c ORDER BY c.name ASC`
+    ).all(),
   ]);
 
   return c.json({
@@ -1812,30 +1937,45 @@ app.get('/api/vault', async (c) => {
     secrets: rowsRes.results || [],
     domains: domRes.results || [],
     knownSites: sitesRes.results || [],
+    clients: clientsRes.results || [],
   });
 });
 
 app.post('/api/vault', async (c) => {
   const b = await c.req.json<Record<string, unknown>>();
-  const domain = normalizeVaultDomain(String(b.domain || ''));
+  let domain = normalizeVaultDomain(String(b.domain || ''));
   const accountLabel = String(b.account_label || '').trim();
+  const explicitClientId = b.client_id ? Number(b.client_id) : null;
+  if (!domain && explicitClientId) domain = 'client-wide';
   if (!domain || !accountLabel) {
-    return c.json({ error: 'Domain and Account Label are required' }, 400);
+    return c.json({ error: 'Domain (or Client) and Account Label are required' }, 400);
   }
   const cat = VAULT_CATS.has(String(b.category || '')) ? String(b.category) : 'cms';
   const password = String(b.password || '');
   const notes = String(b.notes || '');
-  const passwordEnc = password ? await encryptVaultText(password, c.env) : '';
-  const notesEnc = notes ? await encryptVaultText(notes, c.env) : '';
+  const totpSecret = extractBase32Secret(String(b.totp_secret || ''));
+  const backupCodes = String(b.backup_codes || '').trim();
 
-  const site = await c.env.DB.prepare('SELECT id FROM sites WHERE LOWER(domain) = ?').bind(domain).first<{ id: number }>();
+  const [passwordEnc, notesEnc, totpEnc, backupEnc] = await Promise.all([
+    password ? encryptVaultText(password, c.env) : Promise.resolve(''),
+    notes ? encryptVaultText(notes, c.env) : Promise.resolve(''),
+    totpSecret ? encryptVaultText(totpSecret, c.env) : Promise.resolve(''),
+    backupCodes ? encryptVaultText(backupCodes, c.env) : Promise.resolve(''),
+  ]);
+
+  const site = await c.env.DB.prepare('SELECT id, client_id FROM sites WHERE LOWER(domain) = ?')
+    .bind(domain)
+    .first<{ id: number; client_id: number | null }>();
+  const clientId = explicitClientId ?? site?.client_id ?? null;
 
   const res = await c.env.DB.prepare(
-    `INSERT INTO domain_secrets (site_id, domain, customer_group, account_label, category, login_url, username, password_enc, notes_enc, has_password, has_notes, twofa_hint)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO domain_secrets (site_id, client_id, domain, customer_group, account_label, category, login_url, username,
+       password_enc, notes_enc, totp_secret_enc, backup_codes_enc, has_password, has_notes, has_totp, has_backup_codes, twofa_hint)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       site?.id ?? null,
+      clientId,
       domain,
       String(b.customer_group || '').trim(),
       accountLabel,
@@ -1844,8 +1984,12 @@ app.post('/api/vault', async (c) => {
       String(b.username || '').trim(),
       passwordEnc,
       notesEnc,
+      totpEnc,
+      backupEnc,
       password ? 1 : 0,
       notes ? 1 : 0,
+      totpSecret ? 1 : 0,
+      backupCodes ? 1 : 0,
       String(b.twofa_hint || '').trim()
     )
     .run();
@@ -1858,7 +2002,10 @@ app.patch('/api/vault/:id', async (c) => {
   const existing = await c.env.DB.prepare('SELECT * FROM domain_secrets WHERE id = ?').bind(id).first<Record<string, unknown>>();
   if (!existing) return c.json({ error: 'Secret not found' }, 404);
 
-  const domain = b.domain !== undefined ? normalizeVaultDomain(String(b.domain)) : String(existing.domain);
+  let domain = b.domain !== undefined ? normalizeVaultDomain(String(b.domain)) : String(existing.domain);
+  const clientId =
+    b.client_id !== undefined ? (b.client_id ? Number(b.client_id) : null) : existing.client_id ? Number(existing.client_id) : null;
+  if (!domain) domain = 'client-wide';
   const site = await c.env.DB.prepare('SELECT id FROM sites WHERE LOWER(domain) = ?').bind(domain).first<{ id: number }>();
   const cat = b.category !== undefined && VAULT_CATS.has(String(b.category)) ? String(b.category) : String(existing.category);
 
@@ -1880,15 +2027,37 @@ app.patch('/api/vault/:id', async (c) => {
     hasNotes = nStr ? 1 : 0;
   }
 
+  let totpEnc = String(existing.totp_secret_enc || '');
+  let hasTotp = Number(existing.has_totp || 0);
+  if (b.clear_totp === true) {
+    totpEnc = '';
+    hasTotp = 0;
+  } else if (typeof b.totp_secret === 'string' && b.totp_secret.trim().length > 0) {
+    const clean = extractBase32Secret(b.totp_secret);
+    if (clean) {
+      totpEnc = await encryptVaultText(clean, c.env);
+      hasTotp = 1;
+    }
+  }
+
+  let backupEnc = String(existing.backup_codes_enc || '');
+  let hasBackup = Number(existing.has_backup_codes || 0);
+  if (b.backup_codes !== undefined) {
+    const bcStr = String(b.backup_codes || '').trim();
+    backupEnc = bcStr ? await encryptVaultText(bcStr, c.env) : '';
+    hasBackup = bcStr ? 1 : 0;
+  }
+
   await c.env.DB.prepare(
     `UPDATE domain_secrets SET
-      site_id = ?, domain = ?, customer_group = ?, account_label = ?, category = ?,
-      login_url = ?, username = ?, password_enc = ?, notes_enc = ?,
-      has_password = ?, has_notes = ?, twofa_hint = ?, updated_at = datetime('now')
+      site_id = ?, client_id = ?, domain = ?, customer_group = ?, account_label = ?, category = ?,
+      login_url = ?, username = ?, password_enc = ?, notes_enc = ?, totp_secret_enc = ?, backup_codes_enc = ?,
+      has_password = ?, has_notes = ?, has_totp = ?, has_backup_codes = ?, twofa_hint = ?, updated_at = datetime('now')
      WHERE id = ?`
   )
     .bind(
       site?.id ?? null,
+      clientId,
       domain,
       b.customer_group !== undefined ? String(b.customer_group).trim() : String(existing.customer_group || ''),
       b.account_label !== undefined && String(b.account_label).trim() ? String(b.account_label).trim() : String(existing.account_label),
@@ -1897,8 +2066,12 @@ app.patch('/api/vault/:id', async (c) => {
       b.username !== undefined ? String(b.username).trim() : String(existing.username || ''),
       passwordEnc,
       notesEnc,
+      totpEnc,
+      backupEnc,
       hasPassword,
       hasNotes,
+      hasTotp,
+      hasBackup,
       b.twofa_hint !== undefined ? String(b.twofa_hint).trim() : String(existing.twofa_hint || ''),
       id
     )
@@ -1906,15 +2079,32 @@ app.patch('/api/vault/:id', async (c) => {
   return c.json({ ok: true, id });
 });
 
+app.post('/api/vault/:id/totp', async (c) => {
+  const id = Number(c.req.param('id'));
+  const row = await c.env.DB.prepare('SELECT id, totp_secret_enc FROM domain_secrets WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; totp_secret_enc: string }>();
+  if (!row || !row.totp_secret_enc) return c.json({ error: 'No 2FA seed configured for this account' }, 404);
+  const seed = await decryptVaultText(row.totp_secret_enc, c.env);
+  if (!seed) return c.json({ error: 'Unable to decrypt 2FA seed' }, 500);
+  const totp = await generateTotpCode(seed);
+  return c.json({ ok: true, id: row.id, ...totp }, 200, { 'Cache-Control': 'no-store' });
+});
+
 app.post('/api/vault/:id/reveal', async (c) => {
   const id = Number(c.req.param('id'));
-  const row = await c.env.DB.prepare('SELECT id, password_enc, notes_enc FROM domain_secrets WHERE id = ?')
+  const row = await c.env.DB.prepare('SELECT id, password_enc, notes_enc, backup_codes_enc, has_totp FROM domain_secrets WHERE id = ?')
     .bind(id)
-    .first<{ id: number; password_enc: string; notes_enc: string }>();
+    .first<{ id: number; password_enc: string; notes_enc: string; backup_codes_enc: string; has_totp: number }>();
   if (!row) return c.json({ error: 'Secret not found' }, 404);
-  const password = await decryptVaultText(row.password_enc, c.env);
-  const notes = await decryptVaultText(row.notes_enc, c.env);
-  return c.json({ ok: true, id: row.id, password, notes }, 200, { 'Cache-Control': 'no-store' });
+  const [password, notes, backup_codes] = await Promise.all([
+    decryptVaultText(row.password_enc, c.env),
+    decryptVaultText(row.notes_enc, c.env),
+    decryptVaultText(row.backup_codes_enc, c.env),
+  ]);
+  return c.json({ ok: true, id: row.id, password, notes, backup_codes, has_totp: Boolean(row.has_totp) }, 200, {
+    'Cache-Control': 'no-store',
+  });
 });
 
 app.delete('/api/vault/:id', async (c) => {
@@ -1927,6 +2117,8 @@ app.post('/api/vault/import', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
   const body = await c.req.json<{
     items: Array<{
+      id?: number;
+      client_id?: number | null;
       domain: string;
       customer_group?: string;
       account_label: string;
@@ -1935,42 +2127,94 @@ app.post('/api/vault/import', async (c) => {
       username?: string;
       password?: string;
       notes?: string;
+      totp_secret?: string;
+      backup_codes?: string;
       twofa_hint?: string;
     }>;
   }>();
   const items = Array.isArray(body.items) ? body.items : [];
-  const sitesRes = await c.env.DB.prepare('SELECT id, domain FROM sites').all();
-  const siteMap = new Map<string, number>();
-  for (const s of (sitesRes.results || []) as Array<{ id: number; domain: string }>) {
-    siteMap.set(s.domain.toLowerCase(), s.id);
+  const sitesRes = await c.env.DB.prepare('SELECT id, domain, client_id FROM sites').all();
+  const siteMap = new Map<string, { id: number; client_id: number | null }>();
+  for (const s of (sitesRes.results || []) as Array<{ id: number; domain: string; client_id: number | null }>) {
+    siteMap.set(s.domain.toLowerCase(), { id: s.id, client_id: s.client_id });
   }
   let inserted = 0;
+  let updated = 0;
   let skipped = 0;
   for (const it of items) {
-    const domain = normalizeVaultDomain(it.domain);
+    const domain = normalizeVaultDomain(it.domain || 'client-wide') || 'client-wide';
     const label = String(it.account_label || '').trim();
     const username = String(it.username || '').trim();
-    if (!domain || !label) continue;
+    if (!label && !it.id) continue;
+
+    const totpClean = extractBase32Secret(String(it.totp_secret || ''));
+    const backupStr = String(it.backup_codes || '').trim();
+    const pw = String(it.password || '');
+    const nt = String(it.notes || '');
+
+    // Direct update by ID (for attaching 2FA/backup codes to existing record)
+    if (it.id) {
+      const existing = await c.env.DB.prepare('SELECT * FROM domain_secrets WHERE id = ?')
+        .bind(it.id)
+        .first<Record<string, unknown>>();
+      if (!existing) {
+        skipped++;
+        continue;
+      }
+      const totpEnc = totpClean ? await encryptVaultText(totpClean, c.env) : String(existing.totp_secret_enc || '');
+      const backupEnc = backupStr ? await encryptVaultText(backupStr, c.env) : String(existing.backup_codes_enc || '');
+      const hint = it.twofa_hint !== undefined ? String(it.twofa_hint).trim() : String(existing.twofa_hint || '');
+      const nextClientId = it.client_id !== undefined ? it.client_id : existing.client_id ?? null;
+      await c.env.DB.prepare(
+        `UPDATE domain_secrets SET
+          client_id = ?, totp_secret_enc = ?, backup_codes_enc = ?,
+          has_totp = ?, has_backup_codes = ?, twofa_hint = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      )
+        .bind(nextClientId, totpEnc, backupEnc, totpEnc ? 1 : 0, backupEnc ? 1 : 0, hint, it.id)
+        .run();
+      updated++;
+      continue;
+    }
+
     const dup = await c.env.DB.prepare(
-      'SELECT id FROM domain_secrets WHERE LOWER(domain) = ? AND LOWER(account_label) = ? AND LOWER(username) = ?'
+      'SELECT id, totp_secret_enc, backup_codes_enc FROM domain_secrets WHERE LOWER(domain) = ? AND LOWER(account_label) = ? AND LOWER(username) = ?'
     )
       .bind(domain, label.toLowerCase(), username.toLowerCase())
-      .first();
+      .first<{ id: number; totp_secret_enc: string; backup_codes_enc: string }>();
     if (dup) {
-      skipped++;
+      if (totpClean || backupStr) {
+        const totpEnc = totpClean ? await encryptVaultText(totpClean, c.env) : dup.totp_secret_enc;
+        const backupEnc = backupStr ? await encryptVaultText(backupStr, c.env) : dup.backup_codes_enc;
+        await c.env.DB.prepare(
+          `UPDATE domain_secrets SET totp_secret_enc = ?, backup_codes_enc = ?, has_totp = ?, has_backup_codes = ?,
+            twofa_hint = COALESCE(NULLIF(?, ''), twofa_hint), updated_at = datetime('now') WHERE id = ?`
+        )
+          .bind(totpEnc, backupEnc, totpEnc ? 1 : 0, backupEnc ? 1 : 0, String(it.twofa_hint || '').trim(), dup.id)
+          .run();
+        updated++;
+      } else {
+        skipped++;
+      }
       continue;
     }
     const cat = VAULT_CATS.has(String(it.category || '')) ? String(it.category) : 'cms';
-    const pw = String(it.password || '');
-    const nt = String(it.notes || '');
-    const pwEnc = pw ? await encryptVaultText(pw, c.env) : '';
-    const ntEnc = nt ? await encryptVaultText(nt, c.env) : '';
+    const [pwEnc, ntEnc, totpEnc, backupEnc] = await Promise.all([
+      pw ? encryptVaultText(pw, c.env) : Promise.resolve(''),
+      nt ? encryptVaultText(nt, c.env) : Promise.resolve(''),
+      totpClean ? encryptVaultText(totpClean, c.env) : Promise.resolve(''),
+      backupStr ? encryptVaultText(backupStr, c.env) : Promise.resolve(''),
+    ]);
+    const siteInfo = siteMap.get(domain);
+    const clientId = it.client_id !== undefined ? it.client_id : siteInfo?.client_id ?? null;
     await c.env.DB.prepare(
-      `INSERT INTO domain_secrets (site_id, domain, customer_group, account_label, category, login_url, username, password_enc, notes_enc, has_password, has_notes, twofa_hint)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO domain_secrets (site_id, client_id, domain, customer_group, account_label, category, login_url, username,
+         password_enc, notes_enc, totp_secret_enc, backup_codes_enc, has_password, has_notes, has_totp, has_backup_codes, twofa_hint)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
-        siteMap.get(domain) ?? null,
+        siteInfo?.id ?? null,
+        clientId,
         domain,
         String(it.customer_group || '').trim(),
         label,
@@ -1979,14 +2223,18 @@ app.post('/api/vault/import', async (c) => {
         username,
         pwEnc,
         ntEnc,
+        totpEnc,
+        backupEnc,
         pw ? 1 : 0,
         nt ? 1 : 0,
+        totpClean ? 1 : 0,
+        backupStr ? 1 : 0,
         String(it.twofa_hint || '').trim()
       )
       .run();
     inserted++;
   }
-  return c.json({ ok: true, inserted, skipped });
+  return c.json({ ok: true, inserted, updated, skipped });
 });
 
 export default app;
