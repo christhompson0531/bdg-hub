@@ -28,6 +28,7 @@
   "vars": {
     "STAGING_MODE": "true"
   },
+  "workers_dev": true,
   "routes": [
     {
       "pattern": "cakeboot-staging.bootstrapdigitalgroup.com",
