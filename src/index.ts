@@ -1162,12 +1162,14 @@ app.use('*', async (c, next) => {
     (m === 'POST' && p.startsWith('/api/applicants/') && p.endsWith('/hire')) ||
     ((p === '/api/team' || p.startsWith('/api/team/')) && m !== 'GET');
 
-  const isFinancePage = p === '/invoices' || p === '/ledger';
+  const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem';
   const isFinanceApi =
     p === '/api/invoices' ||
     p.startsWith('/api/invoices/') ||
     p === '/api/transactions' ||
-    p.startsWith('/api/transactions/');
+    p.startsWith('/api/transactions/') ||
+    p === '/api/ecosystem' ||
+    p.startsWith('/api/ecosystem/');
 
   const isClientNotePost = m === 'POST' && /^\/api\/clients\/\d+\/notes$/.test(p);
   const isSiteHealthWebhook = m === 'PATCH' && p.startsWith('/api/sites/') && p.endsWith('/health');

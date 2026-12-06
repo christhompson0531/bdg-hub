@@ -272,7 +272,11 @@ export function renderDashboardHtml(opts: {
     <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('command')"><span>Command Center</span><span class="nav-chev" aria-hidden="true">▾</span></button>
     <div class="nav-items">
       <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
-      <a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
+      ${
+        canViewFinance
+          ? `<a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>`
+          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Ecosystem Map — Restricted, accessible to Admin and Director"><span>Ecosystem Map</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
+      }
     </div>
   </div>
   <div class="nav-section" data-section="growth">
@@ -345,7 +349,7 @@ export function renderDashboardHtml(opts: {
   ${
     opts.isPreview
       ? `<div class="alert alert-warn no-print" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <span><strong>Role Preview Active:</strong> Viewing as <strong>${escHtml(rm.label)}</strong>${canViewFinance ? '' : ' (Invoices &amp; Financial Ledger restricted)'}.</span>
+          <span><strong>Role Preview Active:</strong> Viewing as <strong>${escHtml(rm.label)}</strong>${canViewFinance ? '' : ' (Ecosystem Map, Invoices &amp; Financial Ledger restricted)'}.</span>
           <button class="btn btn-sm" onclick="setPreviewRole('')">Return to Admin</button>
         </div>`
       : ''
@@ -1809,9 +1813,8 @@ let DEFAULT_INVOICE_NOTE = ${JSON.stringify(opts.defaultInvoiceNote || '').repla
 const IS_ADMIN = ${isAdmin ? 'true' : 'false'};
 const VALID_TABS = {
   overview: 'Overview',
-  ecosystem: 'Ecosystem Map',
+  ...(CAN_VIEW_FINANCE ? { ecosystem: 'Ecosystem Map', invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
   leads: 'Leads & Outreach',
-  ...(CAN_VIEW_FINANCE ? { invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
   clients: 'Projects & Clients',
   inquiries: 'Inquiries',
   applicants: 'Applicants',
@@ -1932,8 +1935,8 @@ function showTab(name, btn, pushUrl = false) {
     toast('Access restricted: Secret Vault & Company Settings require Admin role.', false);
     name = 'overview';
   }
-  if (!CAN_VIEW_FINANCE && (name === 'invoices' || name === 'ledger')) {
-    toast('Access restricted: Invoices & Financial Ledger require Director or Admin role.', false);
+  if (!CAN_VIEW_FINANCE && (name === 'ecosystem' || name === 'invoices' || name === 'ledger')) {
+    toast('Access restricted: Ecosystem Map, Invoices & Financial Ledger require Director or Admin role.', false);
     name = 'overview';
   }
   if (!VALID_TABS[name]) name = 'overview';
