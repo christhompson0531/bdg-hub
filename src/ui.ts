@@ -524,7 +524,7 @@ export function renderDashboardHtml(opts: {
     <div class="grid-4" id="tx-summary-cards"></div>
     <div class="card" style="overflow-x:auto">
       <table>
-        <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Source</th><th>Amount</th></tr></thead>
+        <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Source</th><th>Amount</th><th>Actions</th></tr></thead>
         <tbody id="tx-body"></tbody>
       </table>
       <div class="pager" id="tx-pager"></div>
@@ -806,13 +806,14 @@ export function renderDashboardHtml(opts: {
         <select id="sites-client-filter" onchange="renderSitesTable()">
           <option value="all">All Clients</option>
         </select>
-        <button class="btn btn-ghost" onclick="navTo('vault', null, null)">Open Secret Vault</button>
+        ${canViewFinance ? '<button class="btn" onclick="openSiteModal()">+ Add Site</button>' : ''}
+        ${isAdmin ? '<button class="btn btn-ghost" onclick="navTo(\'vault\', null, null)">Open Secret Vault</button>' : ''}
       </div>
     </header>
     <div class="grid-4" id="sites-summary-cards"></div>
     <div class="card" style="overflow-x:auto">
       <table>
-        <thead><tr><th>Domain</th><th>Client</th><th>Host</th><th>Registrar</th><th>CDN</th><th>SSL</th><th>Uptime</th><th>Secrets</th></tr></thead>
+        <thead><tr><th>Domain</th><th>Client</th><th>Host</th><th>Registrar</th><th>CDN</th><th>SSL</th><th>Uptime</th><th>Secrets</th><th>Actions</th></tr></thead>
         <tbody id="sites-body"></tbody>
       </table>
     </div>
@@ -1142,20 +1143,23 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
-<!-- New Ad-Hoc Invoice Modal -->
+<!-- Create / Edit Invoice Modal -->
 <div class="modal-bg" id="new-invoice-modal">
   <div class="modal" style="max-width:700px">
-    <h2 style="font-size:18px;margin-bottom:14px;">Create Ad-Hoc Invoice</h2>
+    <h2 id="ni-modal-title" style="font-size:18px;margin-bottom:14px;">Create Invoice</h2>
+    <input type="hidden" id="ni-edit-id" />
     <div class="split">
       <div class="form-group">
         <label>Client / Project</label>
         <select id="ni-client"></select>
       </div>
       <div class="form-group">
-        <label>Initial Status</label>
+        <label>Status</label>
         <select id="ni-status">
           <option value="unpaid">Unpaid (Draft / Open)</option>
           <option value="closed">Closed (Ready to Send PDF)</option>
+          <option value="invoiced">Invoiced</option>
+          <option value="paid">Paid</option>
         </select>
       </div>
     </div>
@@ -1187,7 +1191,78 @@ export function renderDashboardHtml(opts: {
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
       <button class="btn btn-ghost" onclick="closeModal('new-invoice-modal')">Cancel</button>
-      <button class="btn" onclick="submitNewInvoice()">Create Invoice</button>
+      <button class="btn" id="ni-submit-btn" onclick="submitNewInvoice()">Create Invoice</button>
+    </div>
+  </div>
+</div>
+
+<!-- Project / Client Conversation & Notes Modal -->
+<div class="modal-bg" id="client-notes-modal">
+  <div class="modal" style="max-width:620px">
+    <h2 id="cn-modal-title" style="font-size:18px;margin-bottom:4px;">Project Conversations &amp; Notes</h2>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:14px;">Shared team activity thread for this project/client.</p>
+    <input type="hidden" id="cn-client-id" />
+    <div class="form-group">
+      <textarea id="cn-input" rows="3" placeholder="Post a project update, decision, or note for the team..."></textarea>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-bottom:14px">
+      <button type="button" class="btn btn-sm" onclick="submitClientNote()">Post Note</button>
+    </div>
+    <div id="cn-list" style="display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto"></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px">
+      <button class="btn btn-ghost" onclick="closeModal('client-notes-modal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add / Edit Site Modal -->
+<div class="modal-bg" id="site-modal">
+  <div class="modal">
+    <h2 id="site-modal-title" style="font-size:18px;margin-bottom:14px;">Add Site / Domain</h2>
+    <input type="hidden" id="st-id" />
+    <div class="split">
+      <div class="form-group"><label>Domain</label><input id="st-domain" placeholder="example.com" /></div>
+      <div class="form-group"><label>Client / Project</label><select id="st-client"><option value="">BDG / Misc</option></select></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Host Provider</label><input id="st-host" placeholder="namecheap_cpanel, dreamhost, cloudflare" /></div>
+      <div class="form-group"><label>Registrar</label><input id="st-reg" placeholder="namecheap, godaddy, cloudflare" /></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>CDN</label>
+        <select id="st-cdn">
+          <option value="cloudflare">Cloudflare</option>
+          <option value="namecheap">Namecheap</option>
+          <option value="none">None</option>
+        </select>
+      </div>
+      <div class="form-group"><label>SSL Provider</label><input id="st-ssl" placeholder="cloudflare, letsencrypt, namecheap" /></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Uptime Status</label>
+        <select id="st-uptime">
+          <option value="up">Up</option>
+          <option value="down">Down</option>
+          <option value="unknown">Unknown</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Notes</label><input id="st-notes" placeholder="Optional stack/hosting notes" /></div>
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn btn-ghost" onclick="closeModal('site-modal')">Cancel</button>
+      <button class="btn" onclick="submitSite()">Save Site</button>
+    </div>
+  </div>
+</div>
+
+<!-- Full Message / Detail Viewer Modal (Inquiries & Applicants) -->
+<div class="modal-bg" id="detail-modal">
+  <div class="modal" style="max-width:580px">
+    <h2 id="det-title" style="font-size:18px;margin-bottom:6px;">Details</h2>
+    <div id="det-meta" style="font-size:12px;color:var(--muted);margin-bottom:12px;"></div>
+    <div id="det-body" style="white-space:pre-wrap;font-size:13.5px;line-height:1.6;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);max-height:360px;overflow-y:auto;"></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+      <button class="btn btn-ghost" onclick="closeModal('detail-modal')">Close</button>
     </div>
   </div>
 </div>
@@ -1341,10 +1416,11 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
-<!-- Add Transaction Modal -->
+<!-- Add / Edit Transaction Modal -->
 <div class="modal-bg" id="tx-modal">
   <div class="modal">
-    <h2 style="font-size:18px;margin-bottom:14px;">Log Ledger Transaction</h2>
+    <h2 id="tx-modal-title" style="font-size:18px;margin-bottom:14px;">Log Ledger Transaction</h2>
+    <input type="hidden" id="tx-id" />
     <div class="split">
       <div class="form-group"><label>Date</label><input type="date" id="tx-date" /></div>
       <div class="form-group"><label>Type</label><select id="tx-type"><option value="expense">Expense</option><option value="revenue">Revenue</option></select></div>
@@ -1359,7 +1435,10 @@ export function renderDashboardHtml(opts: {
       </div>
       <div class="form-group"><label>Amount ($)</label><input type="number" step="0.01" id="tx-amt" placeholder="18.68" /></div>
     </div>
-    <div class="form-group"><label>Description</label><input id="tx-desc" placeholder="e.g. Namecheap domain renewal..." /></div>
+    <div class="split">
+      <div class="form-group"><label>Description</label><input id="tx-desc" placeholder="e.g. Namecheap domain renewal..." /></div>
+      <div class="form-group"><label>Payment Source</label><input id="tx-source" placeholder="chase_visa, citibank, starone, zelle" /></div>
+    </div>
     <div class="form-group">
       <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
         <input type="checkbox" id="tx-billable" style="width:auto" /> Billable pass-through (queue for next client invoice)
@@ -1784,8 +1863,17 @@ window.addEventListener('popstate', () => {
 });
 
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
-function openTxModal() {
-  document.getElementById('tx-date').value = new Date().toISOString().slice(0, 10);
+function openTxModal(txId) {
+  const t = txId ? txRowsCache.find(x => x.id === txId) : null;
+  document.getElementById('tx-modal-title').textContent = t ? 'Edit Ledger Transaction' : 'Log Ledger Transaction';
+  document.getElementById('tx-id').value = t ? t.id : '';
+  document.getElementById('tx-date').value = t ? (t.tx_date || '').slice(0, 10) : new Date().toISOString().slice(0, 10);
+  document.getElementById('tx-type').value = t ? (t.type || 'expense') : 'expense';
+  document.getElementById('tx-cat').value = t ? (t.category || 'other') : 'domain';
+  document.getElementById('tx-amt').value = t ? t.amount : '';
+  document.getElementById('tx-desc').value = t ? (t.description || '') : '';
+  document.getElementById('tx-source').value = t ? (t.payment_source || '') : '';
+  document.getElementById('tx-billable').checked = Boolean(t && t.is_billable);
   document.getElementById('tx-modal').classList.add('open');
 }
 
@@ -1835,10 +1923,16 @@ async function loadDashboard() {
   ).join('');
 }
 
+let pendingInvClientId = null;
+
 async function loadInvoices() {
   const year = document.getElementById('inv-year-filter').value || CURRENT_YEAR;
   const month = document.getElementById('inv-month-filter').value || 'all';
-  const clientId = document.getElementById('inv-client-filter').value || 'all';
+  let clientId = document.getElementById('inv-client-filter').value || 'all';
+  if (pendingInvClientId) {
+    clientId = String(pendingInvClientId);
+    pendingInvClientId = null;
+  }
   const st = document.getElementById('inv-status-filter').value || 'all';
   const url = '/api/invoices?year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month) + '&client_id=' + encodeURIComponent(clientId) + '&status=' + encodeURIComponent(st);
   const d = await fetch(url).then(r => r.json());
@@ -1869,11 +1963,13 @@ async function loadInvoices() {
       '<td>' + fmt(inv.payable_amount) + '</td>' +
       '<td><select class="status-select b-' + esc(inv.status) + '" onchange="updateInvoiceStatus(' + inv.id + ', this.value)">' + optsHtml + '</select></td>' +
       '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
-      '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf" target="_blank">PDF</a>' +
+      '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf" target="_blank" rel="noopener noreferrer">PDF</a>' +
+      '<button class="btn btn-sm btn-ghost" onclick="openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
       (canSend
         ? '<button class="btn btn-sm btn-green" onclick="openSendModal(' + inv.id + ')">Send</button>'
         : '<button class="btn btn-sm btn-ghost" disabled title="Set status to Closed before sending via Brevo">Send</button>') +
       (inv.status !== 'paid' ? '<button class="btn btn-sm btn-ghost" onclick="markPaid(' + inv.id + ')">Mark Paid</button>' : '') +
+      '<button class="btn btn-sm btn-ghost" style="color:var(--red)" data-no="' + esc(inv.invoice_no) + '" onclick="deleteInvoice(' + inv.id + ', this.dataset.no)">Delete</button>' +
       '</td></tr>';
   }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No invoices match these filters.</td></tr>';
 }
@@ -1934,9 +2030,12 @@ async function markPaid(id) {
   loadInvoices();
 }
 
-async function openNewInvoiceModal() {
+async function openNewInvoiceModal(preselectClientId) {
   const today = new Date().toISOString().slice(0, 10);
   const due = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  document.getElementById('ni-edit-id').value = '';
+  document.getElementById('ni-modal-title').textContent = 'Create Invoice';
+  document.getElementById('ni-submit-btn').textContent = 'Create Invoice';
   document.getElementById('ni-date').value = today;
   document.getElementById('ni-due').value = due;
   document.getElementById('ni-status').value = 'unpaid';
@@ -1944,16 +2043,63 @@ async function openNewInvoiceModal() {
   document.getElementById('ni-remark').value = '';
   const d = await fetch('/api/clients').then(r => r.json());
   const sel = document.getElementById('ni-client');
+  sel.disabled = false;
   sel.innerHTML = (d.clients || []).map(c =>
     '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(c.status) + ')' : '') + '</option>'
   ).join('');
+  if (preselectClientId) sel.value = String(preselectClientId);
   document.getElementById('ni-lines').innerHTML = '';
   addInvoiceLineRow();
   recalcNewInvoice();
   document.getElementById('new-invoice-modal').classList.add('open');
 }
 
-function addInvoiceLineRow(desc, qty, price, sourceTxId) {
+async function openEditInvoiceModal(id) {
+  const [invRes, cliRes] = await Promise.all([
+    fetch('/api/invoices/' + id).then(r => r.json()),
+    fetch('/api/clients').then(r => r.json()),
+  ]);
+  const inv = invRes.invoice;
+  if (!inv) { toast('Invoice not found', false); return; }
+  document.getElementById('ni-edit-id').value = inv.id;
+  document.getElementById('ni-modal-title').textContent = 'Edit Invoice #' + inv.invoice_no;
+  document.getElementById('ni-submit-btn').textContent = 'Save Changes';
+  const sel = document.getElementById('ni-client');
+  sel.innerHTML = (cliRes.clients || []).map(c =>
+    '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(c.status) + ')' : '') + '</option>'
+  ).join('');
+  sel.value = String(inv.client_id);
+  sel.disabled = true;
+  document.getElementById('ni-date').value = (inv.invoice_date || '').slice(0, 10);
+  document.getElementById('ni-due').value = inv.due_date ? inv.due_date.slice(0, 10) : '';
+  document.getElementById('ni-status').value = inv.status || 'unpaid';
+  document.getElementById('ni-tax').value = String(inv.tax_rate ?? 0);
+  document.getElementById('ni-remark').value = inv.remark || '';
+  document.getElementById('ni-lines').innerHTML = '';
+  const items = invRes.items || [];
+  if (items.length) {
+    items.forEach(it => addInvoiceLineRow(it.description, it.qty, it.unit_price, null, Boolean(it.is_taxable)));
+  } else {
+    addInvoiceLineRow();
+  }
+  recalcNewInvoice();
+  document.getElementById('new-invoice-modal').classList.add('open');
+}
+
+async function deleteInvoice(id, invNo) {
+  if (!confirm('Delete Invoice #' + invNo + '? Any linked billable pass-through expenses will be returned to Unbilled.')) return;
+  const res = await fetch('/api/invoices/' + id, { method: 'DELETE' });
+  if (res.ok) {
+    toast('Invoice #' + invNo + ' deleted');
+    loadInvoices();
+    loadDashboard();
+  } else {
+    const d = await res.json().catch(() => ({}));
+    toast(d.error || 'Failed to delete invoice', false);
+  }
+}
+
+function addInvoiceLineRow(desc, qty, price, sourceTxId, isTaxable) {
   const wrap = document.getElementById('ni-lines');
   const row = document.createElement('div');
   row.className = 'ni-row';
@@ -1963,7 +2109,7 @@ function addInvoiceLineRow(desc, qty, price, sourceTxId) {
     '<input class="ni-desc" placeholder="Description (e.g. Web updates, domain renewal)" value="' + esc(desc || '') + '" />' +
     '<input class="ni-qty" type="number" step="0.25" min="0" value="' + (qty != null ? qty : 1) + '" placeholder="Qty" oninput="recalcNewInvoice()" />' +
     '<input class="ni-price" type="number" step="0.01" min="0" value="' + (price != null ? price : '') + '" placeholder="Price $" oninput="recalcNewInvoice()" />' +
-    '<label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer"><input class="ni-taxable" type="checkbox" style="width:auto" onchange="recalcNewInvoice()" />Tax</label>' +
+    '<label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer"><input class="ni-taxable" type="checkbox" style="width:auto"' + (isTaxable ? ' checked' : '') + ' onchange="recalcNewInvoice()" />Tax</label>' +
     '<button type="button" class="btn btn-sm btn-ghost" style="padding:4px 8px" onclick="this.parentElement.remove();recalcNewInvoice()" title="Remove">&times;</button>';
   wrap.appendChild(row);
   recalcNewInvoice();
@@ -1999,6 +2145,7 @@ function recalcNewInvoice() {
 }
 
 async function submitNewInvoice() {
+  const editId = document.getElementById('ni-edit-id').value;
   const clientId = Number(document.getElementById('ni-client').value);
   const items = [];
   document.querySelectorAll('#ni-lines .ni-row').forEach(r => {
@@ -2009,9 +2156,9 @@ async function submitNewInvoice() {
     const txId = r.dataset.txId ? Number(r.dataset.txId) : undefined;
     if (desc && qty > 0) items.push({ description: desc, qty, unit_price, is_taxable, source_transaction_id: txId });
   });
-  if (!clientId || !items.length) { toast('Select a client and enter at least one line item with a description', false); return; }
-  const res = await fetch('/api/invoices', {
-    method: 'POST',
+  if ((!editId && !clientId) || !items.length) { toast('Select a client and enter at least one line item with a description', false); return; }
+  const res = await fetch(editId ? ('/api/invoices/' + editId) : '/api/invoices', {
+    method: editId ? 'PATCH' : 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       client_id: clientId,
@@ -2026,11 +2173,12 @@ async function submitNewInvoice() {
   const data = await res.json();
   closeModal('new-invoice-modal');
   if (res.ok) {
-    toast('Created invoice ' + data.invoice_no + ' (' + fmt(data.payable_amount) + ')');
-    loadInvoices();
+    toast(editId ? ('Updated invoice (' + fmt(data.payable_amount) + ')') : ('Created invoice ' + data.invoice_no + ' (' + fmt(data.payable_amount) + ')'));
+    if (document.getElementById('tab-invoices').classList.contains('active')) loadInvoices();
+    if (document.getElementById('tab-clients').classList.contains('active')) loadClients();
     loadDashboard();
   } else {
-    toast(data.error || 'Failed to create invoice', false);
+    toast(data.error || 'Failed to save invoice', false);
   }
 }
 
@@ -2061,9 +2209,20 @@ function renderTransactionsTable() {
     '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(t.type) + '</span>' +
     (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
     '<td>' + esc(t.category) + '</td><td>' + esc(t.description) + '</td><td>' + esc(t.payment_source) + '</td>' +
-    '<td><strong>' + fmt(t.amount) + '</strong></td></tr>'
-  ).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No transactions match these filters.</td></tr>';
+    '<td><strong>' + fmt(t.amount) + '</strong></td>' +
+    '<td style="display:flex;gap:6px;white-space:nowrap">' +
+    '<button class="btn btn-sm btn-ghost" onclick="openTxModal(' + t.id + ')">Edit</button>' +
+    '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteTx(' + t.id + ')">Delete</button>' +
+    '</td></tr>'
+  ).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No transactions match these filters.</td></tr>';
   renderPager('tx-pager', rows.length, txPage, txPerPage, 'setTxPage', 'setTxPerPage');
+}
+
+async function deleteTx(id) {
+  if (!confirm('Permanently delete this ledger transaction?')) return;
+  const res = await fetch('/api/transactions/' + id, { method: 'DELETE' });
+  if (res.ok) { toast('Transaction deleted'); loadTransactions(); loadDashboard(); }
+  else toast('Failed to delete transaction', false);
 }
 
 function exportTxCsv() {
@@ -2104,19 +2263,21 @@ async function loadTransactions() {
 }
 
 async function submitTx() {
-  const res = await fetch('/api/transactions', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+  const id = document.getElementById('tx-id').value;
+  const res = await fetch(id ? ('/api/transactions/' + id) : '/api/transactions', {
+    method: id ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       tx_date: document.getElementById('tx-date').value,
       type: document.getElementById('tx-type').value,
       category: document.getElementById('tx-cat').value,
       amount: Number(document.getElementById('tx-amt').value),
       description: document.getElementById('tx-desc').value,
+      payment_source: document.getElementById('tx-source').value.trim() || 'other',
       is_billable: document.getElementById('tx-billable').checked,
     })
   });
   closeModal('tx-modal');
-  if (res.ok) { toast('Transaction saved'); loadTransactions(); loadDashboard(); }
+  if (res.ok) { toast(id ? 'Transaction updated' : 'Transaction saved'); loadTransactions(); loadDashboard(); }
   else toast('Failed to save transaction', false);
 }
 
@@ -2154,10 +2315,81 @@ function renderClientsTable() {
     '<tr><td><strong>' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform || '') + '</div></td>' +
       '<td><span class="badge b-' + esc(c.status) + '">' + esc(c.status) + '</span></td>' +
       '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(c.payment_method) + '</td><td>' + esc(c.billing_cadence) + '</td>' +
-      '<td>' + c.invoice_count + '</td><td>' + fmt(c.open_balance) + '</td>' +
+      '<td>' + (CAN_VIEW_FINANCE && c.invoice_count ? ('<button class="btn btn-sm btn-ghost" onclick="viewClientInvoices(' + c.id + ')">' + c.invoice_count + ' inv</button>') : esc(String(c.invoice_count || 0))) + '</td>' +
+      '<td>' + fmt(c.open_balance) + '</td>' +
       '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" onclick="openClientVault(' + c.id + ')">' + (c.secret_count ? (c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
-      '<td>' + (CAN_VIEW_FINANCE ? ('<button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button>') : '<span style="color:var(--muted)">—</span>') + '</td></tr>'
+      '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
+      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-green" onclick="openNewInvoiceModal(' + c.id + ')" title="Create new invoice for this project">+ Invoice</button>' : '') +
+      '<button class="btn btn-sm btn-ghost" onclick="openClientNotes(' + c.id + ')">Notes' + (c.note_count ? ' (' + c.note_count + ')' : '') + '</button>' +
+      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button>' : '') +
+      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteClient(' + c.id + ')">Delete</button>' : '') +
+      '</td></tr>'
   ).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No clients match these filters.</td></tr>';
+}
+
+function viewClientInvoices(clientId) {
+  pendingInvClientId = clientId;
+  const yrSel = document.getElementById('inv-year-filter');
+  if (yrSel) yrSel.value = 'all';
+  navTo('invoices', null, null);
+}
+
+async function deleteClient(id) {
+  const c = clientsCache[id];
+  if (!confirm('Delete project "' + (c ? c.name : ('#' + id)) + '"? Projects with existing invoices cannot be deleted (archive them instead).')) return;
+  const res = await fetch('/api/clients/' + id, { method: 'DELETE' });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) { toast('Project deleted'); loadClients(); loadDashboard(); }
+  else toast(d.error || 'Could not delete project', false);
+}
+
+async function openClientNotes(clientId) {
+  const c = clientsCache[clientId];
+  document.getElementById('cn-client-id').value = clientId;
+  document.getElementById('cn-modal-title').textContent = (c ? c.name : 'Project') + ' — Conversations & Notes';
+  document.getElementById('cn-input').value = '';
+  document.getElementById('cn-list').innerHTML = '<div style="color:var(--muted);font-size:12px">Loading notes...</div>';
+  document.getElementById('client-notes-modal').classList.add('open');
+  await refreshClientNotes(clientId);
+}
+
+async function refreshClientNotes(clientId) {
+  const d = await fetch('/api/clients/' + clientId + '/notes').then(r => r.json());
+  const notes = d.notes || [];
+  document.getElementById('cn-list').innerHTML = notes.map(n =>
+    '<div style="padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border)">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;font-size:11.5px;color:var(--muted)">' +
+        '<span><strong style="color:var(--text)">' + esc(n.author) + '</strong> (' + esc(n.author_role) + ') · ' + esc(n.created_at) + ' UTC</span>' +
+        (CAN_VIEW_FINANCE ? '<button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px;color:var(--red)" onclick="deleteClientNote(' + clientId + ',' + n.id + ')">Delete</button>' : '') +
+      '</div>' +
+      '<div style="font-size:13px;white-space:pre-wrap;line-height:1.45">' + esc(n.body) + '</div>' +
+    '</div>'
+  ).join('') || '<div style="color:var(--muted);font-size:12.5px;padding:12px;text-align:center">No project notes yet. Post the first update above!</div>';
+}
+
+async function submitClientNote() {
+  const clientId = document.getElementById('cn-client-id').value;
+  const body = document.getElementById('cn-input').value.trim();
+  if (!body) { toast('Enter a message first', false); return; }
+  const res = await fetch('/api/clients/' + clientId + '/notes', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body }),
+  });
+  if (res.ok) {
+    document.getElementById('cn-input').value = '';
+    toast('Note posted');
+    await refreshClientNotes(clientId);
+    loadClients();
+  } else {
+    toast('Failed to post note', false);
+  }
+}
+
+async function deleteClientNote(clientId, noteId) {
+  if (!confirm('Delete this note?')) return;
+  await fetch('/api/clients/' + clientId + '/notes/' + noteId, { method: 'DELETE' });
+  await refreshClientNotes(clientId);
+  loadClients();
 }
 
 function openClientModal(id) {
@@ -2238,12 +2470,64 @@ function renderSitesTable() {
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
   document.getElementById('sites-body').innerHTML = rows.map(s =>
-    '<tr><td><strong>' + esc(s.domain) + '</strong></td><td>' + esc(s.client_name || 'BDG / Misc') + '</td>' +
+    '<tr><td><a href="https://' + esc(s.domain) + '" target="_blank" rel="noopener noreferrer" style="color:var(--text);text-decoration:none;font-weight:700">' + esc(s.domain) + ' &#8599;</a></td><td>' + esc(s.client_name || 'BDG / Misc') + '</td>' +
     '<td>' + esc(s.host_provider) + '</td><td>' + esc(s.registrar) + '</td>' +
     '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(s.cdn_provider) + '</span></td>' +
     '<td>' + esc(s.ssl_provider) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(s.uptime_status) + '</span></td>' +
-    '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + (s.secret_count ? (s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td></tr>'
-  ).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No sites match these filters.</td></tr>';
+    '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + (s.secret_count ? (s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
+    '<td style="display:flex;gap:6px;white-space:nowrap">' +
+    (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openSiteModal(' + s.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteSite(' + s.id + ', this.dataset.domain)" data-domain="' + esc(s.domain) + '">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
+    '</td></tr>'
+  ).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No sites match these filters.</td></tr>';
+}
+
+async function openSiteModal(id) {
+  const s = id ? sitesList.find(x => x.id === id) : null;
+  const cliRes = await fetch('/api/clients').then(r => r.json());
+  const sel = document.getElementById('st-client');
+  sel.innerHTML = '<option value="">BDG / Misc</option>' +
+    (cliRes.clients || []).map(c => '<option value="' + c.id + '">' + esc(c.name) + '</option>').join('');
+  document.getElementById('site-modal-title').textContent = s ? 'Edit Site / Domain' : 'Add Site / Domain';
+  document.getElementById('st-id').value = s ? s.id : '';
+  document.getElementById('st-domain').value = s ? (s.domain || '') : '';
+  sel.value = s && s.client_id ? String(s.client_id) : '';
+  document.getElementById('st-host').value = s ? (s.host_provider || 'namecheap_cpanel') : 'namecheap_cpanel';
+  document.getElementById('st-reg').value = s ? (s.registrar || 'namecheap') : 'namecheap';
+  document.getElementById('st-cdn').value = s ? (s.cdn_provider || 'none') : 'cloudflare';
+  document.getElementById('st-ssl').value = s ? (s.ssl_provider || 'cloudflare') : 'cloudflare';
+  document.getElementById('st-uptime').value = s ? (s.uptime_status || 'up') : 'up';
+  document.getElementById('st-notes').value = s ? (s.notes || '') : '';
+  document.getElementById('site-modal').classList.add('open');
+}
+
+async function submitSite() {
+  const id = document.getElementById('st-id').value;
+  const domain = document.getElementById('st-domain').value.trim();
+  if (!domain) { toast('Domain is required', false); return; }
+  const res = await fetch(id ? ('/api/sites/' + id) : '/api/sites', {
+    method: id ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      domain,
+      client_id: document.getElementById('st-client').value ? Number(document.getElementById('st-client').value) : null,
+      host_provider: document.getElementById('st-host').value.trim(),
+      registrar: document.getElementById('st-reg').value.trim(),
+      cdn_provider: document.getElementById('st-cdn').value,
+      ssl_provider: document.getElementById('st-ssl').value.trim(),
+      uptime_status: document.getElementById('st-uptime').value,
+      notes: document.getElementById('st-notes').value.trim(),
+    }),
+  });
+  closeModal('site-modal');
+  if (res.ok) { toast(id ? 'Site updated!' : 'Site added!'); loadSites(); loadDashboard(); }
+  else toast('Failed to save site', false);
+}
+
+async function deleteSite(id, domain) {
+  if (!confirm('Remove "' + domain + '" from Sites Registry?')) return;
+  const res = await fetch('/api/sites/' + id, { method: 'DELETE' });
+  if (res.ok) { toast('Site removed'); loadSites(); loadDashboard(); }
+  else toast('Failed to remove site', false);
 }
 
 let vaultCache = {};
@@ -2648,9 +2932,17 @@ function renderLeadsTable() {
       (l.status !== 'dismissed' && l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'dismissed\\')">Skip</button>' : '') +
       (l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'do_not_contact\\')" title="Permanently blocklist domain">DNC</button>' : '') +
       (l.status === 'replied' || l.status === 'sent' ? '<button class="btn btn-sm" onclick="convertLead(' + l.id + ')">Won → Client</button>' : '') +
+      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteLead(' + l.id + ')">Delete</button>' : '') +
       '</td></tr>';
   }).join('');
   renderPager('leads-pager', leads.length, leadsPage, leadsPerPage, 'setLeadsPage', 'setLeadsPerPage');
+}
+
+async function deleteLead(id) {
+  if (!confirm('Permanently delete this lead?')) return;
+  const res = await fetch('/api/leads/' + id, { method: 'DELETE' });
+  if (res.ok) { toast('Lead deleted'); loadLeads(); }
+  else toast('Failed to delete lead', false);
 }
 
 function exportLeadsCsv() {
@@ -3016,8 +3308,24 @@ async function loadTeam() {
       '<td>' + esc(m.email || '—') + '</td><td>' + esc(m.mobile || '—') + '</td>' +
       '<td>' + esc([m.city, m.state].filter(Boolean).join(', ') || '—') + '</td>' +
       '<td><span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span></td>' +
-      '<td><button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button></td></tr>';
+      '<td style="display:flex;gap:6px">' +
+      (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteTeamMember(' + m.id + ')">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
+      '</td></tr>';
   }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No team members match these filters.</td></tr>';
+}
+
+async function deleteTeamMember(id) {
+  const m = teamCache[id];
+  if (!confirm('Permanently delete team member "' + (m ? m.name : ('#' + id)) + '"?')) return;
+  const res = await fetch('/api/team/' + id, { method: 'DELETE' });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    toast('Team member deleted');
+    loadTeam();
+    if (document.getElementById('tab-employees').classList.contains('active')) loadEmployees();
+  } else {
+    toast(d.error || 'Failed to delete member', false);
+  }
 }
 
 function openTeamModal(id) {
@@ -3338,6 +3646,16 @@ async function saveSettings() {
   }
 }
 
+let inquiriesCache = {};
+let applicantsCache = {};
+
+function openDetailModal(title, meta, body) {
+  document.getElementById('det-title').textContent = title || 'Details';
+  document.getElementById('det-meta').textContent = meta || '';
+  document.getElementById('det-body').textContent = body || '(No message)';
+  document.getElementById('detail-modal').classList.add('open');
+}
+
 async function loadInquiries() {
   const st = document.getElementById('inq-filter').value;
   const year = document.getElementById('inq-year-filter')?.value || CURRENT_YEAR;
@@ -3347,16 +3665,33 @@ async function loadInquiries() {
   const monthName = month === 'all' ? '' : (' · ' + document.getElementById('inq-month-filter').selectedOptions[0].textContent);
   const inqH = document.getElementById('inq-heading');
   if (inqH) inqH.textContent = 'Inquiries (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
-  document.getElementById('inquiries-body').innerHTML = (d.inquiries || []).map(q =>
-    '<tr><td style="white-space:nowrap">' + esc((q.created_at || '').slice(0, 10)) + '</td>' +
+  inquiriesCache = {};
+  document.getElementById('inquiries-body').innerHTML = (d.inquiries || []).map(q => {
+    inquiriesCache[q.id] = q;
+    return '<tr><td style="white-space:nowrap">' + esc((q.created_at || '').slice(0, 10)) + '</td>' +
     '<td><strong>' + esc(q.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(q.email) + (q.phone ? ' · ' + esc(q.phone) : '') + '</div></td>' +
     '<td style="max-width:420px;font-size:12px;color:var(--text-soft)">' + esc((q.requirement || '').slice(0, 180)) + ((q.requirement || '').length > 180 ? '…' : '') + '</td>' +
     '<td><span class="badge b-' + (q.status === 'spam' ? 'unpaid' : q.status === 'reviewed' ? 'up' : 'sent') + '">' + esc(q.status) + '</span></td>' +
-    '<td style="display:flex;gap:6px">' +
+    '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+    '<button class="btn btn-sm btn-ghost" onclick="viewInquiry(' + q.id + ')">View</button>' +
     (q.status !== 'reviewed' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'reviewed\\')">Reviewed</button>' : '') +
     (q.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'spam\\')">Spam</button>' : '') +
-    '</td></tr>'
-  ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">No inquiries match this filter.</td></tr>';
+    (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteInquiry(' + q.id + ')">Delete</button>' : '') +
+    '</td></tr>';
+  }).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">No inquiries match this filter.</td></tr>';
+}
+
+function viewInquiry(id) {
+  const q = inquiriesCache[id];
+  if (!q) return;
+  openDetailModal(q.name, [q.email, q.phone, (q.created_at || '').slice(0, 10), 'Status: ' + q.status].filter(Boolean).join(' · '), q.requirement || '');
+}
+
+async function deleteInquiry(id) {
+  if (!confirm('Permanently delete this inquiry?')) return;
+  const res = await fetch('/api/inquiries/' + id, { method: 'DELETE' });
+  if (res.ok) { toast('Inquiry deleted'); loadInquiries(); }
+  else toast('Failed to delete inquiry', false);
 }
 
 async function setInqStatus(id, status) {
@@ -3374,17 +3709,48 @@ async function loadApplicants() {
   const monthName = month === 'all' ? '' : (' · ' + document.getElementById('app-month-filter').selectedOptions[0].textContent);
   const appH = document.getElementById('app-heading');
   if (appH) appH.textContent = 'Applicants (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
-  document.getElementById('applicants-body').innerHTML = (d.applicants || []).map(a =>
-    '<tr><td style="white-space:nowrap">' + esc((a.created_at || '').slice(0, 10)) + '</td>' +
+  applicantsCache = {};
+  document.getElementById('applicants-body').innerHTML = (d.applicants || []).map(a => {
+    applicantsCache[a.id] = a;
+    return '<tr><td style="white-space:nowrap">' + esc((a.created_at || '').slice(0, 10)) + '</td>' +
     '<td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + (a.mobile ? ' · ' + esc(a.mobile) : '') + '</div></td>' +
     '<td style="font-size:12px">' + esc([a.city, a.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(a.schedule || '') + '</div></td>' +
     '<td style="max-width:340px;font-size:12px;color:var(--text-soft)">' + esc((a.comment || '').slice(0, 140)) + (safeUrl(a.profile_link) ? '<div><a href="' + esc(safeUrl(a.profile_link)) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Profile &#8599;</a></div>' : '') + '</td>' +
     '<td><span class="badge b-' + (a.status === 'spam' ? 'unpaid' : a.status === 'hired' ? 'up' : 'sent') + '">' + esc(a.status) + '</span></td>' +
-    '<td style="display:flex;gap:6px">' +
-    (a.status !== 'reviewing' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'reviewing\\')">Review</button>' : '') +
+    '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+    '<button class="btn btn-sm btn-ghost" onclick="viewApplicant(' + a.id + ')">View</button>' +
+    (a.status !== 'reviewing' && a.status !== 'hired' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'reviewing\\')">Review</button>' : '') +
+    (IS_ADMIN && a.status !== 'hired' && a.status !== 'spam' ? '<button class="btn btn-sm btn-green" onclick="hireApplicant(' + a.id + ')">Hire &rarr; Team</button>' : '') +
     (a.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'spam\\')">Spam</button>' : '') +
-    '</td></tr>'
-  ).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No applicants match this filter.</td></tr>';
+    (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteApplicant(' + a.id + ')">Delete</button>' : '') +
+    '</td></tr>';
+  }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No applicants match this filter.</td></tr>';
+}
+
+function viewApplicant(id) {
+  const a = applicantsCache[id];
+  if (!a) return;
+  const meta = [a.email, a.mobile, [a.city, a.state].filter(Boolean).join(', '), a.schedule, 'Status: ' + a.status].filter(Boolean).join(' · ');
+  openDetailModal(a.name, meta, (a.comment || '(No notes)') + (a.profile_link ? '\\n\\nProfile: ' + a.profile_link : ''));
+}
+
+async function hireApplicant(id) {
+  const a = applicantsCache[id];
+  if (!confirm('Hire "' + (a ? a.name : ('#' + id)) + '" and add them to Partners & Team as an Associate?')) return;
+  const res = await fetch('/api/applicants/' + id + '/hire', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'associate' }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) { toast(d.note || 'Applicant hired and added to Partners & Team!'); loadApplicants(); }
+  else toast(d.error || 'Failed to hire applicant', false);
+}
+
+async function deleteApplicant(id) {
+  if (!confirm('Permanently delete this applicant?')) return;
+  const res = await fetch('/api/applicants/' + id, { method: 'DELETE' });
+  if (res.ok) { toast('Applicant deleted'); loadApplicants(); }
+  else toast('Failed to delete applicant', false);
 }
 
 async function setAppStatus(id, status) {

@@ -1153,6 +1153,7 @@ app.use('*', async (c, next) => {
     p === '/api/settings' ||
     p === '/api/audit-logs' ||
     p.startsWith('/api/auth/totp/') ||
+    (m === 'POST' && p.startsWith('/api/applicants/') && p.endsWith('/hire')) ||
     ((p === '/api/team' || p.startsWith('/api/team/')) && m !== 'GET');
 
   const isFinancePage = p === '/invoices' || p === '/ledger';
@@ -1162,9 +1163,13 @@ app.use('*', async (c, next) => {
     p === '/api/transactions' ||
     p.startsWith('/api/transactions/');
 
+  const isClientNotePost = m === 'POST' && /^\/api\/clients\/\d+\/notes$/.test(p);
+  const isSiteHealthWebhook = m === 'PATCH' && p.startsWith('/api/sites/') && p.endsWith('/health');
   const isDirectorWriteApi =
-    ((p === '/api/clients' || p.startsWith('/api/clients/')) && m !== 'GET') ||
+    ((p === '/api/clients' || p.startsWith('/api/clients/')) && m !== 'GET' && !isClientNotePost) ||
+    ((p === '/api/sites' || p.startsWith('/api/sites/')) && m !== 'GET' && !isSiteHealthWebhook) ||
     ((p === '/api/services' || p.startsWith('/api/services/')) && m !== 'GET') ||
+    (m === 'DELETE' && (p.startsWith('/api/leads/') || p.startsWith('/api/inquiries/') || p.startsWith('/api/applicants/'))) ||
     (m === 'POST' && (p.endsWith('/send') || p.endsWith('/convert')) && p.startsWith('/api/leads/'));
 
   if (!isAdminPage && !isAdminApi && !isFinancePage && !isFinanceApi && !isDirectorWriteApi) return next();
@@ -1501,7 +1506,8 @@ app.get('/api/clients', async (c) => {
       (SELECT COUNT(*) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0) AS invoice_count,
       (SELECT COALESCE(SUM(i.payable_amount),0) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid','closed','invoiced')) AS open_balance,
       (SELECT COUNT(*) FROM sites s WHERE s.client_id = c.id) AS site_count,
-      (SELECT COUNT(*) FROM domain_secrets ds WHERE ds.client_id = c.id) AS secret_count
+      (SELECT COUNT(*) FROM domain_secrets ds WHERE ds.client_id = c.id) AS secret_count,
+      (SELECT COUNT(*) FROM client_notes cn WHERE cn.client_id = c.id) AS note_count
     FROM clients c
     ORDER BY CASE c.status WHEN 'active' THEN 0 WHEN 'retiring' THEN 1 ELSE 2 END, c.name ASC
   `).all();
@@ -1571,6 +1577,59 @@ app.patch('/api/clients/:id', async (c) => {
     )
     .run();
   return c.json({ ok: true, id });
+});
+
+app.delete('/api/clients/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const invCnt = await c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE client_id = ? AND is_deleted = 0')
+    .bind(id)
+    .first<{ cnt: number }>();
+  if (Number(invCnt?.cnt || 0) > 0) {
+    return c.json(
+      { error: `This project has ${invCnt?.cnt} invoice(s). Archive it instead of deleting so invoice history stays intact.` },
+      409
+    );
+  }
+  const existing = await c.env.DB.prepare('SELECT name FROM clients WHERE id = ?').bind(id).first<{ name: string }>();
+  await c.env.DB.prepare('UPDATE sites SET client_id = NULL WHERE client_id = ?').bind(id).run();
+  await c.env.DB.prepare('UPDATE domain_secrets SET client_id = NULL WHERE client_id = ?').bind(id).run();
+  await c.env.DB.prepare('DELETE FROM client_notes WHERE client_id = ?').bind(id).run();
+  await c.env.DB.prepare('DELETE FROM clients WHERE id = ?').bind(id).run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'client.delete', target: existing?.name || `client#${id}` });
+  return c.json({ ok: true, id });
+});
+
+// Project / Client Conversations & Notes
+app.get('/api/clients/:id/notes', async (c) => {
+  const id = Number(c.req.param('id'));
+  const { results } = await c.env.DB.prepare(
+    'SELECT * FROM client_notes WHERE client_id = ? ORDER BY created_at DESC, id DESC LIMIT 100'
+  )
+    .bind(id)
+    .all();
+  return c.json({ notes: results || [] });
+});
+
+app.post('/api/clients/:id/notes', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<{ body?: string }>();
+  const body = String(b.body || '').trim();
+  if (!body) return c.json({ error: 'Message cannot be empty' }, 400);
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const res = await c.env.DB.prepare(
+    'INSERT INTO client_notes (client_id, author, author_role, body) VALUES (?, ?, ?, ?)'
+  )
+    .bind(id, ctx.displayName || ctx.username, ctx.effectiveRole, body)
+    .run();
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.delete('/api/clients/:id/notes/:noteId', async (c) => {
+  const id = Number(c.req.param('id'));
+  const noteId = Number(c.req.param('noteId'));
+  await c.env.DB.prepare('DELETE FROM client_notes WHERE id = ? AND client_id = ?').bind(noteId, id).run();
+  return c.json({ ok: true, id: noteId });
 });
 
 // === Invoices ===
@@ -1785,10 +1844,86 @@ app.patch('/api/invoices/:id/status', async (c) => {
   return c.json({ ok: true, id, status });
 });
 
+app.patch('/api/invoices/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<{
+    invoice_date?: string;
+    due_date?: string | null;
+    status?: string;
+    tax_rate?: number;
+    remark?: string;
+    billing_address?: string;
+    items?: Array<{ entry_date?: string; description: string; qty: number; unit_price: number; is_taxable?: number }>;
+  }>();
+  const existing = await c.env.DB.prepare('SELECT * FROM invoices WHERE id = ? AND is_deleted = 0')
+    .bind(id)
+    .first<Record<string, unknown>>();
+  if (!existing) return c.json({ error: 'Invoice not found' }, 404);
+
+  const invoiceDate = b.invoice_date !== undefined ? String(b.invoice_date) : String(existing.invoice_date);
+  const dueDate = b.due_date !== undefined ? (b.due_date ? String(b.due_date) : null) : (existing.due_date ? String(existing.due_date) : null);
+  const status = b.status && ['unpaid', 'closed', 'invoiced', 'paid'].includes(b.status) ? b.status : String(existing.status);
+  const taxRate = b.tax_rate !== undefined ? Number(b.tax_rate) : Number(existing.tax_rate || 0);
+  const remark = b.remark !== undefined ? String(b.remark).trim() : String(existing.remark || '');
+  const billingAddress = b.billing_address !== undefined ? String(b.billing_address).trim() : String(existing.billing_address || '');
+
+  let subtotal = Number(existing.subtotal || 0);
+  let taxAmount = Number(existing.tax_amount || 0);
+  let payable = Number(existing.payable_amount || 0);
+
+  if (Array.isArray(b.items) && b.items.length > 0) {
+    subtotal = 0;
+    let taxableSub = 0;
+    for (const it of b.items) {
+      const lt = Number(it.qty || 0) * Number(it.unit_price || 0);
+      subtotal += lt;
+      if (it.is_taxable) taxableSub += lt;
+    }
+    subtotal = Number(subtotal.toFixed(2));
+    taxAmount = Number(((taxableSub * taxRate) / 100).toFixed(2));
+    payable = Number((subtotal + taxAmount).toFixed(2));
+
+    await c.env.DB.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').bind(id).run();
+    for (const it of b.items) {
+      const qty = Number(it.qty || 0);
+      const unit = Number(it.unit_price || 0);
+      const lt = Number((qty * unit).toFixed(2));
+      await c.env.DB.prepare(
+        `INSERT INTO invoice_items (invoice_id, entry_date, description, qty, unit_price, is_taxable, line_total)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(id, it.entry_date || invoiceDate, String(it.description || '').trim(), qty, unit, it.is_taxable ? 1 : 0, lt)
+        .run();
+    }
+  } else if (b.tax_rate !== undefined) {
+    const { results: curItems } = await c.env.DB.prepare('SELECT line_total, is_taxable FROM invoice_items WHERE invoice_id = ?').bind(id).all();
+    const taxableSub = (curItems || []).reduce((acc: number, it: Record<string, unknown>) => acc + (it.is_taxable ? Number(it.line_total || 0) : 0), 0);
+    taxAmount = Number(((taxableSub * taxRate) / 100).toFixed(2));
+    payable = Number((subtotal + taxAmount).toFixed(2));
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE invoices SET invoice_date = ?, due_date = ?, status = ?, tax_rate = ?, subtotal = ?, tax_amount = ?, payable_amount = ?, remark = ?, billing_address = ?, updated_at = datetime('now') WHERE id = ?`
+  )
+    .bind(invoiceDate, dueDate, status, taxRate, subtotal, taxAmount, payable, remark, billingAddress, id)
+    .run();
+  return c.json({ ok: true, id, payable_amount: payable });
+});
+
+app.delete('/api/invoices/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const inv = await c.env.DB.prepare('SELECT invoice_no FROM invoices WHERE id = ?').bind(id).first<{ invoice_no: string }>();
+  await c.env.DB.prepare("UPDATE invoices SET is_deleted = 1, updated_at = datetime('now') WHERE id = ?").bind(id).run();
+  await c.env.DB.prepare('UPDATE transactions SET billed_invoice_id = NULL WHERE billed_invoice_id = ?').bind(id).run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'invoice.delete', target: inv?.invoice_no || `invoice#${id}` });
+  return c.json({ ok: true, id });
+});
+
 app.get('/api/invoices/:id/pdf', async (c) => {
   const id = Number(c.req.param('id'));
   const invoice = await c.env.DB.prepare(
-    `SELECT i.*, c.name AS client_name FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = ?`
+    `SELECT i.*, c.name AS client_name, c.billing_email AS client_email FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = ?`
   )
     .bind(id)
     .first<PdfInvoiceRecord>();
@@ -2076,6 +2211,45 @@ app.post('/api/transactions', async (c) => {
   return c.json({ ok: true, id: res.meta.last_row_id, inserted: res.meta.changes > 0 }, 201);
 });
 
+app.patch('/api/transactions/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>();
+  await c.env.DB.prepare(
+    `UPDATE transactions SET
+      tx_date = COALESCE(NULLIF(?, ''), tx_date),
+      type = COALESCE(?, type),
+      category = COALESCE(NULLIF(?, ''), category),
+      description = COALESCE(NULLIF(?, ''), description),
+      amount = COALESCE(?, amount),
+      payment_source = COALESCE(NULLIF(?, ''), payment_source),
+      is_billable = COALESCE(?, is_billable),
+      notes = COALESCE(?, notes)
+     WHERE id = ?`
+  )
+    .bind(
+      b.tx_date !== undefined ? String(b.tx_date).trim() : null,
+      b.type && ['revenue', 'expense'].includes(String(b.type)) ? String(b.type) : null,
+      b.category !== undefined ? String(b.category).trim() : null,
+      b.description !== undefined ? String(b.description).trim() : null,
+      b.amount !== undefined ? Number(b.amount) : null,
+      b.payment_source !== undefined ? String(b.payment_source).trim() : null,
+      b.is_billable !== undefined ? (b.is_billable ? 1 : 0) : null,
+      b.notes !== undefined ? String(b.notes).trim() : null,
+      id
+    )
+    .run();
+  return c.json({ ok: true, id });
+});
+
+app.delete('/api/transactions/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const existing = await c.env.DB.prepare('SELECT description, amount FROM transactions WHERE id = ?').bind(id).first<{ description: string; amount: number }>();
+  await c.env.DB.prepare('DELETE FROM transactions WHERE id = ?').bind(id).run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'transaction.delete', target: existing ? `${existing.description} ($${existing.amount})` : `tx#${id}` });
+  return c.json({ ok: true, id });
+});
+
 // === Bank Deposit Auto-Reconciliation Webhook (NEED 10) ===
 app.post('/api/webhooks/payment', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
@@ -2129,6 +2303,67 @@ app.get('/api/sites', async (c) => {
     ORDER BY s.domain ASC
   `).all();
   return c.json({ sites: results });
+});
+
+app.post('/api/sites', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>();
+  const domain = normalizeVaultDomain(String(b.domain || ''));
+  if (!domain) return c.json({ error: 'Domain is required' }, 400);
+  const res = await c.env.DB.prepare(
+    `INSERT INTO sites (domain, client_id, host_provider, registrar, cdn_provider, ssl_provider, uptime_status, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      domain,
+      b.client_id ? Number(b.client_id) : null,
+      String(b.host_provider || 'namecheap_cpanel').trim(),
+      String(b.registrar || 'namecheap').trim(),
+      String(b.cdn_provider || 'none').trim(),
+      String(b.ssl_provider || 'letsencrypt').trim(),
+      String(b.uptime_status || 'unknown').trim(),
+      String(b.notes || '').trim()
+    )
+    .run();
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.patch('/api/sites/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>();
+  const domain = b.domain !== undefined ? normalizeVaultDomain(String(b.domain)) : null;
+  await c.env.DB.prepare(
+    `UPDATE sites SET
+      domain = COALESCE(NULLIF(?, ''), domain),
+      client_id = ?,
+      host_provider = COALESCE(NULLIF(?, ''), host_provider),
+      registrar = COALESCE(NULLIF(?, ''), registrar),
+      cdn_provider = COALESCE(NULLIF(?, ''), cdn_provider),
+      ssl_provider = COALESCE(NULLIF(?, ''), ssl_provider),
+      uptime_status = COALESCE(NULLIF(?, ''), uptime_status),
+      notes = COALESCE(?, notes),
+      updated_at = datetime('now')
+     WHERE id = ?`
+  )
+    .bind(
+      domain,
+      b.client_id ? Number(b.client_id) : null,
+      b.host_provider !== undefined ? String(b.host_provider).trim() : null,
+      b.registrar !== undefined ? String(b.registrar).trim() : null,
+      b.cdn_provider !== undefined ? String(b.cdn_provider).trim() : null,
+      b.ssl_provider !== undefined ? String(b.ssl_provider).trim() : null,
+      b.uptime_status !== undefined ? String(b.uptime_status).trim() : null,
+      b.notes !== undefined ? String(b.notes).trim() : null,
+      id
+    )
+    .run();
+  return c.json({ ok: true, id });
+});
+
+app.delete('/api/sites/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  await c.env.DB.prepare('UPDATE domain_secrets SET site_id = NULL WHERE site_id = ?').bind(id).run();
+  await c.env.DB.prepare('DELETE FROM sites WHERE id = ?').bind(id).run();
+  return c.json({ ok: true, id });
 });
 
 app.patch('/api/sites/:domain/health', async (c) => {
@@ -2357,6 +2592,12 @@ app.patch('/api/leads/:id', async (c) => {
       .run();
   }
   return c.json({ ok: true, id, status });
+});
+
+app.delete('/api/leads/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  await c.env.DB.prepare('DELETE FROM leads WHERE id = ?').bind(id).run();
+  return c.json({ ok: true, id });
 });
 
 app.post('/api/leads/:id/send', async (c) => {
@@ -2588,6 +2829,12 @@ app.patch('/api/inquiries/:id', async (c) => {
   return c.json({ ok: true, id, status });
 });
 
+app.delete('/api/inquiries/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  await c.env.DB.prepare('DELETE FROM inquiries WHERE id = ?').bind(id).run();
+  return c.json({ ok: true, id });
+});
+
 app.get('/api/applicants', async (c) => {
   const status = c.req.query('status') || 'real';
   const year = c.req.query('year') || 'all';
@@ -2626,6 +2873,46 @@ app.patch('/api/applicants/:id', async (c) => {
   if (!['new', 'reviewing', 'hired', 'spam', 'archived'].includes(status)) return c.json({ error: 'Invalid status' }, 400);
   await c.env.DB.prepare('UPDATE applicants SET status = ? WHERE id = ?').bind(status, id).run();
   return c.json({ ok: true, id, status });
+});
+
+app.post('/api/applicants/:id/hire', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<{ role?: string }>().catch(() => ({} as { role?: string }));
+  const role = b.role && ['associate', 'partner', 'director'].includes(b.role) ? b.role : 'associate';
+  const appRow = await c.env.DB.prepare('SELECT * FROM applicants WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!appRow) return c.json({ error: 'Applicant not found' }, 404);
+  const email = String(appRow.email || '').trim().toLowerCase();
+  if (email) {
+    const dup = await c.env.DB.prepare('SELECT id, name FROM team_members WHERE LOWER(TRIM(email)) = ?').bind(email).first<{ id: number; name: string }>();
+    if (dup) {
+      await c.env.DB.prepare("UPDATE applicants SET status = 'hired' WHERE id = ?").bind(id).run();
+      return c.json({ ok: true, team_id: dup.id, note: `Already on team as ${dup.name}; applicant marked hired.` });
+    }
+  }
+  const res = await c.env.DB.prepare(
+    `INSERT INTO team_members (role, name, email, mobile, city, state, profile_link, notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+  )
+    .bind(
+      role,
+      String(appRow.name || 'New Team Member'),
+      email,
+      String(appRow.mobile || ''),
+      String(appRow.city || ''),
+      String(appRow.state || ''),
+      sanitizeHttpUrl(appRow.profile_link),
+      String(appRow.comment || '')
+    )
+    .run();
+  await c.env.DB.prepare("UPDATE applicants SET status = 'hired' WHERE id = ?").bind(id).run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'applicant.hire', target: `${String(appRow.name)} (${role})` });
+  return c.json({ ok: true, team_id: res.meta.last_row_id }, 201);
+});
+
+app.delete('/api/applicants/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  await c.env.DB.prepare('DELETE FROM applicants WHERE id = ?').bind(id).run();
+  return c.json({ ok: true, id });
 });
 
 app.get('/api/team', async (c) => {
@@ -2728,6 +3015,22 @@ app.patch('/api/team/:id', async (c) => {
     target: `team#${id}`,
     details: [nextRole ? `role=${nextRole}` : '', nextStatus ? `status=${nextStatus}` : ''].filter(Boolean).join(', '),
   });
+  return c.json({ ok: true, id });
+});
+
+app.delete('/api/team/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const existing = await c.env.DB.prepare('SELECT name, role, email FROM team_members WHERE id = ?').bind(id).first<{ name: string; role: string; email: string }>();
+  if (!existing) return c.json({ error: 'Team member not found' }, 404);
+  if (existing.role === 'admin') {
+    const adminCnt = await c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM team_members WHERE role = 'admin' AND status = 'active'").first<{ cnt: number }>();
+    if (Number(adminCnt?.cnt || 0) <= 1) {
+      return c.json({ error: 'Cannot delete the last active Admin account.' }, 400);
+    }
+  }
+  await c.env.DB.prepare('DELETE FROM team_members WHERE id = ?').bind(id).run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'team.delete', target: `${existing.name} (${existing.email || existing.role})` });
   return c.json({ ok: true, id });
 });
 
