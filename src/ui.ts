@@ -123,6 +123,12 @@ export function renderDashboardHtml(opts: {
   .brand { padding: 4px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
   .brand-biz { font-weight: 700; font-size: 15px; line-height: 1.25; color: var(--text); letter-spacing: -.01em; }
   .brand-sub { display: block; color: var(--muted); font-weight: 500; font-size: 11px; margin-top: 3px; }
+  .emp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .emp-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .emp-head { display: flex; align-items: center; gap: 10px; }
+  .emp-meta { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip { font-size: 11.5px; padding: 4px 9px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); color: var(--text-soft); }
   .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .11em; color: var(--heading-accent); font-weight: 800; padding: 12px 8px 5px; margin-top: 8px; border-top: 1px solid var(--border); user-select: none; }
   .brand + .nav-group { border-top: none; margin-top: 2px; padding-top: 4px; }
   .nav-btn { display: block; text-decoration: none; background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
@@ -200,8 +206,8 @@ export function renderDashboardHtml(opts: {
 <body>
 <aside>
   <div class="brand">
-    <div class="brand-biz">${biz}</div>
-    <div class="brand-sub">Cakeboot v2.0 by BDG</div>
+    <div class="brand-biz" id="brand-biz-name">${biz}</div>
+    <div class="brand-sub" id="brand-sub-text">${escHtml(opts.appName)}</div>
   </div>
   <div class="nav-group">Command Center</div>
   <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
@@ -214,10 +220,12 @@ export function renderDashboardHtml(opts: {
   <a class="nav-btn" href="/clients" data-tab="clients" onclick="return navTo('clients', this, event)">Projects &amp; Clients</a>
   <a class="nav-btn" href="/inquiries" data-tab="inquiries" onclick="return navTo('inquiries', this, event)">Inquiries</a>
   <a class="nav-btn" href="/applicants" data-tab="applicants" onclick="return navTo('applicants', this, event)">Applicants</a>
+  <a class="nav-btn" href="/employees" data-tab="employees" onclick="return navTo('employees', this, event)">Employee Dashboard</a>
   <a class="nav-btn" href="/team" data-tab="team" onclick="return navTo('team', this, event)">Partners &amp; Team</a>
   <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
   <div class="nav-group">Infrastructure</div>
   <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
+  <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>
   <div class="sidebar-foot">
     <div class="theme-row">
       <span class="theme-label">Theme</span>
@@ -236,11 +244,11 @@ export function renderDashboardHtml(opts: {
     <div class="user-card">
       <div class="user-ident tip tip-l" data-tip="${rm.tip}" tabindex="0">
         <div class="avatar-wrap">
-          <div class="avatar-circle">${avatarInner}</div>
+          <div class="avatar-circle" id="sidebar-avatar">${avatarInner}</div>
           <span class="role-emblem" style="background:${rm.bg};color:${rm.fg}" aria-label="${rm.label}">${rm.svg}</span>
         </div>
         <div class="user-meta">
-          <div class="user-name">${user}</div>
+          <div class="user-name" id="sidebar-user-name">${user}</div>
           <div class="user-role-sub">${rm.label}</div>
         </div>
       </div>
@@ -445,6 +453,56 @@ export function renderDashboardHtml(opts: {
     </div>
   </section>
 
+  <section id="tab-employees" class="tab">
+    <header>
+      <div>
+        <h1>Employee &amp; Workforce Dashboard</h1>
+      </div>
+      <div class="toolbar" style="margin:0">
+        <select id="emp-role-filter" onchange="renderEmpRoster()">
+          <option value="all">All Roles</option>
+          <option value="admin">Admins</option>
+          <option value="director">Directors</option>
+          <option value="partner">Partners</option>
+          <option value="associate">Associates</option>
+        </select>
+        <button class="btn btn-ghost" onclick="navTo('team', null, null)">Full Roster Table</button>
+        <button class="btn" onclick="openTeamModal()">+ Add Member</button>
+      </div>
+    </header>
+    <div class="grid-4" id="emp-kpi-cards"></div>
+    <h3 style="font-size:14px;color:var(--heading-accent);text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px">Team Directory (Live from Partners &amp; Team)</h3>
+    <div class="emp-grid" id="emp-roster-grid"></div>
+    <div class="split">
+      <div class="card" style="overflow-x:auto">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <h3 style="font-size:15px">2026 Contractor &amp; Team Payouts</h3>
+          <button class="btn btn-sm btn-ghost" onclick="openTxModal()">+ Log Payout</button>
+        </div>
+        <table>
+          <thead><tr><th>Date</th><th>Description</th><th>Source</th><th>Amount</th></tr></thead>
+          <tbody id="emp-payouts-body"></tbody>
+        </table>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card" style="overflow-x:auto">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <h3 style="font-size:15px">Hiring Pipeline (From Applicants)</h3>
+            <button class="btn btn-sm btn-ghost" onclick="navTo('applicants', null, null)">Review All</button>
+          </div>
+          <table>
+            <thead><tr><th>Candidate</th><th>Location / Schedule</th><th>Status</th></tr></thead>
+            <tbody id="emp-apps-body"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="font-size:15px;margin-bottom:8px">Active Client &amp; Service Coverage</h3>
+          <div id="emp-workload-summary" style="font-size:13px;color:var(--text-soft);line-height:1.6"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section id="tab-team" class="tab">
     <header>
       <h1>Partners, Directors &amp; Associates</h1>
@@ -523,6 +581,114 @@ export function renderDashboardHtml(opts: {
         <thead><tr><th>Domain</th><th>Client</th><th>Host</th><th>Registrar</th><th>CDN</th><th>SSL</th><th>Uptime</th></tr></thead>
         <tbody id="sites-body"></tbody>
       </table>
+    </div>
+  </section>
+
+  <section id="tab-settings" class="tab">
+    <header>
+      <div>
+        <h1>Company &amp; Account Settings</h1>
+      </div>
+      <button class="btn" onclick="saveSettings()">Save Settings</button>
+    </header>
+    <div class="split" style="margin-bottom:16px">
+      <div class="card">
+        <h3 style="font-size:15px;margin-bottom:14px;color:var(--heading-accent)">Company Identity &amp; Branding</h3>
+        <div class="form-group">
+          <label>Company Name (shown in upper-left sidebar &amp; login)</label>
+          <input id="set-company-name" placeholder="Bootstrap Digital Group" />
+        </div>
+        <div class="form-group">
+          <label>Legal / DBA Entity Name</label>
+          <input id="set-legal-name" placeholder="Bootstrap Digital Group (DBA)" />
+        </div>
+        <div class="form-group">
+          <label>App Subtitle / Tagline</label>
+          <input id="set-tagline" placeholder="Cakeboot v2.0 by BDG" />
+        </div>
+        <div class="split">
+          <div class="form-group"><label>Website</label><input id="set-website" placeholder="https://bootstrapdigitalgroup.com" /></div>
+          <div class="form-group"><label>Location</label><input id="set-location" placeholder="Santa Clara, CA" /></div>
+        </div>
+        <div class="split">
+          <div class="form-group">
+            <label>Timezone</label>
+            <select id="set-timezone">
+              <option value="America/Los_Angeles">Pacific (America/Los_Angeles)</option>
+              <option value="America/Denver">Mountain (America/Denver)</option>
+              <option value="America/Chicago">Central (America/Chicago)</option>
+              <option value="America/New_York">Eastern (America/New_York)</option>
+              <option value="UTC">UTC</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Currency</label>
+            <select id="set-currency">
+              <option value="USD">USD ($)</option>
+              <option value="CAD">CAD ($)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="GBP">GBP (£)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="font-size:15px;margin-bottom:14px;color:var(--heading-accent)">Billing, Invoicing &amp; Outreach Defaults</h3>
+        <div class="split">
+          <div class="form-group"><label>Billing / Support Email</label><input type="email" id="set-billing-email" placeholder="info@bootstrapdigitalgroup.com" /></div>
+          <div class="form-group"><label>Sales / Outreach Email</label><input type="email" id="set-outreach-email" placeholder="sales@bootstrapdigitalgroup.com" /></div>
+        </div>
+        <div class="split">
+          <div class="form-group"><label>Business Phone</label><input id="set-phone" placeholder="(408) 555-0100" /></div>
+          <div class="form-group"><label>Invoice Prefix</label><input id="set-inv-prefix" placeholder="BDG-" /></div>
+        </div>
+        <div class="split">
+          <div class="form-group">
+            <label>Default Payment Terms</label>
+            <select id="set-pay-terms">
+              <option value="Net 30">Net 30</option>
+              <option value="Net 15">Net 15</option>
+              <option value="Due on Receipt">Due on Receipt</option>
+              <option value="Net 45">Net 45</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Default Tax Rate (%)</label><input type="number" step="0.01" min="0" id="set-tax-rate" /></div>
+        </div>
+        <div class="split">
+          <div class="form-group"><label>Accepted Payment Methods</label><input id="set-pay-methods" placeholder="ACH, Zelle, Check, Square" /></div>
+          <div class="form-group"><label>Daily Outreach Cap</label><input type="number" min="1" max="300" id="set-outreach-cap" /></div>
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label>Default Invoice Footer Note</label>
+          <textarea id="set-inv-footer" rows="2"></textarea>
+        </div>
+      </div>
+    </div>
+
+    <div class="split">
+      <div class="card">
+        <h3 style="font-size:15px;margin-bottom:14px;color:var(--heading-accent)">Admin Account &amp; Profile</h3>
+        <div class="split">
+          <div class="form-group">
+            <label>Display Name (sidebar profile)</label>
+            <input id="set-admin-name" placeholder="admin" />
+          </div>
+          <div class="form-group">
+            <label>Profile Photo URL (optional)</label>
+            <input id="set-admin-avatar" placeholder="https://.../avatar.jpg" />
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;padding-top:6px">
+          <span>Account Level: <strong style="color:var(--amber)">Admin</strong> · Full System Access</span>
+          <a href="/logout" style="color:var(--red);text-decoration:none;font-weight:600">Sign Out Session</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="font-size:15px;margin-bottom:14px;color:var(--heading-accent)">Edge Security &amp; Runtime Status</h3>
+        <div id="set-runtime-status" style="font-size:13px;line-height:1.9;color:var(--text-soft)">Loading runtime diagnostics...</div>
+      </div>
     </div>
   </section>
 </main>
@@ -765,7 +931,7 @@ function toast(msg, ok = true) {
   setTimeout(() => { el.innerHTML = ''; }, 5000);
 }
 
-const APP_TITLE = ${JSON.stringify(opts.appName)};
+let APP_BIZ_NAME = ${JSON.stringify(opts.businessName || 'Bootstrap Digital Group')};
 const VALID_TABS = {
   overview: 'Overview',
   ecosystem: 'Ecosystem Map',
@@ -775,9 +941,11 @@ const VALID_TABS = {
   clients: 'Projects & Clients',
   inquiries: 'Inquiries',
   applicants: 'Applicants',
+  employees: 'Employee Dashboard',
   team: 'Partners & Team',
   services: 'Services',
   sites: 'Sites & SSL Registry',
+  settings: 'Company Settings',
 };
 
 function isStandaloneOrigin() {
@@ -807,7 +975,7 @@ function showTab(name, btn, pushUrl = false) {
   document.getElementById('tab-' + name).classList.add('active');
   const activeBtn = btn || document.querySelector('.nav-btn[data-tab="' + name + '"]');
   if (activeBtn) activeBtn.classList.add('active');
-  document.title = VALID_TABS[name] + ' — ' + APP_TITLE;
+  document.title = VALID_TABS[name] + ' — ' + APP_BIZ_NAME;
   if (pushUrl) {
     if (isStandaloneOrigin()) {
       const target = '/' + name;
@@ -825,10 +993,12 @@ function showTab(name, btn, pushUrl = false) {
   if (name === 'clients') loadClients();
   if (name === 'inquiries') loadInquiries();
   if (name === 'applicants') loadApplicants();
+  if (name === 'employees') loadEmployees();
   if (name === 'team') loadTeam();
   if (name === 'services') loadServices();
   if (name === 'leads') loadLeads();
   if (name === 'sites') loadSites();
+  if (name === 'settings') loadSettings();
 }
 
 window.addEventListener('popstate', () => {
@@ -1541,8 +1711,173 @@ async function submitTeam() {
     body: JSON.stringify(payload),
   });
   closeModal('team-modal');
-  if (res.ok) { toast(id ? 'Member updated!' : 'Member added!'); loadTeam(); }
+  if (res.ok) {
+    toast(id ? 'Member updated!' : 'Member added!');
+    loadTeam();
+    if (document.getElementById('tab-employees').classList.contains('active')) loadEmployees();
+  }
   else toast('Failed to save member', false);
+}
+
+let lastEmpData = null;
+
+function roleBadgeStyle(role) {
+  const map = {
+    admin: { bg: 'linear-gradient(135deg,#f59e0b,#d97706)', label: 'Admin', tip: 'Admin · Full System Access', icon: '&#9819;' },
+    director: { bg: 'linear-gradient(135deg,#8b5cf6,#6d28d9)', label: 'Director', tip: 'Director · Operations Lead', icon: '&#9670;' },
+    partner: { bg: 'linear-gradient(135deg,#3b82f6,#1d4ed8)', label: 'Partner', tip: 'Partner · Collaborator', icon: '&#9733;' },
+    associate: { bg: 'linear-gradient(135deg,#10b981,#059669)', label: 'Associate', tip: 'Associate · Team Member', icon: '&#9679;' },
+  };
+  return map[role] || map.associate;
+}
+
+function initialsOf(name) {
+  return String(name || '?').split(/[\\s._-]+/).filter(Boolean).slice(0, 2).map(p => p[0].toUpperCase()).join('') || '?';
+}
+
+function renderEmpRoster() {
+  if (!lastEmpData) return;
+  const role = document.getElementById('emp-role-filter').value;
+  const list = (lastEmpData.team || []).filter(m => role === 'all' || m.role === role);
+  document.getElementById('emp-roster-grid').innerHTML = list.map(m => {
+    teamCache[m.id] = m;
+    const rb = roleBadgeStyle(m.role);
+    const loc = [m.city, m.state].filter(Boolean).join(', ');
+    return '<div class="emp-card">' +
+      '<div class="emp-head">' +
+        '<div class="avatar-wrap">' +
+          '<div class="avatar-circle">' + esc(initialsOf(m.name)) + '</div>' +
+          '<span class="role-emblem tip tip-l" style="background:' + rb.bg + ';color:#fff;font-size:9px" data-tip="' + esc(rb.tip) + '">' + rb.icon + '</span>' +
+        '</div>' +
+        '<div style="min-width:0;flex:1">' +
+          '<div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(m.name) + '</div>' +
+          '<div style="font-size:11px;color:var(--muted)">' + esc(rb.label) + (loc ? ' · ' + esc(loc) : '') + '</div>' +
+        '</div>' +
+        '<span class="badge b-' + esc(m.status) + '">' + esc(m.status) + '</span>' +
+      '</div>' +
+      '<div class="emp-meta">' +
+        (m.email ? '<div>' + esc(m.email) + '</div>' : '') +
+        (m.mobile ? '<div>' + esc(m.mobile) + '</div>' : '') +
+      '</div>' +
+      '<div style="display:flex;justify-content:flex-end;margin-top:auto">' +
+        '<button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button>' +
+      '</div>' +
+    '</div>';
+  }).join('') || '<div class="card" style="color:var(--muted)">No team members match this role filter.</div>';
+}
+
+async function loadEmployees() {
+  const d = await fetch('/api/employee-dashboard?year=2026').then(r => r.json());
+  lastEmpData = d;
+  const k = d.kpis || {};
+  const rc = k.roleCounts || {};
+  document.getElementById('emp-kpi-cards').innerHTML = [
+    { l: 'Active Team', v: k.activeTeam || 0, s: (rc.director || 0) + ' dir · ' + (rc.partner || 0) + ' partners · ' + (rc.associate || 0) + ' assoc · ' + (k.inactiveTeam || 0) + ' inactive', c: 'blue' },
+    { l: '2026 Contractor Spend', v: fmt(k.contractorTotal), s: (k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of 2026 rev', c: 'amber' },
+    { l: 'Hiring Pipeline', v: k.realApplicants || 0, s: (k.applicantsNew || 0) + ' new · ' + (k.applicantsReviewing || 0) + ' reviewing · ' + (k.applicantsHired || 0) + ' hired', c: 'green' },
+    { l: 'Managed Workload', v: (k.activeClients || 0) + ' Clients', s: (k.sitesUp || 0) + '/' + (k.sitesTotal || 0) + ' sites up' + (k.sitesDown ? ' · ' + k.sitesDown + ' down' : ''), c: k.sitesDown ? 'amber' : 'green' },
+  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+
+  renderEmpRoster();
+
+  document.getElementById('emp-payouts-body').innerHTML = (d.contractorPayouts || []).map(p =>
+    '<tr><td style="white-space:nowrap">' + esc(p.tx_date) + '</td><td>' + esc(p.description) + '</td><td>' + esc(p.payment_source || '—') + '</td><td><strong>' + fmt(p.amount) + '</strong></td></tr>'
+  ).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:16px">No contractor payouts logged for 2026.</td></tr>';
+
+  document.getElementById('emp-apps-body').innerHTML = (d.recentApplicants || []).map(a =>
+    '<tr><td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + '</div></td>' +
+    '<td style="font-size:12px">' + esc([a.city, a.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(a.schedule || '') + '</div></td>' +
+    '<td><span class="badge b-' + (a.status === 'hired' ? 'up' : a.status === 'reviewing' ? 'closed' : 'invoiced') + '">' + esc(a.status) + '</span></td></tr>'
+  ).join('') || '<tr><td colspan="3" style="text-align:center;color:var(--muted);padding:16px">No active applicants.</td></tr>';
+
+  const clientsHtml = (d.activeClients || []).map(cl =>
+    '<span class="chip"><strong>' + esc(cl.name) + '</strong>' + (cl.recurring_amount ? ' · ' + fmt(cl.recurring_amount) : '') + '</span>'
+  ).join('');
+  const svcHtml = (d.serviceCoverage || []).map(s =>
+    '<span class="chip">' + esc(s.category_name) + ' (' + s.cnt + ')</span>'
+  ).join('');
+  document.getElementById('emp-workload-summary').innerHTML =
+    '<div style="font-size:11px;text-transform:uppercase;color:var(--muted);font-weight:700">Active &amp; Retiring Clients</div><div class="chip-row">' + (clientsHtml || '<span class="chip">None</span>') + '</div>' +
+    '<div style="font-size:11px;text-transform:uppercase;color:var(--muted);font-weight:700;margin-top:12px">Active Service Lines</div><div class="chip-row">' + (svcHtml || '<span class="chip">None</span>') + '</div>';
+}
+
+async function loadSettings() {
+  const d = await fetch('/api/settings').then(r => r.json());
+  const s = d.settings || {};
+  const rt = d.runtime || {};
+  document.getElementById('set-company-name').value = s.company_name || '';
+  document.getElementById('set-legal-name').value = s.legal_name || '';
+  document.getElementById('set-tagline').value = s.tagline || '';
+  document.getElementById('set-website').value = s.website || '';
+  document.getElementById('set-location').value = s.location || '';
+  document.getElementById('set-timezone').value = s.timezone || 'America/Los_Angeles';
+  document.getElementById('set-currency').value = s.currency || 'USD';
+  document.getElementById('set-billing-email').value = s.billing_email || '';
+  document.getElementById('set-outreach-email').value = s.outreach_email || '';
+  document.getElementById('set-phone').value = s.phone || '';
+  document.getElementById('set-inv-prefix').value = s.invoice_prefix || 'BDG-';
+  document.getElementById('set-pay-terms').value = s.payment_terms || 'Net 30';
+  document.getElementById('set-tax-rate').value = s.default_tax_rate ?? 0;
+  document.getElementById('set-pay-methods').value = s.payment_methods || '';
+  document.getElementById('set-outreach-cap').value = s.outreach_daily_cap ?? 25;
+  document.getElementById('set-inv-footer').value = s.invoice_footer || '';
+  document.getElementById('set-admin-name').value = s.admin_display_name || 'admin';
+  document.getElementById('set-admin-avatar').value = s.admin_avatar_url || '';
+
+  document.getElementById('set-runtime-status').innerHTML =
+    '<div>Email Send Guard: <span class="badge ' + (rt.stagingMode ? 'b-invoiced' : 'b-up') + '">' + (rt.stagingMode ? 'Staging Test Mode' : 'Live Production') + '</span></div>' +
+    '<div>Brevo Transactional API: <span class="badge ' + (rt.hasBrevoKey ? 'b-up' : 'b-unpaid') + '">' + (rt.hasBrevoKey ? 'Connected' : 'Missing Key') + '</span></div>' +
+    '<div>Automation Bearer Token (bootpie): <span class="badge ' + (rt.hasApiToken ? 'b-up' : 'b-unpaid') + '">' + (rt.hasApiToken ? 'Active' : 'Unset') + '</span></div>' +
+    '<div>Brute-Force Protection: <span class="badge b-up">Enabled</span> <span style="font-size:11px;color:var(--muted)">(Challenge @ 2 fails · Lockout 30s–30m)</span></div>' +
+    (s.updated_at ? '<div style="font-size:11px;color:var(--muted);margin-top:6px">Last saved: ' + esc(s.updated_at) + ' UTC</div>' : '');
+}
+
+async function saveSettings() {
+  const payload = {
+    company_name: document.getElementById('set-company-name').value.trim(),
+    legal_name: document.getElementById('set-legal-name').value.trim(),
+    tagline: document.getElementById('set-tagline').value.trim(),
+    website: document.getElementById('set-website').value.trim(),
+    location: document.getElementById('set-location').value.trim(),
+    timezone: document.getElementById('set-timezone').value,
+    currency: document.getElementById('set-currency').value,
+    billing_email: document.getElementById('set-billing-email').value.trim(),
+    outreach_email: document.getElementById('set-outreach-email').value.trim(),
+    phone: document.getElementById('set-phone').value.trim(),
+    invoice_prefix: document.getElementById('set-inv-prefix').value.trim(),
+    payment_terms: document.getElementById('set-pay-terms').value,
+    default_tax_rate: Number(document.getElementById('set-tax-rate').value || 0),
+    payment_methods: document.getElementById('set-pay-methods').value.trim(),
+    outreach_daily_cap: Number(document.getElementById('set-outreach-cap').value || 25),
+    invoice_footer: document.getElementById('set-inv-footer').value.trim(),
+    admin_display_name: document.getElementById('set-admin-name').value.trim(),
+    admin_avatar_url: document.getElementById('set-admin-avatar').value.trim(),
+  };
+  if (!payload.company_name) { toast('Company name is required', false); return; }
+  const res = await fetch('/api/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await res.json();
+  if (res.ok && d.settings) {
+    const s = d.settings;
+    APP_BIZ_NAME = s.company_name;
+    document.getElementById('brand-biz-name').textContent = s.company_name;
+    document.getElementById('brand-sub-text').textContent = s.tagline || 'Cakeboot v2.0 by BDG';
+    document.getElementById('sidebar-user-name').textContent = s.admin_display_name || 'admin';
+    const av = document.getElementById('sidebar-avatar');
+    if (s.admin_avatar_url) {
+      av.innerHTML = '<img src="' + esc(s.admin_avatar_url) + '" alt="' + esc(s.admin_display_name || 'admin') + '" />';
+    } else {
+      av.innerHTML = '<span>' + esc(initialsOf(s.admin_display_name || 'AD')) + '</span>';
+    }
+    document.title = 'Company Settings — ' + APP_BIZ_NAME;
+    toast('Company settings saved!');
+    loadSettings();
+  } else {
+    toast(d.error || 'Failed to save settings', false);
+  }
 }
 
 async function loadInquiries() {

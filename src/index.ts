@@ -26,10 +26,59 @@ const APP_ROUTES = [
   'clients',
   'inquiries',
   'applicants',
+  'employees',
   'team',
   'services',
   'sites',
+  'settings',
 ] as const;
+
+interface CompanySettings {
+  company_name: string;
+  legal_name: string;
+  tagline: string;
+  website: string;
+  location: string;
+  timezone: string;
+  currency: string;
+  billing_email: string;
+  outreach_email: string;
+  phone: string;
+  invoice_prefix: string;
+  payment_terms: string;
+  payment_methods: string;
+  default_tax_rate: number;
+  invoice_footer: string;
+  outreach_daily_cap: number;
+  admin_display_name: string;
+  admin_avatar_url: string;
+  updated_at?: string;
+}
+
+async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanySettings> {
+  const row = await db.prepare('SELECT * FROM company_settings WHERE id = 1').first<CompanySettings>();
+  return {
+    company_name: row?.company_name || env.BUSINESS_NAME || 'Bootstrap Digital Group',
+    legal_name: row?.legal_name || '',
+    tagline: row?.tagline || 'Cakeboot v2.0 by BDG',
+    website: row?.website || '',
+    location: row?.location || '',
+    timezone: row?.timezone || 'America/Los_Angeles',
+    currency: row?.currency || 'USD',
+    billing_email: row?.billing_email || env.SENDER_EMAIL || '',
+    outreach_email: row?.outreach_email || env.OUTREACH_SENDER_EMAIL || '',
+    phone: row?.phone || '',
+    invoice_prefix: row?.invoice_prefix || 'BDG-',
+    payment_terms: row?.payment_terms || 'Net 30',
+    payment_methods: row?.payment_methods || 'ACH, Zelle, Check, Square',
+    default_tax_rate: Number(row?.default_tax_rate ?? 0),
+    invoice_footer: row?.invoice_footer || 'Thank you for your business.',
+    outreach_daily_cap: Number(row?.outreach_daily_cap ?? 25),
+    admin_display_name: row?.admin_display_name || 'admin',
+    admin_avatar_url: row?.admin_avatar_url || env.USER_AVATAR_URL || '',
+    updated_at: row?.updated_at,
+  };
+}
 
 function safeNextPath(raw: string | undefined): string {
   if (!raw) return '/';
@@ -146,8 +195,9 @@ async function verifyLoginChallenge(secret: string, token: string, answer: strin
 app.get('/login', async (c) => {
   const err = c.req.query('err') || '';
   const nextPath = safeNextPath(c.req.query('next'));
-  const businessName = c.env.BUSINESS_NAME || 'Bootstrap Digital Group';
-  const appName = c.env.APP_NAME || 'Cakeboot v2.0 by BDG';
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const businessName = cs.company_name;
+  const appName = cs.tagline || 'Cakeboot v2.0 by BDG';
   const adminPass = c.env.ADMIN_PASSWORD?.trim() || '';
   const rateKey = await getAuthRateKey(c.req.raw, adminPass);
   const state = await getAuthAttemptState(c.env.DB, rateKey);
@@ -182,7 +232,7 @@ app.get('/login', async (c) => {
   .ch-box{background:rgba(59,130,246,.08);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px}
   .ch-box input{margin-bottom:0}
 </style></head><body><div class="box">
-<h1>${escapeHtml(businessName)}</h1><p>Cakeboot v2.0 by BDG · Sign In</p>
+<h1>${escapeHtml(businessName)}</h1><p>${escapeHtml(appName)} · Sign In</p>
 ${banner}
 <form method="POST" action="/login">
   <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
@@ -370,20 +420,23 @@ function getSessionUsername(cookieHeader: string): string {
   return user || 'admin';
 }
 
-const buildDashboardHtml = (env: AppEnv, cookieHeader = '') =>
-  renderDashboardHtml({
-    businessName: env.BUSINESS_NAME || 'Bootstrap Digital Group',
-    appName: env.APP_NAME || 'Cakeboot v2.0 by BDG',
-    username: getSessionUsername(cookieHeader),
+const buildDashboardHtml = async (env: AppEnv, cookieHeader = '') => {
+  const cs = await getCompanySettings(env.DB, env);
+  const sessUser = getSessionUsername(cookieHeader);
+  return renderDashboardHtml({
+    businessName: cs.company_name,
+    appName: cs.tagline || 'Cakeboot v2.0 by BDG',
+    username: cs.admin_display_name && cs.admin_display_name !== 'admin' ? cs.admin_display_name : sessUser,
     role: 'admin',
-    avatarUrl: env.USER_AVATAR_URL || '',
+    avatarUrl: cs.admin_avatar_url || env.USER_AVATAR_URL || '',
     stagingMode: env.STAGING_MODE === 'true',
     stagingTestEmail: env.STAGING_TEST_EMAIL || 'test@example.com',
   });
+};
 
-app.get('/', (c) => c.html(buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
+app.get('/', async (c) => c.html(await buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
 for (const route of APP_ROUTES) {
-  app.get(`/${route}`, (c) => c.html(buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
+  app.get(`/${route}`, async (c) => c.html(await buildDashboardHtml(c.env, c.req.header('Cookie') || '')));
 }
 
 app.get('/api/health', async (c) => {
@@ -586,7 +639,9 @@ app.post('/api/invoices', async (c) => {
   subtotal = Number(subtotal.toFixed(2));
   taxAmount = Number(taxAmount.toFixed(2));
   const payable = Number((subtotal + taxAmount).toFixed(2));
-  const invoiceNo = `BDG-${Date.now().toString().slice(-8)}`;
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const prefix = (cs.invoice_prefix || 'BDG-').replace(/[^A-Za-z0-9_-]/g, '') || 'BDG-';
+  const invoiceNo = `${prefix}${Date.now().toString().slice(-8)}`;
 
   const ins = await c.env.DB.prepare(
     `INSERT INTO invoices (client_id, invoice_no, invoice_date, due_date, billing_address, shipping_address, subtotal, tax_rate, tax_amount, payable_amount, status, remark)
@@ -1491,6 +1546,178 @@ app.delete('/api/services/:id', async (c) => {
   const id = Number(c.req.param('id'));
   await c.env.DB.prepare('DELETE FROM service_catalog WHERE id = ?').bind(id).run();
   return c.json({ ok: true, id });
+});
+
+// === Company & Account Settings ===
+app.get('/api/settings', async (c) => {
+  const settings = await getCompanySettings(c.env.DB, c.env);
+  return c.json({
+    settings,
+    runtime: {
+      stagingMode: c.env.STAGING_MODE === 'true',
+      hasBrevoKey: Boolean(c.env.BREVO_API_KEY),
+      hasApiToken: Boolean(c.env.API_TOKEN),
+      hasAdminPassword: Boolean(c.env.ADMIN_PASSWORD),
+    },
+  });
+});
+
+app.patch('/api/settings', async (c) => {
+  const b = await c.req.json<Partial<CompanySettings>>();
+  const companyName = b.company_name !== undefined ? String(b.company_name).trim() : null;
+  if (companyName !== null && !companyName) {
+    return c.json({ error: 'Company name cannot be empty' }, 400);
+  }
+  await c.env.DB.prepare(
+    `UPDATE company_settings SET
+      company_name = COALESCE(NULLIF(?, ''), company_name),
+      legal_name = COALESCE(?, legal_name),
+      tagline = COALESCE(NULLIF(?, ''), tagline),
+      website = COALESCE(?, website),
+      location = COALESCE(?, location),
+      timezone = COALESCE(NULLIF(?, ''), timezone),
+      currency = COALESCE(NULLIF(?, ''), currency),
+      billing_email = COALESCE(?, billing_email),
+      outreach_email = COALESCE(?, outreach_email),
+      phone = COALESCE(?, phone),
+      invoice_prefix = COALESCE(NULLIF(?, ''), invoice_prefix),
+      payment_terms = COALESCE(NULLIF(?, ''), payment_terms),
+      payment_methods = COALESCE(?, payment_methods),
+      default_tax_rate = COALESCE(?, default_tax_rate),
+      invoice_footer = COALESCE(?, invoice_footer),
+      outreach_daily_cap = COALESCE(?, outreach_daily_cap),
+      admin_display_name = COALESCE(NULLIF(?, ''), admin_display_name),
+      admin_avatar_url = COALESCE(?, admin_avatar_url),
+      updated_at = datetime('now')
+     WHERE id = 1`
+  )
+    .bind(
+      companyName,
+      b.legal_name !== undefined ? String(b.legal_name).trim() : null,
+      b.tagline !== undefined ? String(b.tagline).trim() : null,
+      b.website !== undefined ? String(b.website).trim() : null,
+      b.location !== undefined ? String(b.location).trim() : null,
+      b.timezone !== undefined ? String(b.timezone).trim() : null,
+      b.currency !== undefined ? String(b.currency).trim() : null,
+      b.billing_email !== undefined ? String(b.billing_email).trim() : null,
+      b.outreach_email !== undefined ? String(b.outreach_email).trim() : null,
+      b.phone !== undefined ? String(b.phone).trim() : null,
+      b.invoice_prefix !== undefined ? String(b.invoice_prefix).trim() : null,
+      b.payment_terms !== undefined ? String(b.payment_terms).trim() : null,
+      b.payment_methods !== undefined ? String(b.payment_methods).trim() : null,
+      b.default_tax_rate !== undefined ? Number(b.default_tax_rate) : null,
+      b.invoice_footer !== undefined ? String(b.invoice_footer).trim() : null,
+      b.outreach_daily_cap !== undefined ? Math.max(1, Math.min(300, Number(b.outreach_daily_cap))) : null,
+      b.admin_display_name !== undefined ? String(b.admin_display_name).trim() : null,
+      b.admin_avatar_url !== undefined ? String(b.admin_avatar_url).trim() : null
+    )
+    .run();
+  const settings = await getCompanySettings(c.env.DB, c.env);
+  return c.json({ ok: true, settings });
+});
+
+// === Employee & Workforce Dashboard (cross-department aggregation) ===
+app.get('/api/employee-dashboard', async (c) => {
+  const year = c.req.query('year') || '2026';
+  const [teamRes, contractorTotalRes, revenueTotalRes, contractorTxsRes, appCountsRes, recentAppsRes, clientRes, siteRes, serviceRes] =
+    await Promise.all([
+      c.env.DB.prepare(
+        `SELECT * FROM team_members
+         ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END,
+                  CASE role WHEN 'admin' THEN 0 WHEN 'director' THEN 1 WHEN 'partner' THEN 2 WHEN 'associate' THEN 3 ELSE 4 END,
+                  name ASC`
+      ).all(),
+      c.env.DB.prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
+         FROM transactions WHERE type = 'expense' AND category = 'contractor' AND strftime('%Y', tx_date) = ?`
+      )
+        .bind(year)
+        .first<{ total: number; cnt: number }>(),
+      c.env.DB.prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM transactions WHERE type = 'revenue' AND strftime('%Y', tx_date) = ?`
+      )
+        .bind(year)
+        .first<{ total: number }>(),
+      c.env.DB.prepare(
+        `SELECT id, tx_date, description, payment_source, amount
+         FROM transactions WHERE type = 'expense' AND category = 'contractor' AND strftime('%Y', tx_date) = ?
+         ORDER BY tx_date DESC, id DESC LIMIT 15`
+      )
+        .bind(year)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) AS new_cnt,
+           SUM(CASE WHEN status = 'reviewing' THEN 1 ELSE 0 END) AS reviewing_cnt,
+           SUM(CASE WHEN status = 'hired' THEN 1 ELSE 0 END) AS hired_cnt,
+           SUM(CASE WHEN status = 'spam' THEN 1 ELSE 0 END) AS spam_cnt,
+           COUNT(*) AS total_cnt
+         FROM applicants`
+      ).first<{ new_cnt: number; reviewing_cnt: number; hired_cnt: number; spam_cnt: number; total_cnt: number }>(),
+      c.env.DB.prepare(
+        `SELECT id, name, email, city, state, schedule, profile_link, status, created_at
+         FROM applicants WHERE status != 'spam'
+         ORDER BY CASE status WHEN 'reviewing' THEN 0 WHEN 'new' THEN 1 WHEN 'hired' THEN 2 ELSE 3 END, id DESC
+         LIMIT 8`
+      ).all(),
+      c.env.DB.prepare(
+        `SELECT id, name, status, platform, billing_cadence, recurring_amount
+         FROM clients WHERE status IN ('active', 'retiring')
+         ORDER BY recurring_amount DESC, name ASC`
+      ).all(),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN uptime_status = 'up' THEN 1 ELSE 0 END) AS up_cnt,
+                SUM(CASE WHEN uptime_status = 'down' THEN 1 ELSE 0 END) AS down_cnt
+         FROM sites`
+      ).first<{ total: number; up_cnt: number; down_cnt: number }>(),
+      c.env.DB.prepare(
+        `SELECT category_name, COUNT(*) AS cnt
+         FROM service_catalog WHERE status = 'active'
+         GROUP BY category_name ORDER BY cnt DESC, category_name ASC`
+      ).all(),
+    ]);
+
+  const team = (teamRes.results || []) as Array<Record<string, unknown>>;
+  const roleCounts = { admin: 0, director: 0, partner: 0, associate: 0, active: 0, inactive: 0 };
+  for (const m of team) {
+    if (m.status === 'active') {
+      roleCounts.active++;
+      const r = String(m.role || 'associate') as keyof typeof roleCounts;
+      if (r in roleCounts) roleCounts[r]++;
+    } else {
+      roleCounts.inactive++;
+    }
+  }
+  const contractorTotal = Number((contractorTotalRes?.total ?? 0).toFixed(2));
+  const revenueTotal = Number((revenueTotalRes?.total ?? 0).toFixed(2));
+  const contractorPctOfRev = revenueTotal > 0 ? Number(((contractorTotal / revenueTotal) * 100).toFixed(1)) : 0;
+
+  return c.json({
+    year,
+    kpis: {
+      activeTeam: roleCounts.active,
+      inactiveTeam: roleCounts.inactive,
+      roleCounts,
+      contractorTotal,
+      contractorPayoutCount: contractorTotalRes?.cnt ?? 0,
+      contractorPctOfRev,
+      realApplicants: Number(appCountsRes?.new_cnt ?? 0) + Number(appCountsRes?.reviewing_cnt ?? 0) + Number(appCountsRes?.hired_cnt ?? 0),
+      applicantsNew: Number(appCountsRes?.new_cnt ?? 0),
+      applicantsReviewing: Number(appCountsRes?.reviewing_cnt ?? 0),
+      applicantsHired: Number(appCountsRes?.hired_cnt ?? 0),
+      activeClients: (clientRes.results || []).filter((cl: Record<string, unknown>) => cl.status === 'active').length,
+      sitesTotal: Number(siteRes?.total ?? 0),
+      sitesUp: Number(siteRes?.up_cnt ?? 0),
+      sitesDown: Number(siteRes?.down_cnt ?? 0),
+    },
+    team,
+    contractorPayouts: contractorTxsRes.results || [],
+    recentApplicants: recentAppsRes.results || [],
+    activeClients: clientRes.results || [],
+    serviceCoverage: serviceRes.results || [],
+  });
 });
 
 export default app;
