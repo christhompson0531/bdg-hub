@@ -26,13 +26,13 @@
   //   }
   // ],
   "vars": {
-    "STAGING_MODE": "true"
+    "STAGING_MODE": "false"
   },
   "workers_dev": false,
   "preview_urls": false,
   "routes": [
     {
-      "pattern": "cakeboot-staging.bootstrapdigitalgroup.com",
+      "pattern": "cakeboot.bootstrapdigitalgroup.com",
       "custom_domain": true
     }
   ]
