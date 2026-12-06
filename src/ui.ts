@@ -257,6 +257,7 @@ export function renderDashboardHtml(opts: {
           <option value="invoiced">Invoiced</option>
           <option value="paid">Paid</option>
         </select>
+        <button class="btn" onclick="openNewInvoiceModal()">+ New Invoice</button>
       </div>
     </header>
     <div class="card" style="overflow-x:auto">
@@ -522,6 +523,56 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
+<!-- New Ad-Hoc Invoice Modal -->
+<div class="modal-bg" id="new-invoice-modal">
+  <div class="modal" style="max-width:700px">
+    <h2 style="font-size:18px;margin-bottom:14px;">Create Ad-Hoc Invoice</h2>
+    <div class="split">
+      <div class="form-group">
+        <label>Client / Project</label>
+        <select id="ni-client"></select>
+      </div>
+      <div class="form-group">
+        <label>Initial Status</label>
+        <select id="ni-status">
+          <option value="unpaid">Unpaid (Draft / Open)</option>
+          <option value="closed">Closed (Ready to Send PDF)</option>
+        </select>
+      </div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Invoice Date</label><input type="date" id="ni-date" /></div>
+      <div class="form-group"><label>Due Date (optional)</label><input type="date" id="ni-due" /></div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 8px;flex-wrap:wrap;gap:8px">
+      <strong style="font-size:13px;">Line Items</strong>
+      <div style="display:flex;gap:6px">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="importBillableToInvoice()">+ Pull Unbilled Pass-Throughs</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="addInvoiceLineRow()">+ Add Line Item</button>
+      </div>
+    </div>
+    <div id="ni-lines" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
+    <div class="split" style="align-items:end">
+      <div class="form-group" style="margin-bottom:0">
+        <label>Tax Rate (%)</label>
+        <input type="number" step="0.01" min="0" id="ni-tax" value="0" oninput="recalcNewInvoice()" />
+      </div>
+      <div style="text-align:right;font-size:13px;line-height:1.6">
+        <div style="color:var(--muted)">Subtotal: <span id="ni-sub">$0.00</span> · Tax: <span id="ni-tax-amt">$0.00</span></div>
+        <div style="font-size:17px;font-weight:700">Total: <span id="ni-total" class="green">$0.00</span></div>
+      </div>
+    </div>
+    <div class="form-group" style="margin-top:12px">
+      <label>Notes / Remark (shown on invoice)</label>
+      <textarea id="ni-remark" rows="2" placeholder="Thank you for your business!"></textarea>
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
+      <button class="btn btn-ghost" onclick="closeModal('new-invoice-modal')">Cancel</button>
+      <button class="btn" onclick="submitNewInvoice()">Create Invoice</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add / Edit Project & Client Modal -->
 <div class="modal-bg" id="client-modal">
   <div class="modal">
@@ -738,6 +789,106 @@ async function markPaid(id) {
   });
   toast('Invoice marked Paid & revenue logged');
   loadInvoices();
+}
+
+async function openNewInvoiceModal() {
+  const today = new Date().toISOString().slice(0, 10);
+  const due = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  document.getElementById('ni-date').value = today;
+  document.getElementById('ni-due').value = due;
+  document.getElementById('ni-status').value = 'unpaid';
+  document.getElementById('ni-tax').value = '0';
+  document.getElementById('ni-remark').value = '';
+  const d = await fetch('/api/clients').then(r => r.json());
+  const sel = document.getElementById('ni-client');
+  sel.innerHTML = (d.clients || []).map(c =>
+    '<option value="' + c.id + '">' + esc(c.name) + (c.status !== 'active' ? ' (' + esc(c.status) + ')' : '') + '</option>'
+  ).join('');
+  document.getElementById('ni-lines').innerHTML = '';
+  addInvoiceLineRow();
+  recalcNewInvoice();
+  document.getElementById('new-invoice-modal').classList.add('open');
+}
+
+function addInvoiceLineRow(desc, qty, price, sourceTxId) {
+  const wrap = document.getElementById('ni-lines');
+  const row = document.createElement('div');
+  row.className = 'ni-row';
+  row.dataset.txId = sourceTxId ? String(sourceTxId) : '';
+  row.style.cssText = 'display:grid;grid-template-columns:1fr 72px 104px 58px 30px;gap:6px;align-items:center;';
+  row.innerHTML =
+    '<input class="ni-desc" placeholder="Description (e.g. Web updates, domain renewal)" value="' + esc(desc || '') + '" />' +
+    '<input class="ni-qty" type="number" step="0.25" min="0" value="' + (qty != null ? qty : 1) + '" placeholder="Qty" oninput="recalcNewInvoice()" />' +
+    '<input class="ni-price" type="number" step="0.01" min="0" value="' + (price != null ? price : '') + '" placeholder="Price $" oninput="recalcNewInvoice()" />' +
+    '<label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer"><input class="ni-taxable" type="checkbox" style="width:auto" onchange="recalcNewInvoice()" />Tax</label>' +
+    '<button type="button" class="btn btn-sm btn-ghost" style="padding:4px 8px" onclick="this.parentElement.remove();recalcNewInvoice()" title="Remove">&times;</button>';
+  wrap.appendChild(row);
+  recalcNewInvoice();
+}
+
+async function importBillableToInvoice() {
+  const d = await fetch('/api/transactions?billable=1').then(r => r.json());
+  const txs = d.transactions || [];
+  if (!txs.length) { toast('No unbilled pass-through expenses found', false); return; }
+  const existingIds = new Set([...document.querySelectorAll('#ni-lines .ni-row')].map(r => r.dataset.txId).filter(Boolean));
+  let added = 0;
+  for (const t of txs) {
+    if (existingIds.has(String(t.id))) continue;
+    addInvoiceLineRow((t.description || t.category) + ' (' + t.tx_date + ')', 1, t.amount, t.id);
+    added++;
+  }
+  toast(added ? ('Added ' + added + ' unbilled pass-through item(s)') : 'All unbilled pass-throughs are already listed');
+}
+
+function recalcNewInvoice() {
+  const taxRate = Number(document.getElementById('ni-tax').value || 0);
+  let sub = 0, tax = 0;
+  document.querySelectorAll('#ni-lines .ni-row').forEach(r => {
+    const q = Number(r.querySelector('.ni-qty').value || 0);
+    const p = Number(r.querySelector('.ni-price').value || 0);
+    const lt = q * p;
+    sub += lt;
+    if (r.querySelector('.ni-taxable').checked) tax += (lt * taxRate) / 100;
+  });
+  document.getElementById('ni-sub').textContent = fmt(sub);
+  document.getElementById('ni-tax-amt').textContent = fmt(tax);
+  document.getElementById('ni-total').textContent = fmt(sub + tax);
+}
+
+async function submitNewInvoice() {
+  const clientId = Number(document.getElementById('ni-client').value);
+  const items = [];
+  document.querySelectorAll('#ni-lines .ni-row').forEach(r => {
+    const desc = r.querySelector('.ni-desc').value.trim();
+    const qty = Number(r.querySelector('.ni-qty').value || 0);
+    const unit_price = Number(r.querySelector('.ni-price').value || 0);
+    const is_taxable = r.querySelector('.ni-taxable').checked ? 1 : 0;
+    const txId = r.dataset.txId ? Number(r.dataset.txId) : undefined;
+    if (desc && qty > 0) items.push({ description: desc, qty, unit_price, is_taxable, source_transaction_id: txId });
+  });
+  if (!clientId || !items.length) { toast('Select a client and enter at least one line item with a description', false); return; }
+  const res = await fetch('/api/invoices', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_id: clientId,
+      invoice_date: document.getElementById('ni-date').value,
+      due_date: document.getElementById('ni-due').value || null,
+      status: document.getElementById('ni-status').value,
+      tax_rate: Number(document.getElementById('ni-tax').value || 0),
+      remark: document.getElementById('ni-remark').value.trim(),
+      items,
+    }),
+  });
+  const data = await res.json();
+  closeModal('new-invoice-modal');
+  if (res.ok) {
+    toast('Created invoice ' + data.invoice_no + ' (' + fmt(data.payable_amount) + ')');
+    loadInvoices();
+    loadDashboard();
+  } else {
+    toast(data.error || 'Failed to create invoice', false);
+  }
 }
 
 async function loadTransactions() {

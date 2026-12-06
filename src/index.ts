@@ -349,8 +349,10 @@ app.post('/api/invoices', async (c) => {
   const body = await c.req.json<{
     client_id: number;
     invoice_date?: string;
+    due_date?: string | null;
     billing_address?: string;
     tax_rate?: number;
+    status?: string;
     remark?: string;
     items: Array<{ entry_date?: string; description: string; qty: number; unit_price: number; is_taxable?: number; source_transaction_id?: number }>;
   }>();
@@ -359,6 +361,8 @@ app.post('/api/invoices', async (c) => {
     return c.json({ error: 'client_id and at least one line item are required' }, 400);
   }
   const invoiceDate = body.invoice_date || new Date().toISOString().slice(0, 10);
+  const dueDate = body.due_date ? String(body.due_date) : null;
+  const initStatus = body.status === 'closed' ? 'closed' : 'unpaid';
   const taxRate = Number(body.tax_rate || 0);
   let subtotal = 0;
   let taxAmount = 0;
@@ -373,19 +377,21 @@ app.post('/api/invoices', async (c) => {
   const invoiceNo = `BDG-${Date.now().toString().slice(-8)}`;
 
   const ins = await c.env.DB.prepare(
-    `INSERT INTO invoices (client_id, invoice_no, invoice_date, billing_address, shipping_address, subtotal, tax_rate, tax_amount, payable_amount, status, remark)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?)`
+    `INSERT INTO invoices (client_id, invoice_no, invoice_date, due_date, billing_address, shipping_address, subtotal, tax_rate, tax_amount, payable_amount, status, remark)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       body.client_id,
       invoiceNo,
       invoiceDate,
+      dueDate,
       body.billing_address || '',
       body.billing_address || '',
       subtotal,
       taxRate,
       taxAmount,
       payable,
+      initStatus,
       body.remark || ''
     )
     .run();
