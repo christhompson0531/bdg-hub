@@ -10,13 +10,16 @@ export function renderDashboardHtml(opts: {
   stagingTestEmail: string;
 }): string {
   const canViewFinance = opts.role === 'admin' || opts.role === 'director';
+  const isAdmin = opts.role === 'admin';
   const isRealAdmin = (opts.actualRole || opts.role) === 'admin';
   const escHtml = (s: string) =>
     String(s ?? '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  const safeAvatar = opts.avatarUrl && /^https?:\/\//i.test(opts.avatarUrl.trim()) ? opts.avatarUrl.trim() : '';
   const biz = escHtml(opts.businessName || 'Bootstrap Digital Group');
   const user = escHtml(opts.username || 'admin');
   const initials = escHtml(
@@ -58,8 +61,8 @@ export function renderDashboardHtml(opts: {
     },
   };
   const rm = roleMeta[opts.role] || roleMeta.admin;
-  const avatarInner = opts.avatarUrl
-    ? `<img src="${escHtml(opts.avatarUrl)}" alt="${user}" />`
+  const avatarInner = safeAvatar
+    ? `<img src="${escHtml(safeAvatar)}" alt="${user}" />`
     : `<span>${initials}</span>`;
   const currentYear = String(new Date().getFullYear());
   const monthOptionsHtml = `<option value="all">All Months</option>
@@ -215,8 +218,20 @@ export function renderDashboardHtml(opts: {
   .term-box { background: var(--term-bg); border: 1px solid var(--term-border); border-radius: 12px; padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65; color: var(--term-fg); }
   .prog-bar { height: 8px; background: rgba(148,163,184,.2); border-radius: 999px; overflow: hidden; width: 220px; margin-top: 6px; }
   .prog-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #10b981); border-radius: 999px; transition: width .3s; }
+  .mob-toggle { display: none; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   @media (max-width: 1100px) { .eco-grid, .eco-pillars { grid-template-columns: 1fr 1fr; } }
-  @media (max-width: 860px) { body { flex-direction: column; } aside { width: 100%; height: auto; position: static; flex-direction: row; overflow-x: auto; } .split, .eco-grid, .eco-pillars { grid-template-columns: 1fr; } }
+  @media (max-width: 860px) {
+    body { flex-direction: column; }
+    aside { width: 100%; height: auto; position: sticky; top: 0; z-index: 30; flex-direction: column; border-right: none; border-bottom: 1px solid var(--border); padding: 12px 14px; overflow: visible; }
+    .brand { padding: 0; border-bottom: none; margin-bottom: 0; }
+    .mob-toggle { display: inline-flex; }
+    aside:not(.mob-open) .nav-section, aside:not(.mob-open) .sidebar-foot { display: none; }
+    aside.mob-open .brand { padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+    main { padding: 18px 16px; }
+    .split, .eco-grid, .eco-pillars { grid-template-columns: 1fr; }
+    .search-box { width: 100%; }
+  }
   @media print { aside, .no-print { display: none !important; } body { background: #fff; color: #111; } main { padding: 8px; max-width: 100%; } .card, .eco-dept { border-color: #cbd5e1; background: #fff; color: #111; } .eco-brain { background: #0f172a; color: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style>
 <script>
@@ -231,8 +246,13 @@ export function renderDashboardHtml(opts: {
 <body>
 <aside>
   <div class="brand">
-    <div class="brand-biz" id="brand-biz-name">${biz}</div>
-    <div class="brand-sub" id="brand-sub-text">${escHtml(opts.appName)}</div>
+    <div class="brand-row">
+      <div>
+        <div class="brand-biz" id="brand-biz-name">${biz}</div>
+        <div class="brand-sub" id="brand-sub-text">${escHtml(opts.appName)}</div>
+      </div>
+      <button type="button" class="mob-toggle" id="mob-nav-btn" aria-expanded="false" onclick="toggleMobileNav()">&#9776; Menu</button>
+    </div>
   </div>
   <div class="nav-section" data-section="command">
     <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('command')"><span>Command Center</span><span class="nav-chev" aria-hidden="true">▾</span></button>
@@ -268,13 +288,21 @@ export function renderDashboardHtml(opts: {
     <button type="button" class="nav-group" aria-expanded="true" onclick="toggleNavSection('infra')"><span>Infrastructure</span><span class="nav-chev" aria-hidden="true">▾</span></button>
     <div class="nav-items">
       <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
-      <a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>
-      <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>
+      ${
+        isAdmin
+          ? `<a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>
+      <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>`
+          : ''
+      }
     </div>
   </div>
   <div class="sidebar-foot">
     <div class="user-card">
-      <div class="user-ident tip tip-l" data-tip="${rm.tip} · Click to change password" tabindex="0" role="button" onclick="openPasswordModal()" onkeydown="if(event.key==='Enter'||event.key===' ')openPasswordModal()">
+      ${
+        isRealAdmin
+          ? `<div class="user-ident tip tip-l" data-tip="${rm.tip} · Click to change password" tabindex="0" role="button" onclick="openPasswordModal()" onkeydown="if(event.key==='Enter'||event.key===' ')openPasswordModal()">`
+          : `<div class="user-ident tip tip-l" data-tip="${rm.tip}" style="cursor:default">`
+      }
         <div class="avatar-wrap">
           <div class="avatar-circle" id="sidebar-avatar">${avatarInner}</div>
           <span class="role-emblem" style="background:${rm.bg};color:${rm.fg}" aria-label="${rm.label}">${rm.svg}</span>
@@ -978,7 +1006,7 @@ export function renderDashboardHtml(opts: {
     <div class="form-group"><label>Personalized Pitch (Proof-Backed)</label><textarea id="lead-body" rows="8"></textarea></div>
     <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;align-items:center;">
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" style="display:none">Open Contact Form</a>
+        <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Open Contact Form</a>
         <button class="btn btn-sm btn-ghost" onclick="copyLeadPitch()">Copy Pitch</button>
         <button id="lead-mark-sent-btn" class="btn btn-sm btn-ghost" onclick="markLeadSentManual()" title="Mark as Sent after submitting contact form">Mark Sent (Form)</button>
       </div>
@@ -1264,6 +1292,34 @@ export function renderDashboardHtml(opts: {
 <script>
 const fmt = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const safeUrl = (u) => {
+  const s = String(u ?? '').trim();
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href;
+  } catch {}
+  return '';
+};
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    document.querySelectorAll('.modal-bg.open').forEach(m => m.classList.remove('open'));
+  }
+});
+document.addEventListener('click', (e) => {
+  if (e.target && e.target.classList && e.target.classList.contains('modal-bg') && e.target.classList.contains('open')) {
+    e.target.classList.remove('open');
+  }
+});
+
+function toggleMobileNav() {
+  const aside = document.querySelector('aside');
+  const btn = document.getElementById('mob-nav-btn');
+  if (!aside) return;
+  const open = aside.classList.toggle('mob-open');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
 
 function toast(msg, ok = true) {
   const el = document.getElementById('toast');
@@ -1404,6 +1460,7 @@ window.fetch = async function(...args) {
 
 let APP_BIZ_NAME = ${JSON.stringify(opts.businessName || 'Bootstrap Digital Group')};
 const CAN_VIEW_FINANCE = ${canViewFinance ? 'true' : 'false'};
+const IS_ADMIN = ${isAdmin ? 'true' : 'false'};
 const VALID_TABS = {
   overview: 'Overview',
   ecosystem: 'Ecosystem Map',
@@ -1416,8 +1473,7 @@ const VALID_TABS = {
   team: 'Partners & Team',
   services: 'Services',
   sites: 'Sites & SSL Registry',
-  vault: 'Secret Vault',
-  settings: 'Company Settings',
+  ...(IS_ADMIN ? { vault: 'Secret Vault', settings: 'Company Settings' } : {}),
 };
 
 async function setPreviewRole(role) {
@@ -1503,11 +1559,21 @@ function navTo(name, el, ev) {
 }
 
 function showTab(name, btn, pushUrl = false) {
+  if (!IS_ADMIN && (name === 'vault' || name === 'settings')) {
+    toast('Access restricted: Secret Vault & Company Settings require Admin role.', false);
+    name = 'overview';
+  }
   if (!CAN_VIEW_FINANCE && (name === 'invoices' || name === 'ledger')) {
     toast('Access restricted: Invoices & Financial Ledger require Director or Admin role.', false);
     name = 'overview';
   }
   if (!VALID_TABS[name]) name = 'overview';
+  const asideEl = document.querySelector('aside');
+  if (asideEl && asideEl.classList.contains('mob-open')) {
+    asideEl.classList.remove('mob-open');
+    const mb = document.getElementById('mob-nav-btn');
+    if (mb) mb.setAttribute('aria-expanded', 'false');
+  }
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
@@ -1880,8 +1946,8 @@ function renderClientsTable() {
       '<td><span class="badge b-' + esc(c.status) + '">' + esc(c.status) + '</span></td>' +
       '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(c.payment_method) + '</td><td>' + esc(c.billing_cadence) + '</td>' +
       '<td>' + c.invoice_count + '</td><td>' + fmt(c.open_balance) + '</td>' +
-      '<td><button class="btn btn-sm btn-ghost" onclick="openClientVault(' + c.id + ')">' + (c.secret_count ? (c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's')) : '+ Add') + '</button></td>' +
-      '<td><button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button></td></tr>'
+      '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" onclick="openClientVault(' + c.id + ')">' + (c.secret_count ? (c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
+      '<td>' + (CAN_VIEW_FINANCE ? ('<button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button>') : '<span style="color:var(--muted)">—</span>') + '</td></tr>'
   ).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No clients match these filters.</td></tr>';
 }
 
@@ -1967,7 +2033,7 @@ function renderSitesTable() {
     '<td>' + esc(s.host_provider) + '</td><td>' + esc(s.registrar) + '</td>' +
     '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(s.cdn_provider) + '</span></td>' +
     '<td>' + esc(s.ssl_provider) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(s.uptime_status) + '</span></td>' +
-    '<td><button class="btn btn-sm btn-ghost" onclick="openDomainVault(\\'' + esc(s.domain) + '\\')">' + (s.secret_count ? (s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's')) : '+ Add') + '</button></td></tr>'
+    '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + (s.secret_count ? (s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td></tr>'
   ).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No sites match these filters.</td></tr>';
 }
 
@@ -2111,8 +2177,9 @@ function renderVaultGroups() {
 
   document.getElementById('vault-groups').innerHTML = [...groups.values()].map(g => {
     const trs = g.items.map(it => {
-      const linkHtml = it.login_url && /^https?:\\/\\//i.test(it.login_url)
-        ? ' <a href="' + esc(it.login_url) + '" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-size:11px">&#8599;</a>'
+      const linkHref = safeUrl(it.login_url);
+      const linkHtml = linkHref
+        ? ' <a href="' + esc(linkHref) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;font-size:11px">&#8599;</a>'
         : (it.login_url ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.login_url) + '</div>' : '');
       const domTag = mode === 'client'
         ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.domain === 'client-wide' ? 'Client-wide / Unmanaged portal' : it.domain) + '</div>'
@@ -2349,12 +2416,14 @@ async function loadLeads() {
     if (l.broken_links_count > 0) chips.push('<span class="badge b-unpaid">' + l.broken_links_count + ' Broken Link(s)</span>');
     if (l.ttfb_ms && l.ttfb_ms > 2500) chips.push('<span class="badge b-closed">Slow ' + (l.ttfb_ms / 1000).toFixed(1) + 's</span>');
     const detailTxt = issues.slice(0, 2).map(x => esc(typeof x === 'string' ? x : (x.detail || x.code || ''))).join(' · ');
+    const formHref = safeUrl(l.contact_form_url);
+    const siteHref = safeUrl(l.website_url);
     const contactHtml = l.contact_email
       ? '<div><code>' + esc(l.contact_email) + '</code> ' + (l.mx_valid ? '<span class="badge b-up">MX</span>' : '') + '</div>'
-      : (l.contact_form_url ? '<a href="' + esc(l.contact_form_url) + '" target="_blank" style="color:#60a5fa">Contact Form &#8599;</a>' : '<span style="color:var(--muted)">None</span>');
+      : (formHref ? '<a href="' + esc(formHref) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Contact Form &#8599;</a>' : '<span style="color:var(--muted)">None</span>');
 
     return '<tr>' +
-      '<td><a href="' + esc(l.website_url) + '" target="_blank" style="color:var(--text);text-decoration:none;font-weight:600">' + esc(l.company_name || l.root_domain) + '</a>' +
+      '<td>' + (siteHref ? '<a href="' + esc(siteHref) + '" target="_blank" rel="noopener noreferrer" style="color:var(--text);text-decoration:none;font-weight:600">' + esc(l.company_name || l.root_domain) + '</a>' : '<strong>' + esc(l.company_name || l.root_domain) + '</strong>') +
       '<div style="font-size:11px;color:var(--muted)">' + esc(l.root_domain) + (l.city ? ' · ' + esc(l.city) + (l.state ? ', ' + esc(l.state) : '') : '') + (l.category ? ' · ' + esc(l.category) : '') + '</div></td>' +
       '<td><strong>' + (l.revenue_score || 0) + '</strong>/100</td>' +
       '<td><div style="display:flex;gap:4px;flex-wrap:wrap">' + (chips.join('') || '<span class="badge b-closed">Clean</span>') + '</div>' +
@@ -2382,7 +2451,8 @@ function openLeadModal(id) {
   document.getElementById('lead-subject').value = l.draft_subject || '';
   document.getElementById('lead-body').value = l.draft_body || '';
   const fl = document.getElementById('lead-form-link');
-  if (l.contact_form_url) { fl.href = l.contact_form_url; fl.style.display = 'inline-flex'; }
+  const safeFormUrl = safeUrl(l.contact_form_url);
+  if (safeFormUrl) { fl.href = safeFormUrl; fl.style.display = 'inline-flex'; }
   else { fl.style.display = 'none'; }
   document.getElementById('lead-modal').classList.add('open');
 }
@@ -2886,8 +2956,9 @@ async function saveSettings() {
     document.getElementById('brand-sub-text').textContent = s.tagline || 'Cakeboot v2.0 by BDG';
     document.getElementById('sidebar-user-name').textContent = s.admin_display_name || 'admin';
     const av = document.getElementById('sidebar-avatar');
-    if (s.admin_avatar_url) {
-      av.innerHTML = '<img src="' + esc(s.admin_avatar_url) + '" alt="' + esc(s.admin_display_name || 'admin') + '" />';
+    const avUrl = safeUrl(s.admin_avatar_url);
+    if (avUrl) {
+      av.innerHTML = '<img src="' + esc(avUrl) + '" alt="' + esc(s.admin_display_name || 'admin') + '" />';
     } else {
       av.innerHTML = '<span>' + esc(initialsOf(s.admin_display_name || 'AD')) + '</span>';
     }
@@ -2911,7 +2982,7 @@ async function loadInquiries() {
   document.getElementById('inquiries-body').innerHTML = (d.inquiries || []).map(q =>
     '<tr><td style="white-space:nowrap">' + esc((q.created_at || '').slice(0, 10)) + '</td>' +
     '<td><strong>' + esc(q.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(q.email) + (q.phone ? ' · ' + esc(q.phone) : '') + '</div></td>' +
-    '<td style="max-width:420px;font-size:12px;color:#cbd5e1">' + esc((q.requirement || '').slice(0, 180)) + ((q.requirement || '').length > 180 ? '…' : '') + '</td>' +
+    '<td style="max-width:420px;font-size:12px;color:var(--text-soft)">' + esc((q.requirement || '').slice(0, 180)) + ((q.requirement || '').length > 180 ? '…' : '') + '</td>' +
     '<td><span class="badge b-' + (q.status === 'spam' ? 'unpaid' : q.status === 'reviewed' ? 'up' : 'sent') + '">' + esc(q.status) + '</span></td>' +
     '<td style="display:flex;gap:6px">' +
     (q.status !== 'reviewed' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'reviewed\\')">Reviewed</button>' : '') +
@@ -2939,7 +3010,7 @@ async function loadApplicants() {
     '<tr><td style="white-space:nowrap">' + esc((a.created_at || '').slice(0, 10)) + '</td>' +
     '<td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + (a.mobile ? ' · ' + esc(a.mobile) : '') + '</div></td>' +
     '<td style="font-size:12px">' + esc([a.city, a.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(a.schedule || '') + '</div></td>' +
-    '<td style="max-width:340px;font-size:12px;color:#cbd5e1">' + esc((a.comment || '').slice(0, 140)) + (a.profile_link ? '<div><a href="' + esc(a.profile_link) + '" target="_blank" style="color:#60a5fa">Profile &#8599;</a></div>' : '') + '</td>' +
+    '<td style="max-width:340px;font-size:12px;color:var(--text-soft)">' + esc((a.comment || '').slice(0, 140)) + (safeUrl(a.profile_link) ? '<div><a href="' + esc(safeUrl(a.profile_link)) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Profile &#8599;</a></div>' : '') + '</td>' +
     '<td><span class="badge b-' + (a.status === 'spam' ? 'unpaid' : a.status === 'hired' ? 'up' : 'sent') + '">' + esc(a.status) + '</span></td>' +
     '<td style="display:flex;gap:6px">' +
     (a.status !== 'reviewing' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'reviewing\\')">Review</button>' : '') +
@@ -3053,8 +3124,11 @@ if (isStandaloneOrigin() && window.location.pathname === '/') {
 }
 showTab(_initTab, null, false);
 initNavSectionsForViewport(_initTab);
-if (new URLSearchParams(window.location.search).get('denied') === 'finance') {
+const _denied = new URLSearchParams(window.location.search).get('denied');
+if (_denied === 'finance') {
   toast('Access restricted: Invoices & Financial Ledger require Director or Admin role.', false);
+} else if (_denied === 'admin') {
+  toast('Access restricted: Secret Vault & Company Settings require Admin role.', false);
 }
 </script>
 </body>

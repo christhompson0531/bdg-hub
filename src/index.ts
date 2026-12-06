@@ -16,7 +16,36 @@ type AppEnv = Env & {
 
 const app = new Hono<{ Bindings: AppEnv }>();
 
-app.use('/api/*', cors());
+// Restrict CORS strictly to public health check; authenticated APIs are same-origin or server-to-server Bearer
+app.use('/api/health', cors());
+
+// Global security headers + no-store on sensitive responses
+app.use('*', async (c, next) => {
+  await next();
+  const p = c.req.path;
+  c.res.headers.set('X-Content-Type-Options', 'nosniff');
+  c.res.headers.set('X-Frame-Options', 'DENY');
+  c.res.headers.set('Referrer-Policy', 'no-referrer');
+  c.res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  c.res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  if (p !== '/favicon.svg' && p !== '/favicon.ico') {
+    c.res.headers.set(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    );
+    if (!c.res.headers.has('Cache-Control')) {
+      c.res.headers.set('Cache-Control', 'no-store');
+    }
+  }
+});
+
+app.onError((err, c) => {
+  console.error('Unhandled worker error:', err);
+  if (c.req.path.startsWith('/api/')) {
+    return c.json({ error: 'Internal server error' }, 500);
+  }
+  return c.text('Internal server error', 500);
+});
 
 const APP_ROUTES = [
   'overview',
@@ -518,6 +547,8 @@ app.post('/auth/request-link', async (c) => {
   const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
   const ipKey = `emailreq:${await getAuthRateKey(c.req.raw, fallback || sessionSecret)}`;
   const now = Math.floor(Date.now() / 1000);
+  // Opportunistic cleanup of expired auth tokens (>24h past expiry)
+  await c.env.DB.prepare('DELETE FROM auth_tokens WHERE expires_at < ?').bind(now - 86400).run();
   const rl = await c.env.DB.prepare('SELECT failed_count, last_attempt_at FROM auth_attempts WHERE key = ?')
     .bind(ipKey)
     .first<{ failed_count: number; last_attempt_at: number }>();
@@ -838,7 +869,20 @@ app.use('*', async (c, next) => {
   }
   if (sessionSecret) {
     const cookie = c.req.header('Cookie') || '';
-    if (cookie && (await verifySessionCookie(cookie, sessionSecret))) return next();
+    if (cookie && (await verifySessionCookie(cookie, sessionSecret))) {
+      // If session belongs to a team member email, verify they are still active in D1
+      const parsed = parseSessionParts(cookie);
+      if (parsed && parsed.username.includes('@')) {
+        const activeMember = await c.env.DB.prepare(
+          "SELECT id FROM team_members WHERE LOWER(email) = ? AND status = 'active'"
+        )
+          .bind(parsed.username.toLowerCase())
+          .first<{ id: number }>();
+        if (activeMember) return next();
+      } else {
+        return next();
+      }
+    }
     const loggedOut = /(?:^|;\s*)bdg_logged_out=1(?:;|$)/.test(cookie);
     if (!loggedOut && auth.startsWith('Basic ')) {
       try {
@@ -858,24 +902,52 @@ app.use('*', async (c, next) => {
   return c.redirect(target !== '/' ? `/login?next=${encodeURIComponent(target)}` : '/login');
 });
 
-// Enforce Director-and-above RBAC on Invoices & Financial Ledger (both UI routes & API endpoints)
+// Enforce Role-Based Access Control across Finance (Director+), Admin (Vault, Settings, Team writes), and Operations writes (Director+)
 app.use('*', async (c, next) => {
   const p = c.req.path;
+  const m = c.req.method;
+
+  const isAdminPage = p === '/vault' || p === '/settings';
+  const isAdminApi =
+    p === '/api/vault' ||
+    p.startsWith('/api/vault/') ||
+    p === '/api/settings' ||
+    ((p === '/api/team' || p.startsWith('/api/team/')) && m !== 'GET');
+
+  const isFinancePage = p === '/invoices' || p === '/ledger';
   const isFinanceApi =
     p === '/api/invoices' ||
     p.startsWith('/api/invoices/') ||
     p === '/api/transactions' ||
     p.startsWith('/api/transactions/');
-  const isFinancePage = p === '/invoices' || p === '/ledger';
-  if (!isFinanceApi && !isFinancePage) return next();
+
+  const isDirectorWriteApi =
+    ((p === '/api/clients' || p.startsWith('/api/clients/')) && m !== 'GET') ||
+    ((p === '/api/services' || p.startsWith('/api/services/')) && m !== 'GET') ||
+    (m === 'POST' && (p.endsWith('/send') || p.endsWith('/convert')) && p.startsWith('/api/leads/'));
+
+  if (!isAdminPage && !isAdminApi && !isFinancePage && !isFinanceApi && !isDirectorWriteApi) return next();
 
   const ctx = await resolveRequestRole(c.req.raw, c.env);
-  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) {
-    if (isFinanceApi) {
-      return c.json({ error: 'Access denied: Director or Admin role required for Invoices and Financial Ledger.' }, 403);
+
+  if (isAdminPage || isAdminApi) {
+    if (ctx.effectiveRole !== 'admin') {
+      if (isAdminApi) {
+        return c.json({ error: 'Access denied: Admin role required.' }, 403);
+      }
+      return c.redirect('/overview?denied=admin');
     }
-    return c.redirect('/overview?denied=finance');
   }
+
+  if (isFinancePage || isFinanceApi || isDirectorWriteApi) {
+    if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) {
+      if (isFinanceApi || isDirectorWriteApi) {
+        return c.json({ error: 'Access denied: Director or Admin role required.' }, 403);
+      }
+      return c.redirect('/overview?denied=finance');
+    }
+  }
+
   return next();
 });
 
@@ -955,7 +1027,20 @@ function escapeHtml(s: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHttpUrl(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+  } catch {
+    // invalid URL
+  }
+  return '';
 }
 
 // Protect webhook / external mutation routes when API_TOKEN is configured
@@ -1067,6 +1152,9 @@ app.get('/api/dashboard', async (c) => {
 
 // === Clients ===
 app.get('/api/clients', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const canViewFinance = ROLE_RANK[ctx.effectiveRole] >= ROLE_RANK.director;
+  const isAdmin = ctx.effectiveRole === 'admin';
   const { results } = await c.env.DB.prepare(`
     SELECT c.*,
       (SELECT COUNT(*) FROM invoices i WHERE i.client_id = c.id AND i.is_deleted = 0) AS invoice_count,
@@ -1076,7 +1164,12 @@ app.get('/api/clients', async (c) => {
     FROM clients c
     ORDER BY CASE c.status WHEN 'active' THEN 0 WHEN 'retiring' THEN 1 ELSE 2 END, c.name ASC
   `).all();
-  return c.json({ clients: results });
+  const clients = (results || []).map((row: Record<string, unknown>) => ({
+    ...row,
+    ...(canViewFinance ? {} : { recurring_amount: 0, open_balance: 0, invoice_count: 0 }),
+    ...(isAdmin ? {} : { secret_count: 0 }),
+  }));
+  return c.json({ clients, canViewFinance, isAdmin });
 });
 
 app.post('/api/clients', async (c) => {
@@ -2345,7 +2438,7 @@ app.patch('/api/settings', async (c) => {
       companyName,
       b.legal_name !== undefined ? String(b.legal_name).trim() : null,
       b.tagline !== undefined ? String(b.tagline).trim() : null,
-      b.website !== undefined ? String(b.website).trim() : null,
+      b.website !== undefined ? sanitizeHttpUrl(b.website) : null,
       b.location !== undefined ? String(b.location).trim() : null,
       b.timezone !== undefined ? String(b.timezone).trim() : null,
       b.currency !== undefined ? String(b.currency).trim() : null,
@@ -2359,7 +2452,7 @@ app.patch('/api/settings', async (c) => {
       b.invoice_footer !== undefined ? String(b.invoice_footer).trim() : null,
       b.outreach_daily_cap !== undefined ? Math.max(1, Math.min(300, Number(b.outreach_daily_cap))) : null,
       b.admin_display_name !== undefined ? String(b.admin_display_name).trim() : null,
-      b.admin_avatar_url !== undefined ? String(b.admin_avatar_url).trim() : null
+      b.admin_avatar_url !== undefined ? sanitizeHttpUrl(b.admin_avatar_url) : null
     )
     .run();
   const settings = await getCompanySettings(c.env.DB, c.env);
@@ -2686,7 +2779,7 @@ app.post('/api/vault', async (c) => {
       String(b.customer_group || '').trim(),
       accountLabel,
       cat,
-      String(b.login_url || '').trim(),
+      sanitizeHttpUrl(b.login_url),
       String(b.username || '').trim(),
       passwordEnc,
       notesEnc,
@@ -2768,7 +2861,7 @@ app.patch('/api/vault/:id', async (c) => {
       b.customer_group !== undefined ? String(b.customer_group).trim() : String(existing.customer_group || ''),
       b.account_label !== undefined && String(b.account_label).trim() ? String(b.account_label).trim() : String(existing.account_label),
       cat,
-      b.login_url !== undefined ? String(b.login_url).trim() : String(existing.login_url || ''),
+      b.login_url !== undefined ? sanitizeHttpUrl(b.login_url) : String(existing.login_url || ''),
       b.username !== undefined ? String(b.username).trim() : String(existing.username || ''),
       passwordEnc,
       notesEnc,
