@@ -92,24 +92,21 @@ export function renderDashboardHtml(opts: {
   [data-theme="light"] .alert-warn { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
   [data-theme="light"] .alert-ok { background: #d1fae5; border-color: #10b981; color: #065f46; }
   [data-theme="light"] .btn-ghost:hover { background: #cbd5e1; }
-  .sidebar-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; }
-  .theme-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
-  .theme-label { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
-  .theme-seg { display: inline-flex; align-items: center; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 3px; }
-  .theme-pill { background: transparent; border: none; color: var(--muted); width: 28px; height: 24px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .15s; position: relative; }
-  .theme-pill:hover { color: var(--text); background: var(--surface-2); }
-  .theme-pill.active { background: var(--accent); color: #fff; box-shadow: 0 1px 4px rgba(37,99,235,.35); }
-  .user-card { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
-  .user-ident { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; position: relative; cursor: default; }
+  .sidebar-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); flex-shrink: 0; }
+  .user-card { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
+  .user-ident { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; position: relative; cursor: default; }
   .avatar-wrap { position: relative; width: 34px; height: 34px; flex-shrink: 0; }
   .avatar-circle { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, #2563eb, #7c3aed); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1.5px solid var(--border); letter-spacing: .03em; }
   .avatar-circle img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .role-emblem { position: absolute; right: -3px; bottom: -2px; width: 17px; height: 17px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.35); }
-  .user-meta { min-width: 0; flex: 1; }
-  .user-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
-  .user-role-sub { font-size: 10.5px; color: var(--muted); display: flex; align-items: center; gap: 4px; margin-top: 1px; }
-  .logout-icon { width: 30px; height: 30px; border-radius: 8px; border: 1px solid transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; flex-shrink: 0; transition: all .15s; position: relative; }
-  .logout-icon:hover { background: rgba(239,68,68,.14); color: var(--red); border-color: rgba(239,68,68,.3); }
+  .user-card .avatar-wrap, .user-card .avatar-circle { width: 28px; height: 28px; font-size: 10.5px; }
+  .user-card .role-emblem { width: 14px; height: 14px; right: -3px; bottom: -2px; }
+  .user-card .role-emblem svg { width: 8px; height: 8px; }
+  .user-name { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .foot-actions { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+  .foot-btn { width: 27px; height: 27px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; cursor: pointer; flex-shrink: 0; transition: all .15s; position: relative; }
+  .foot-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+  .foot-btn.logout-btn:hover { background: rgba(239,68,68,.14); color: var(--red); border-color: rgba(239,68,68,.3); }
   .tip { position: relative; }
   .tip::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); padding: 5px 9px; border-radius: 7px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; font-size: 11px; font-weight: 500; line-height: 1.35; white-space: normal; width: max-content; max-width: 215px; pointer-events: none; opacity: 0; transform: translateY(3px); transition: opacity .12s ease, transform .12s ease; z-index: 60; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
   .tip-l::after { left: 0; }
@@ -227,34 +224,20 @@ export function renderDashboardHtml(opts: {
   <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
   <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>
   <div class="sidebar-foot">
-    <div class="theme-row">
-      <span class="theme-label">Theme</span>
-      <div class="theme-seg" role="group" aria-label="Color theme">
-        <button class="theme-pill tip tip-c" id="th-system" onclick="setTheme('system')" data-tip="Auto · Follow OS theme" aria-label="Auto (Follow OS theme)">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-        </button>
-        <button class="theme-pill tip tip-c" id="th-light" onclick="setTheme('light')" data-tip="Light mode" aria-label="Light mode">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-        </button>
-        <button class="theme-pill tip tip-r" id="th-dark" onclick="setTheme('dark')" data-tip="Dark mode" aria-label="Dark mode">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-        </button>
-      </div>
-    </div>
     <div class="user-card">
       <div class="user-ident tip tip-l" data-tip="${rm.tip}" tabindex="0">
         <div class="avatar-wrap">
           <div class="avatar-circle" id="sidebar-avatar">${avatarInner}</div>
           <span class="role-emblem" style="background:${rm.bg};color:${rm.fg}" aria-label="${rm.label}">${rm.svg}</span>
         </div>
-        <div class="user-meta">
-          <div class="user-name" id="sidebar-user-name">${user}</div>
-          <div class="user-role-sub">${rm.label}</div>
-        </div>
+        <div class="user-name" id="sidebar-user-name">${user}</div>
       </div>
-      <a class="logout-icon tip tip-r" href="/logout" data-tip="Sign out" aria-label="Sign out">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-      </a>
+      <div class="foot-actions">
+        <button class="foot-btn tip tip-r" id="theme-cycle-btn" onclick="cycleTheme()" data-tip="Theme: Auto (OS) · Click for Light" aria-label="Switch color theme"></button>
+        <a class="foot-btn logout-btn tip tip-r" href="/logout" data-tip="Sign out" aria-label="Sign out">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        </a>
+      </div>
     </div>
   </div>
 </aside>
@@ -1923,14 +1906,32 @@ async function setAppStatus(id, status) {
   loadApplicants();
 }
 
+const THEME_ICONS = {
+  system: {
+    tip: 'Theme: Auto (OS) · Click for Light',
+    svg: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+  },
+  light: {
+    tip: 'Theme: Light · Click for Dark',
+    svg: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  },
+  dark: {
+    tip: 'Theme: Dark · Click for Auto (OS)',
+    svg: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+  },
+};
+
 function applyTheme(mode) {
   const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   const eff = mode === 'system' ? (sysDark ? 'dark' : 'light') : mode;
   document.documentElement.setAttribute('data-theme', eff);
-  ['system', 'light', 'dark'].forEach(k => {
-    const el = document.getElementById('th-' + k);
-    if (el) el.classList.toggle('active', k === mode);
-  });
+  const btn = document.getElementById('theme-cycle-btn');
+  const meta = THEME_ICONS[mode] || THEME_ICONS.system;
+  if (btn) {
+    btn.innerHTML = meta.svg;
+    btn.setAttribute('data-tip', meta.tip);
+    btn.setAttribute('aria-label', meta.tip);
+  }
   if (lastEcoData) {
     document.getElementById('eco-svg-container').innerHTML = renderFlowSvg(lastEcoData.liveTelemetry || {}, lastEcoData.autonomy || {});
   }
@@ -1939,6 +1940,12 @@ function applyTheme(mode) {
 function setTheme(mode) {
   localStorage.setItem('bdg_theme', mode);
   applyTheme(mode);
+}
+
+function cycleTheme() {
+  const cur = localStorage.getItem('bdg_theme') || 'system';
+  const next = cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system';
+  setTheme(next);
 }
 
 if (window.matchMedia) {
