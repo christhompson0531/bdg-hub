@@ -132,8 +132,10 @@ export function renderDashboardHtml(opts: {
   .tip-l::after { left: 0; }
   .tip-c::after { left: 50%; transform: translate(-50%, 3px); }
   .tip-r::after { right: 0; }
+  .tip-side::after { bottom: auto; top: 50%; right: calc(100% + 8px); left: auto; transform: translate(3px, -50%); max-width: 210px; }
   .tip:hover::after, .tip:focus-visible::after { visibility: visible; opacity: 1; transform: translateY(0); }
   .tip-c:hover::after, .tip-c:focus-visible::after { transform: translate(-50%, 0); }
+  .tip-side:hover::after, .tip-side:focus-visible::after { transform: translate(0, -50%); }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
   aside { width: 248px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; position: sticky; top: 0; height: 100vh; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
@@ -190,6 +192,8 @@ export function renderDashboardHtml(opts: {
   .b-archived, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
   .status-select { padding: 4px 8px; font-size: 12px; font-weight: 600; border-radius: 999px; cursor: pointer; }
   .btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
+  .btn-locked { opacity: 0.42; cursor: not-allowed; }
+  .btn-locked:hover { background: var(--surface-2); opacity: 0.58; }
   .b-revenue { background: rgba(16,185,129,.15); color: #34d399; }
   .btn { background: var(--accent); color: white; border: none; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
   .btn:hover { background: var(--accent-hover); }
@@ -2034,8 +2038,7 @@ async function loadInvoices() {
     const optsHtml = statuses.map(s =>
       '<option value="' + s + '"' + (inv.status === s ? ' selected' : '') + '>' + s.charAt(0).toUpperCase() + s.slice(1) + '</option>'
     ).join('');
-    const isSentAlready = inv.status === 'invoiced' || inv.status === 'paid' || Boolean(inv.sent_at);
-    const sendLabel = inv.status === 'paid' ? 'Send Receipt' : (isSentAlready ? 'Resend' : 'Send');
+    const canSend = inv.status === 'closed';
     return '<tr><td style="white-space:nowrap">' + esc(inv.invoice_date) + '</td><td><code>' + esc(inv.invoice_no) + '</code></td><td><strong>' + esc(inv.client_name) + '</strong></td>' +
       '<td>' + fmt(inv.payable_amount) + '</td>' +
       '<td><select class="status-select b-' + esc(inv.status) + '" onchange="updateInvoiceStatus(' + inv.id + ', this.value)">' + optsHtml + '</select></td>' +
@@ -2043,7 +2046,9 @@ async function loadInvoices() {
       '<button class="btn btn-sm btn-ghost" onclick="openViewInvoiceModal(' + inv.id + ')">View</button>' +
       '<button class="btn btn-sm btn-ghost" onclick="openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
       '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf?download=1" title="Download PDF">Download</a>' +
-      '<button class="btn btn-sm ' + (isSentAlready ? 'btn-ghost' : 'btn-green') + '" onclick="openSendModal(' + inv.id + ')">' + sendLabel + '</button>' +
+      (canSend
+        ? '<button class="btn btn-sm btn-green" onclick="openSendModal(' + inv.id + ')">Send</button>'
+        : '<button type="button" class="btn btn-sm btn-ghost btn-locked tip tip-side" aria-disabled="true" data-tip="Only Closed invoices are qualified to send" onclick="toast(\\'Only Closed invoices are qualified to send. Change status to Closed first.\\', false)">Send</button>') +
       (inv.share_token ? '<button class="btn btn-sm btn-ghost" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)" title="Copy Cloudflare invoice share link">Copy Link</button>' : '') +
       (inv.status !== 'paid' ? '<button class="btn btn-sm btn-ghost" onclick="markPaid(' + inv.id + ')">Mark Paid</button>' : '') +
       '<button class="btn btn-sm btn-ghost" style="color:var(--red)" data-no="' + esc(inv.invoice_no) + '" onclick="deleteInvoice(' + inv.id + ', this.dataset.no)">Delete</button>' +
@@ -2190,7 +2195,9 @@ async function openViewInvoiceModal(id) {
     '<a class="btn btn-sm" href="/api/invoices/' + inv.id + '/pdf?download=1">Download PDF</a>' +
     (inv.share_token ? '<button type="button" class="btn btn-sm btn-ghost" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)">Copy Link</button>' : '') +
     '<button type="button" class="btn btn-sm btn-ghost" onclick="closeModal(\\'view-invoice-modal\\');openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
-    '<button type="button" class="btn btn-sm btn-green" onclick="closeModal(\\'view-invoice-modal\\');openSendModal(' + inv.id + ')">' + (inv.status === 'paid' ? 'Send Receipt via Brevo' : (inv.sent_at ? 'Resend via Brevo' : 'Send via Brevo')) + '</button>';
+    (inv.status === 'closed'
+      ? '<button type="button" class="btn btn-sm btn-green" onclick="closeModal(\\'view-invoice-modal\\');openSendModal(' + inv.id + ')">Send via Brevo</button>'
+      : '<button type="button" class="btn btn-sm btn-ghost btn-locked tip tip-c" aria-disabled="true" data-tip="Only Closed invoices are qualified to send" onclick="toast(\\'Only Closed invoices are qualified to send. Change status to Closed first.\\', false)">Send via Brevo</button>');
   document.getElementById('view-invoice-modal').classList.add('open');
 }
 

@@ -2093,6 +2093,9 @@ app.post('/api/invoices/:id/send', async (c) => {
     .bind(id)
     .first<PdfInvoiceRecord & { billing_email: string; billing_cc: string }>();
   if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
+  if (invoice.status !== 'closed') {
+    return c.json({ error: 'Only Closed invoices are qualified to send via Brevo.' }, 400);
+  }
 
   const { results: items } = await c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
     .bind(id)
@@ -2183,14 +2186,13 @@ app.post('/api/invoices/:id/send', async (c) => {
     return c.json({ error: respData.message || `Brevo returned HTTP ${resp.status}` }, 502);
   }
 
-  const nextStatus = invoice.status === 'paid' ? 'paid' : 'invoiced';
   await c.env.DB.prepare(
-    `UPDATE invoices SET status = ?, sent_at = datetime('now'), sent_to = ?, brevo_message_id = ?, updated_at = datetime('now') WHERE id = ?`
+    `UPDATE invoices SET status = 'invoiced', sent_at = datetime('now'), sent_to = ?, brevo_message_id = ?, updated_at = datetime('now') WHERE id = ?`
   )
-    .bind(nextStatus, sentToStr, respData.messageId || '', id)
+    .bind(sentToStr, respData.messageId || '', id)
     .run();
 
-  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode, status: nextStatus, shareToken, shareUrl });
+  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode, status: 'invoiced', shareToken, shareUrl });
 });
 
 // === Financial Ledger (NEEDs 5, 9, 10) ===
