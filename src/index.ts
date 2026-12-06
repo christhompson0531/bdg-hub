@@ -2547,11 +2547,23 @@ app.post('/api/team', async (c) => {
   const b = await c.req.json<Record<string, unknown>>();
   const name = String(b.name || '').trim();
   if (!name) return c.json({ error: 'Name is required' }, 400);
+  const email = String(b.email || '').trim().toLowerCase();
+  if (email) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return c.json({ error: 'Please enter a valid email address.' }, 400);
+    }
+    const dup = await c.env.DB.prepare('SELECT id, name FROM team_members WHERE LOWER(TRIM(email)) = ?')
+      .bind(email)
+      .first<{ id: number; name: string }>();
+    if (dup) {
+      return c.json({ error: `Email "${email}" is already assigned to ${dup.name}. Each team member must have a unique email.` }, 409);
+    }
+  }
   const role = ['admin', 'director', 'partner', 'associate', 'candidate'].includes(String(b.role)) ? String(b.role) : 'associate';
   const res = await c.env.DB.prepare(
     `INSERT INTO team_members (role, name, email, mobile, city, state, profile_link, notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
   )
-    .bind(role, name, String(b.email || ''), String(b.mobile || ''), String(b.city || ''), String(b.state || ''), sanitizeHttpUrl(b.profile_link), String(b.notes || ''))
+    .bind(role, name, email, String(b.mobile || ''), String(b.city || ''), String(b.state || ''), sanitizeHttpUrl(b.profile_link), String(b.notes || ''))
     .run();
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'team.create', target: `${name} (${role})` });
@@ -2561,6 +2573,24 @@ app.post('/api/team', async (c) => {
 app.patch('/api/team/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const b = await c.req.json<Record<string, unknown>>();
+  let nextEmail: string | null = null;
+  if (b.email !== undefined) {
+    nextEmail = String(b.email || '').trim().toLowerCase();
+    if (nextEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+        return c.json({ error: 'Please enter a valid email address.' }, 400);
+      }
+      const dup = await c.env.DB.prepare('SELECT id, name FROM team_members WHERE LOWER(TRIM(email)) = ? AND id != ?')
+        .bind(nextEmail, id)
+        .first<{ id: number; name: string }>();
+      if (dup) {
+        return c.json({ error: `Email "${nextEmail}" is already assigned to ${dup.name}. Each team member must have a unique email.` }, 409);
+      }
+    }
+  }
+  const nextRole =
+    b.role && ['admin', 'director', 'partner', 'associate', 'candidate'].includes(String(b.role)) ? String(b.role) : null;
+  const nextStatus = b.status && ['active', 'inactive'].includes(String(b.status)) ? String(b.status) : null;
   await c.env.DB.prepare(
     `UPDATE team_members SET
       name = COALESCE(NULLIF(?, ''), name),
@@ -2574,12 +2604,12 @@ app.patch('/api/team/:id', async (c) => {
   )
     .bind(
       b.name !== undefined ? String(b.name).trim() : null,
-      b.role ? String(b.role) : null,
-      b.email !== undefined ? String(b.email) : null,
+      nextRole,
+      nextEmail,
       b.mobile !== undefined ? String(b.mobile) : null,
       b.city !== undefined ? String(b.city) : null,
       b.state !== undefined ? String(b.state) : null,
-      b.status ? String(b.status) : null,
+      nextStatus,
       id
     )
     .run();
@@ -2589,7 +2619,7 @@ app.patch('/api/team/:id', async (c) => {
     role: ctx.actualRole,
     action: 'team.update',
     target: `team#${id}`,
-    details: [b.role ? `role=${b.role}` : '', b.status ? `status=${b.status}` : ''].filter(Boolean).join(', '),
+    details: [nextRole ? `role=${nextRole}` : '', nextStatus ? `status=${nextStatus}` : ''].filter(Boolean).join(', '),
   });
   return c.json({ ok: true, id });
 });

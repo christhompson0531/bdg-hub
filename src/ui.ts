@@ -1122,13 +1122,14 @@ export function renderDashboardHtml(opts: {
 <div class="modal-bg" id="team-modal">
   <div class="modal">
     <h2 style="font-size:18px;margin-bottom:14px;" id="team-modal-title">Add Team Member</h2>
+    <div id="tm-err" class="alert alert-warn" style="display:none"></div>
     <input type="hidden" id="tm-id" />
     <div class="split">
       <div class="form-group"><label>Full Name</label><input id="tm-name" /></div>
       <div class="form-group"><label>Role</label><select id="tm-role"><option value="partner">Partner</option><option value="associate">Associate</option><option value="director">Director</option><option value="admin">Admin</option></select></div>
     </div>
     <div class="split">
-      <div class="form-group"><label>Email</label><input id="tm-email" /></div>
+      <div class="form-group"><label>Email (must be unique)</label><input type="email" id="tm-email" /></div>
       <div class="form-group"><label>Phone</label><input id="tm-mobile" /></div>
     </div>
     <div class="split">
@@ -2998,6 +2999,8 @@ async function loadTeam() {
 
 function openTeamModal(id) {
   const m = id ? teamCache[id] : null;
+  const errEl = document.getElementById('tm-err');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
   document.getElementById('team-modal-title').textContent = m ? 'Edit Team Member' : 'Add Team Member';
   document.getElementById('tm-id').value = m ? m.id : '';
   document.getElementById('tm-name').value = m ? m.name : '';
@@ -3012,13 +3015,15 @@ function openTeamModal(id) {
 
 async function submitTeam() {
   const id = document.getElementById('tm-id').value;
+  const errEl = document.getElementById('tm-err');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
   const payload = {
-    name: document.getElementById('tm-name').value,
+    name: document.getElementById('tm-name').value.trim(),
     role: document.getElementById('tm-role').value,
-    email: document.getElementById('tm-email').value,
-    mobile: document.getElementById('tm-mobile').value,
-    city: document.getElementById('tm-city').value,
-    state: document.getElementById('tm-state').value,
+    email: document.getElementById('tm-email').value.trim(),
+    mobile: document.getElementById('tm-mobile').value.trim(),
+    city: document.getElementById('tm-city').value.trim(),
+    state: document.getElementById('tm-state').value.trim(),
     status: document.getElementById('tm-status').value,
   };
   const res = await fetch(id ? ('/api/team/' + id) : '/api/team', {
@@ -3026,13 +3031,18 @@ async function submitTeam() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  closeModal('team-modal');
+  const d = await res.json().catch(() => ({}));
   if (res.ok) {
+    closeModal('team-modal');
     toast(id ? 'Member updated!' : 'Member added!');
     loadTeam();
     if (document.getElementById('tab-employees').classList.contains('active')) loadEmployees();
+  } else {
+    const msg = d.error || 'Failed to save member';
+    if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+    toast(msg, false);
+    if (res.status === 409) document.getElementById('tm-email').focus();
   }
-  else toast('Failed to save member', false);
 }
 
 let lastEmpData = null;
