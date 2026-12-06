@@ -333,6 +333,14 @@ export function renderDashboardHtml(opts: {
 
 <main>
   ${
+    opts.stagingMode
+      ? `<div class="alert alert-warn no-print" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <span><strong>STAGING ENVIRONMENT</strong> — Isolated demo data only. All outbound emails (invoices &amp; outreach) are locked and redirected ONLY to <code>${escHtml(opts.stagingTestEmail)}</code> and will never be sent to real clients or leads.</span>
+          <a class="btn btn-sm btn-ghost" href="https://cakeboot.bootstrapdigitalgroup.com" target="_blank" rel="noopener noreferrer">Open Production &#8599;</a>
+        </div>`
+      : ''
+  }
+  ${
     opts.isPreview
       ? `<div class="alert alert-warn no-print" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
           <span><strong>Role Preview Active:</strong> Viewing as <strong>${escHtml(rm.label)}</strong>${canViewFinance ? '' : ' (Invoices &amp; Financial Ledger restricted)'}.</span>
@@ -1060,9 +1068,9 @@ export function renderDashboardHtml(opts: {
   <div class="modal">
     <h2 style="font-size:18px;margin-bottom:12px;" id="send-modal-title">Send Invoice PDF via Brevo</h2>
     <div class="alert alert-warn">
-      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
-        <input type="checkbox" id="send-test-mode" ${opts.stagingMode ? 'checked' : ''} />
-        <span><strong>Staging Test Mode:</strong> Override recipients and send ONLY to <code>${opts.stagingTestEmail}</code></span>
+      <label style="display:flex;gap:8px;align-items:center;cursor:${opts.stagingMode ? 'not-allowed' : 'pointer'};">
+        <input type="checkbox" id="send-test-mode" ${opts.stagingMode ? 'checked disabled' : ''} />
+        <span><strong>${opts.stagingMode ? 'Staging Mode (Locked):' : 'Test Mode:'}</strong> Override recipients and send ONLY to <code>${escHtml(opts.stagingTestEmail)}</code>${opts.stagingMode ? ' (cannot be disabled on staging)' : ''}</span>
       </label>
     </div>
     <input type="hidden" id="send-inv-id" />
@@ -1086,9 +1094,9 @@ export function renderDashboardHtml(opts: {
     <h2 style="font-size:18px;margin-bottom:8px;" id="lead-modal-title">Review &amp; Send Outreach</h2>
     <div id="lead-modal-bugs" style="margin-bottom:12px;font-size:12px;color:var(--muted);"></div>
     <div class="alert alert-warn">
-      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
-        <input type="checkbox" id="lead-test-mode" ${opts.stagingMode ? 'checked' : ''} />
-        <span><strong>Outreach Test Mode:</strong> Send ONLY to <code>${opts.stagingTestEmail}</code> first to preview formatting. Uncheck to send live.</span>
+      <label style="display:flex;gap:8px;align-items:center;cursor:${opts.stagingMode ? 'not-allowed' : 'pointer'};">
+        <input type="checkbox" id="lead-test-mode" ${opts.stagingMode ? 'checked disabled' : ''} />
+        <span><strong>${opts.stagingMode ? 'Staging Mode (Locked):' : 'Outreach Test Mode:'}</strong> Send ONLY to <code>${escHtml(opts.stagingTestEmail)}</code>${opts.stagingMode ? ' (cannot be disabled on staging).' : ' first to preview formatting. Uncheck to send live.'}</span>
       </label>
     </div>
     <input type="hidden" id="lead-id" />
@@ -2026,7 +2034,8 @@ async function loadInvoices() {
     const optsHtml = statuses.map(s =>
       '<option value="' + s + '"' + (inv.status === s ? ' selected' : '') + '>' + s.charAt(0).toUpperCase() + s.slice(1) + '</option>'
     ).join('');
-    const canSend = inv.status === 'closed';
+    const isSentAlready = inv.status === 'invoiced' || inv.status === 'paid' || Boolean(inv.sent_at);
+    const sendLabel = inv.status === 'paid' ? 'Send Receipt' : (isSentAlready ? 'Resend' : 'Send');
     return '<tr><td style="white-space:nowrap">' + esc(inv.invoice_date) + '</td><td><code>' + esc(inv.invoice_no) + '</code></td><td><strong>' + esc(inv.client_name) + '</strong></td>' +
       '<td>' + fmt(inv.payable_amount) + '</td>' +
       '<td><select class="status-select b-' + esc(inv.status) + '" onchange="updateInvoiceStatus(' + inv.id + ', this.value)">' + optsHtml + '</select></td>' +
@@ -2034,9 +2043,7 @@ async function loadInvoices() {
       '<button class="btn btn-sm btn-ghost" onclick="openViewInvoiceModal(' + inv.id + ')">View</button>' +
       '<button class="btn btn-sm btn-ghost" onclick="openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
       '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf?download=1" title="Download PDF">Download</a>' +
-      (canSend
-        ? '<button class="btn btn-sm btn-green" onclick="openSendModal(' + inv.id + ')">Send</button>'
-        : '<button class="btn btn-sm btn-ghost" disabled title="Set status to Closed before sending via Brevo">Send</button>') +
+      '<button class="btn btn-sm ' + (isSentAlready ? 'btn-ghost' : 'btn-green') + '" onclick="openSendModal(' + inv.id + ')">' + sendLabel + '</button>' +
       (inv.share_token ? '<button class="btn btn-sm btn-ghost" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)" title="Copy Cloudflare invoice share link">Copy Link</button>' : '') +
       (inv.status !== 'paid' ? '<button class="btn btn-sm btn-ghost" onclick="markPaid(' + inv.id + ')">Mark Paid</button>' : '') +
       '<button class="btn btn-sm btn-ghost" style="color:var(--red)" data-no="' + esc(inv.invoice_no) + '" onclick="deleteInvoice(' + inv.id + ', this.dataset.no)">Delete</button>' +
@@ -2183,7 +2190,7 @@ async function openViewInvoiceModal(id) {
     '<a class="btn btn-sm" href="/api/invoices/' + inv.id + '/pdf?download=1">Download PDF</a>' +
     (inv.share_token ? '<button type="button" class="btn btn-sm btn-ghost" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)">Copy Link</button>' : '') +
     '<button type="button" class="btn btn-sm btn-ghost" onclick="closeModal(\\'view-invoice-modal\\');openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
-    (inv.status === 'closed' ? '<button type="button" class="btn btn-sm btn-green" onclick="closeModal(\\'view-invoice-modal\\');openSendModal(' + inv.id + ')">Send via Brevo</button>' : '');
+    '<button type="button" class="btn btn-sm btn-green" onclick="closeModal(\\'view-invoice-modal\\');openSendModal(' + inv.id + ')">' + (inv.status === 'paid' ? 'Send Receipt via Brevo' : (inv.sent_at ? 'Resend via Brevo' : 'Send via Brevo')) + '</button>';
   document.getElementById('view-invoice-modal').classList.add('open');
 }
 

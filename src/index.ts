@@ -529,7 +529,12 @@ app.get('/login', async (c) => {
     banner = `<div class="err">Invalid username or password.${extra}</div>`;
   }
 
-  const bodyHtml = `${banner}
+  const stagingBanner =
+    c.env.STAGING_MODE === 'true'
+      ? `<div style="background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.45);color:#f59e0b;padding:10px 12px;border-radius:8px;font-size:12px;margin-bottom:14px;line-height:1.45"><strong>STAGING ENVIRONMENT</strong> — Isolated demo data only. All outbound emails are redirected strictly to <code>${escapeHtml(c.env.STAGING_TEST_EMAIL || 'staging test inbox')}</code>.</div>`
+      : '';
+
+  const bodyHtml = `${stagingBanner}${banner}
 <div id="pane-password"${mode !== 'password' ? ' class="hidden"' : ''}>
   <form method="POST" action="/login">
     <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
@@ -2083,20 +2088,18 @@ app.post('/api/invoices/:id/send', async (c) => {
 
   const invoice = await c.env.DB.prepare(
     `SELECT i.*, c.name AS client_name, c.billing_email, c.billing_cc
-     FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = ?`
+     FROM invoices i JOIN clients c ON c.id = i.client_id WHERE i.id = ? AND i.is_deleted = 0`
   )
     .bind(id)
     .first<PdfInvoiceRecord & { billing_email: string; billing_cc: string }>();
   if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
-  if (invoice.status !== 'closed') {
-    return c.json({ error: 'Invoice must be in "closed" status before sending via Brevo.' }, 400);
-  }
 
   const { results: items } = await c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
     .bind(id)
     .all<PdfInvoiceItem>();
 
-  const isTestMode = body.test_mode !== undefined ? Boolean(body.test_mode) : c.env.STAGING_MODE === 'true';
+  const isStaging = c.env.STAGING_MODE === 'true';
+  const isTestMode = isStaging ? true : Boolean(body.test_mode);
   const testEmail = c.env.STAGING_TEST_EMAIL || 'test@example.com';
   const toList = isTestMode ? [{ email: testEmail }] : parseEmailList(body.to_emails || invoice.billing_email);
   const ccList = isTestMode ? [] : parseEmailList(body.cc_emails ?? invoice.billing_cc);
@@ -2180,13 +2183,14 @@ app.post('/api/invoices/:id/send', async (c) => {
     return c.json({ error: respData.message || `Brevo returned HTTP ${resp.status}` }, 502);
   }
 
+  const nextStatus = invoice.status === 'paid' ? 'paid' : 'invoiced';
   await c.env.DB.prepare(
-    `UPDATE invoices SET status = 'invoiced', sent_at = datetime('now'), sent_to = ?, brevo_message_id = ?, updated_at = datetime('now') WHERE id = ?`
+    `UPDATE invoices SET status = ?, sent_at = datetime('now'), sent_to = ?, brevo_message_id = ?, updated_at = datetime('now') WHERE id = ?`
   )
-    .bind(sentToStr, respData.messageId || '', id)
+    .bind(nextStatus, sentToStr, respData.messageId || '', id)
     .run();
 
-  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode, status: 'invoiced', shareToken, shareUrl });
+  return c.json({ ok: true, messageId: respData.messageId || '', sentTo: sentToStr, testMode: isTestMode, status: nextStatus, shareToken, shareUrl });
 });
 
 // === Financial Ledger (NEEDs 5, 9, 10) ===
@@ -2745,7 +2749,8 @@ app.post('/api/leads/:id/send', async (c) => {
   if (lead.status === 'do_not_contact') return c.json({ error: 'Lead is on Do Not Contact list.' }, 400);
 
   const body = await c.req.json<{ to_email?: string; subject?: string; message?: string; test_mode?: boolean }>();
-  const isTestMode = body.test_mode !== undefined ? Boolean(body.test_mode) : c.env.STAGING_MODE === 'true';
+  const isStaging = c.env.STAGING_MODE === 'true';
+  const isTestMode = isStaging ? true : Boolean(body.test_mode);
   const testEmail = c.env.STAGING_TEST_EMAIL || 'test@example.com';
   const targetEmail = (body.to_email || String(lead.contact_email || '')).trim();
   if (!isTestMode && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
