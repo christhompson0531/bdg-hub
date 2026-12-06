@@ -50,9 +50,18 @@ function money(n: number): string {
   return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+export interface PdfCompanyInfo {
+  company_name?: string;
+  location?: string;
+  billing_email?: string;
+  phone?: string;
+  invoice_footer?: string;
+}
+
 export async function generateInvoicePdf(
   invoice: PdfInvoiceRecord,
-  items: PdfInvoiceItem[]
+  items: PdfInvoiceItem[],
+  company?: PdfCompanyInfo
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   let page = pdfDoc.addPage([612, 792]); // US Letter
@@ -68,13 +77,22 @@ export async function generateInvoicePdf(
 
   let y = 742;
 
-  // Header Banner
+  // Header Banner (pulled dynamically from company_settings)
+  const bizName = (company?.company_name || 'Bootstrap Digital Group').toUpperCase();
+  const locLines = wrapText(company?.location || '1043 Garland Ave, Unit C #698, San Jose, CA 95126-3159', 38).slice(0, 2);
+  const contactLine = [company?.billing_email || 'info@bootstrapdigitalgroup.com', company?.phone || ''].filter(Boolean).join(' | ');
   page.drawText('INVOICE', { x: 48, y, size: 24, font: bold, color: dark });
-  page.drawText('BOOTSTRAP DIGITAL GROUP', { x: 350, y: y + 6, size: 12, font: bold, color: accent });
-  page.drawText('1043 Garland Ave, Unit C #698', { x: 350, y: y - 9, size: 9, font, color: muted });
-  page.drawText('San Jose, CA 95126 | info@bootstrapdigitalgroup.com', { x: 350, y: y - 22, size: 9, font, color: muted });
+  page.drawText(bizName, { x: 340, y: y + 8, size: 11.5, font: bold, color: accent });
+  let hdrY = y - 6;
+  for (const ll of locLines) {
+    page.drawText(ll, { x: 340, y: hdrY, size: 8.5, font, color: muted });
+    hdrY -= 11;
+  }
+  if (contactLine) {
+    page.drawText(contactLine, { x: 340, y: hdrY, size: 8.5, font, color: muted });
+  }
 
-  y -= 44;
+  y -= 48;
 
   // Invoice Meta Bar
   page.drawRectangle({ x: 48, y: y - 6, width: 516, height: 26, color: dark });
@@ -139,9 +157,10 @@ export async function generateInvoicePdf(
   y -= 22;
 
   // Notes & Totals
-  if (invoice.remark) {
+  const notesText = invoice.remark || company?.invoice_footer || '';
+  if (notesText) {
     page.drawText('NOTES & PAYMENT INSTRUCTIONS', { x: 48, y, size: 8, font: bold, color: muted });
-    const noteLines = wrapText(invoice.remark, 50).slice(0, 8);
+    const noteLines = wrapText(notesText, 50).slice(0, 8);
     noteLines.forEach((nl, ni) => {
       page.drawText(nl, { x: 48, y: y - 14 - ni * 12, size: 8.5, font, color: dark });
     });

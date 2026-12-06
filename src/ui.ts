@@ -8,6 +8,7 @@ export function renderDashboardHtml(opts: {
   avatarUrl?: string;
   stagingMode: boolean;
   stagingTestEmail: string;
+  cspNonce?: string;
 }): string {
   const canViewFinance = opts.role === 'admin' || opts.role === 'director';
   const isAdmin = opts.role === 'admin';
@@ -64,6 +65,7 @@ export function renderDashboardHtml(opts: {
   const avatarInner = safeAvatar
     ? `<img src="${escHtml(safeAvatar)}" alt="${user}" />`
     : `<span>${initials}</span>`;
+  const nonceAttr = opts.cspNonce ? ` nonce="${escHtml(opts.cspNonce)}"` : '';
   const currentYear = String(new Date().getFullYear());
   const monthOptionsHtml = `<option value="all">All Months</option>
           <option value="01">January</option><option value="02">February</option><option value="03">March</option>
@@ -218,6 +220,9 @@ export function renderDashboardHtml(opts: {
   .term-box { background: var(--term-bg); border: 1px solid var(--term-border); border-radius: 12px; padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65; color: var(--term-fg); }
   .prog-bar { height: 8px; background: rgba(148,163,184,.2); border-radius: 999px; overflow: hidden; width: 220px; margin-top: 6px; }
   .prog-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #10b981); border-radius: 999px; transition: width .3s; }
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  .pager-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+  .pager select { padding: 4px 8px; font-size: 12px; }
   .mob-toggle { display: none; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
   .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   @media (max-width: 1100px) { .eco-grid, .eco-pillars { grid-template-columns: 1fr 1fr; } }
@@ -234,7 +239,7 @@ export function renderDashboardHtml(opts: {
   }
   @media print { aside, .no-print { display: none !important; } body { background: #fff; color: #111; } main { padding: 8px; max-width: 100%; } .card, .eco-dept { border-color: #cbd5e1; background: #fff; color: #111; } .eco-brain { background: #0f172a; color: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style>
-<script>
+<script${nonceAttr}>
 (function(){
   const saved = localStorage.getItem('bdg_theme') || 'system';
   const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -311,9 +316,11 @@ export function renderDashboardHtml(opts: {
       </div>
       <div class="foot-actions">
         <button class="foot-btn tip tip-r" id="theme-cycle-btn" onclick="cycleTheme()" data-tip="Theme: Auto (OS) · Click for Light" aria-label="Switch color theme"></button>
-        <a class="foot-btn logout-btn tip tip-r" href="/logout" data-tip="Sign out" aria-label="Sign out">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-        </a>
+        <form method="POST" action="/logout" style="display:inline;margin:0">
+          <button type="submit" class="foot-btn logout-btn tip tip-r" data-tip="Sign out" aria-label="Sign out">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </form>
       </div>
     </div>
   </div>
@@ -456,6 +463,7 @@ export function renderDashboardHtml(opts: {
           <option value="invoiced">Invoiced</option>
           <option value="paid">Paid</option>
         </select>
+        <button class="btn btn-ghost" onclick="exportTableCsv('invoices-body', 'bdg-invoices.csv')">Export CSV</button>
         <button class="btn" onclick="openNewInvoiceModal()">+ New Invoice</button>
       </div>
     </header>
@@ -472,7 +480,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1 id="ledger-heading">Financial Ledger (${currentYear})</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" autocomplete="off" class="search-box" id="ledger-search" placeholder="Search description, category..." oninput="filterTable('tx-body', 'ledger-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="ledger-search" placeholder="Search description, category..." oninput="txPage=1;renderTransactionsTable()" />
         <select id="tx-year-filter" onchange="loadTransactions()">
           <option value="${currentYear}">${currentYear}</option>
           <option value="all">All Years</option>
@@ -511,6 +519,7 @@ export function renderDashboardHtml(opts: {
         <label style="font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px;">
           <input type="checkbox" id="tx-billable-only" onchange="loadTransactions()" /> Unbilled Only
         </label>
+        <button class="btn btn-ghost" onclick="exportTxCsv()">Export CSV</button>
         <button class="btn" onclick="openTxModal()">+ Add Entry</button>
       </div>
     </header>
@@ -520,6 +529,7 @@ export function renderDashboardHtml(opts: {
         <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Source</th><th>Amount</th></tr></thead>
         <tbody id="tx-body"></tbody>
       </table>
+      <div class="pager" id="tx-pager"></div>
     </div>
   </section>
 
@@ -551,6 +561,7 @@ export function renderDashboardHtml(opts: {
           <option value="ad_hoc">Ad-Hoc</option>
           <option value="none">None</option>
         </select>
+        <button class="btn btn-ghost" onclick="exportTableCsv('clients-body', 'bdg-clients.csv')">Export CSV</button>
         <button class="btn" onclick="openClientModal()">+ Add Project / Client</button>
       </div>
     </header>
@@ -582,6 +593,7 @@ export function renderDashboardHtml(opts: {
           <option value="spam">Flagged Spam</option>
           <option value="all">All Inquiries</option>
         </select>
+        <button class="btn btn-ghost" onclick="exportTableCsv('inquiries-body', 'bdg-inquiries.csv')">Export CSV</button>
       </div>
     </header>
     <div class="card" style="overflow-x:auto">
@@ -612,6 +624,7 @@ export function renderDashboardHtml(opts: {
           <option value="spam">Flagged Spam</option>
           <option value="all">All Applicants</option>
         </select>
+        <button class="btn btn-ghost" onclick="exportTableCsv('applicants-body', 'bdg-applicants.csv')">Export CSV</button>
       </div>
     </header>
     <div class="card" style="overflow-x:auto">
@@ -740,7 +753,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Leads &amp; Automated Outreach</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" autocomplete="off" class="search-box" id="leads-search" placeholder="Search business, domain, bug..." oninput="filterTable('leads-body', 'leads-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="leads-search" placeholder="Search business, domain, bug..." oninput="leadsPage=1;renderLeadsTable()" />
         <select id="lead-campaign-filter" onchange="loadLeads()">
           <option value="all">All Campaigns</option>
           <option value="bdg-local">BDG Local (San Jose / South Bay)</option>
@@ -762,6 +775,7 @@ export function renderDashboardHtml(opts: {
           <option value="email">Has Email</option>
           <option value="form">Contact Form Only</option>
         </select>
+        <button class="btn btn-ghost" onclick="exportLeadsCsv()">Export CSV</button>
       </div>
     </header>
     <div class="grid-4" id="lead-kpi-cards"></div>
@@ -770,6 +784,7 @@ export function renderDashboardHtml(opts: {
         <thead><tr><th>Business &amp; Location</th><th>Score</th><th>Verified Website Bugs</th><th>Contact</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody id="leads-body"></tbody>
       </table>
+      <div class="pager" id="leads-pager"></div>
     </div>
   </section>
 
@@ -935,11 +950,53 @@ export function renderDashboardHtml(opts: {
             <input id="set-admin-avatar" placeholder="https://.../avatar.jpg" />
           </div>
         </div>
+        <div class="form-group">
+          <label>Session Lifetime (auto-expire signed-in cookies)</label>
+          <select id="set-session-ttl">
+            <option value="1">1 day (Strictest)</option>
+            <option value="7">7 days (Recommended)</option>
+            <option value="14">14 days</option>
+            <option value="30">30 days</option>
+          </select>
+        </div>
         <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;padding-top:6px;gap:10px;flex-wrap:wrap">
           <span>Account Level: <strong style="color:var(--amber)">${escHtml(rm.label)}</strong> · ${canViewFinance ? 'Finance &amp; Operations Access' : 'Operations Only (No Finance)'}</span>
-          <div style="display:flex;gap:12px;align-items:center">
+          <div style="display:flex;gap:10px;align-items:center">
             <button type="button" class="btn btn-sm btn-ghost" onclick="openPasswordModal()">Change Password</button>
-            <a href="/logout" style="color:var(--red);text-decoration:none;font-weight:600">Sign Out Session</a>
+            <form method="POST" action="/logout" style="display:inline;margin:0">
+              <button type="submit" class="btn btn-sm btn-ghost" style="color:var(--red)">Sign Out Session</button>
+            </form>
+          </div>
+        </div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <div style="font-size:12px;font-weight:600;color:var(--text)">Admin Login Two-Factor Authentication (TOTP)</div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:2px" id="totp-status-line">Checking 2FA status...</div>
+            </div>
+            <div id="totp-action-btns"></div>
+          </div>
+          <div id="totp-setup-box" style="display:none;margin-top:12px;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);font-size:12px">
+            <div style="font-weight:600;color:var(--text);margin-bottom:6px">1. Add this key to your Authenticator App (Google Authenticator / Authy / 1Password)</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+              <code id="totp-setup-secret" style="font-size:13px;padding:4px 8px;background:var(--surface);border-radius:6px;letter-spacing:.08em"></code>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="copyText(document.getElementById('totp-setup-secret').textContent, '2FA Setup Key')">Copy Key</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="copyText(pendingTotpUri, 'otpauth URI')">Copy URI</button>
+            </div>
+            <div style="font-weight:600;color:var(--text);margin-bottom:6px">2. Enter the 6-digit code shown in your app to activate</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input id="totp-verify-code" inputmode="numeric" maxlength="6" placeholder="000000" style="width:130px;letter-spacing:.15em;text-align:center" />
+              <button type="button" class="btn btn-sm btn-green" onclick="confirmEnableTotp()">Verify &amp; Enable 2FA</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="cancelTotpSetup()">Cancel</button>
+            </div>
+          </div>
+          <div id="totp-disable-box" style="display:none;margin-top:12px;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);font-size:12px">
+            <div style="font-weight:600;color:var(--text);margin-bottom:6px">Confirm your Admin password to disable 2FA</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input id="totp-disable-pw" type="password" placeholder="Admin password" style="width:210px" />
+              <button type="button" class="btn btn-sm" style="background:var(--red)" onclick="confirmDisableTotp()">Disable 2FA</button>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="document.getElementById('totp-disable-box').style.display='none'">Cancel</button>
+            </div>
           </div>
         </div>
         ${
@@ -962,6 +1019,31 @@ export function renderDashboardHtml(opts: {
       <div class="card">
         <h3 style="font-size:15px;margin-bottom:14px;color:var(--heading-accent)">Edge Security &amp; Runtime Status</h3>
         <div id="set-runtime-status" style="font-size:13px;line-height:1.9;color:var(--text-soft)">Loading runtime diagnostics...</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+        <div>
+          <h3 style="font-size:15px;color:var(--heading-accent)">Security Audit Log</h3>
+          <div style="font-size:12px;color:var(--muted)">Recent sign-ins, Vault password/2FA reveals, role updates, and settings changes.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select id="audit-action-filter" onchange="loadAuditLogs()">
+            <option value="">All Security Events</option>
+            <option value="auth.">Auth &amp; Sign-Ins</option>
+            <option value="vault.">Vault Access</option>
+            <option value="team.">Team &amp; Roles</option>
+            <option value="settings.">Settings Changes</option>
+          </select>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="loadAuditLogs()">Refresh</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Timestamp (UTC)</th><th>Actor</th><th>Event</th><th>Target</th><th>Details</th><th>IP Hash</th></tr></thead>
+          <tbody id="audit-logs-body"><tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">Loading audit log...</td></tr></tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -1289,7 +1371,7 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
-<script>
+<script${nonceAttr}>
 const fmt = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const safeUrl = (u) => {
@@ -1430,12 +1512,75 @@ window.fetch = async function(...args) {
   return res;
 };
 
+function csvCell(val) {
+  let s = String(val ?? '').replace(/\\r?\\n/g, ' ').trim();
+  if (/^[=+\\-@\\t\\r]/.test(s)) s = "'" + s;
+  if (/[",]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function downloadCsv(filename, headers, rows) {
+  const lines = [headers.map(csvCell).join(','), ...rows.map(r => r.map(csvCell).join(','))];
+  const blob = new Blob([lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Exported ' + rows.length + ' row(s) to ' + filename);
+}
+
+function exportTableCsv(tbodyId, filename) {
+  const tb = document.getElementById(tbodyId);
+  const table = tb && tb.closest('table');
+  if (!tb || !table) return;
+  const ths = [...table.querySelectorAll('thead th')];
+  const keepIdx = ths.map((th, i) => ({ i, label: (th.textContent || '').replace(/[⇅▲▼]/g, '').trim() }))
+    .filter(x => x.label.toLowerCase() !== 'actions');
+  const headers = keepIdx.map(x => x.label);
+  const rows = [...tb.querySelectorAll('tr')]
+    .filter(tr => tr.style.display !== 'none' && !tr.classList.contains('search-empty-row') && tr.children.length > 1)
+    .map(tr => keepIdx.map(x => {
+      const td = tr.children[x.i];
+      if (!td) return '';
+      const sel = td.querySelector('select');
+      return sel ? sel.value : (td.textContent || '').replace(/\\s+/g, ' ').trim();
+    }));
+  if (!rows.length) { toast('No rows to export', false); return; }
+  downloadCsv(filename, headers, rows);
+}
+
+function renderPager(elId, total, page, perPage, onPageFn, onSizeFn) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (total === 0) { el.innerHTML = ''; return; }
+  const effPer = perPage === 'all' ? total : Number(perPage || 50);
+  const totalPages = Math.max(1, Math.ceil(total / effPer));
+  const cur = Math.min(Math.max(1, page), totalPages);
+  const start = (cur - 1) * effPer + 1;
+  const end = Math.min(total, cur * effPer);
+  el.innerHTML =
+    '<div>Showing <strong>' + start + '–' + end + '</strong> of <strong>' + total + '</strong></div>' +
+    '<div class="pager-ctrl">' +
+      '<label style="margin:0;font-size:12px">Rows:</label>' +
+      '<select onchange="' + onSizeFn + '(this.value)">' +
+        '<option value="50"' + (String(perPage) === '50' ? ' selected' : '') + '>50</option>' +
+        '<option value="100"' + (String(perPage) === '100' ? ' selected' : '') + '>100</option>' +
+        '<option value="all"' + (String(perPage) === 'all' ? ' selected' : '') + '>All</option>' +
+      '</select>' +
+      '<button type="button" class="btn btn-sm btn-ghost" ' + (cur <= 1 ? 'disabled' : 'onclick="' + onPageFn + '(' + (cur - 1) + ')"') + '>&larr; Prev</button>' +
+      '<span style="font-size:12px">Page ' + cur + ' / ' + totalPages + '</span>' +
+      '<button type="button" class="btn btn-sm btn-ghost" ' + (cur >= totalPages ? 'disabled' : 'onclick="' + onPageFn + '(' + (cur + 1) + ')"') + '>Next &rarr;</button>' +
+    '</div>';
+}
+
 [
   ['invoices-body', 'invoices-search'],
-  ['tx-body', 'ledger-search'],
   ['clients-body', 'clients-search'],
   ['sites-body', 'sites-search'],
-  ['leads-body', 'leads-search'],
   ['services-body', 'services-search'],
   ['team-body', 'team-search'],
   ['emp-roster-body', 'emp-search'],
@@ -1865,6 +2010,49 @@ async function submitNewInvoice() {
   }
 }
 
+let txRowsCache = [];
+let txPage = 1;
+let txPerPage = '50';
+
+function setTxPage(p) { txPage = p; renderTransactionsTable(); }
+function setTxPerPage(sz) { txPerPage = sz; txPage = 1; renderTransactionsTable(); }
+
+function getFilteredTxRows() {
+  const q = (document.getElementById('ledger-search')?.value || '').trim().toLowerCase();
+  const terms = q ? q.split(/\\s+/).filter(Boolean) : [];
+  if (!terms.length) return txRowsCache;
+  return txRowsCache.filter(t => {
+    const hay = [t.tx_date, t.type, t.category, t.description, t.payment_source, String(t.amount)].join(' ').toLowerCase();
+    return terms.every(w => hay.includes(w));
+  });
+}
+
+function renderTransactionsTable() {
+  const rows = getFilteredTxRows();
+  const effPer = txPerPage === 'all' ? Math.max(1, rows.length) : Number(txPerPage || 50);
+  const totalPages = Math.max(1, Math.ceil(rows.length / effPer));
+  if (txPage > totalPages) txPage = totalPages;
+  const slice = rows.slice((txPage - 1) * effPer, txPage * effPer);
+  document.getElementById('tx-body').innerHTML = slice.map(t =>
+    '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(t.type) + '</span>' +
+    (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
+    '<td>' + esc(t.category) + '</td><td>' + esc(t.description) + '</td><td>' + esc(t.payment_source) + '</td>' +
+    '<td><strong>' + fmt(t.amount) + '</strong></td></tr>'
+  ).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No transactions match these filters.</td></tr>';
+  renderPager('tx-pager', rows.length, txPage, txPerPage, 'setTxPage', 'setTxPerPage');
+}
+
+function exportTxCsv() {
+  const rows = getFilteredTxRows();
+  if (!rows.length) { toast('No transactions to export', false); return; }
+  const yr = document.getElementById('tx-year-filter')?.value || CURRENT_YEAR;
+  downloadCsv(
+    'bdg-ledger-' + yr + '.csv',
+    ['Date', 'Type', 'Category', 'Description', 'Payment Source', 'Amount', 'Billable'],
+    rows.map(t => [t.tx_date, t.type, t.category, t.description, t.payment_source, Number(t.amount || 0).toFixed(2), t.is_billable ? 'Yes' : 'No'])
+  );
+}
+
 async function loadTransactions() {
   const year = document.getElementById('tx-year-filter').value || CURRENT_YEAR;
   const month = document.getElementById('tx-month-filter').value || 'all';
@@ -1886,12 +2074,9 @@ async function loadTransactions() {
     { l: 'Entries Shown', v: s.count, s: 'Use search or month/year to narrow', c: 'blue' },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
-  document.getElementById('tx-body').innerHTML = (d.transactions || []).map(t =>
-    '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(t.type) + '</span>' +
-    (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
-    '<td>' + esc(t.category) + '</td><td>' + esc(t.description) + '</td><td>' + esc(t.payment_source) + '</td>' +
-    '<td><strong>' + fmt(t.amount) + '</strong></td></tr>'
-  ).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No transactions match these filters.</td></tr>';
+  txRowsCache = d.transactions || [];
+  txPage = 1;
+  renderTransactionsTable();
 }
 
 async function submitTx() {
@@ -2382,31 +2567,35 @@ async function deleteVaultSecret(id) {
 }
 
 let currentLeadsCache = {};
+let leadsRowsCache = [];
+let leadsPage = 1;
+let leadsPerPage = '50';
 
-async function loadLeads() {
-  const camp = document.getElementById('lead-campaign-filter').value;
-  const st = document.getElementById('lead-status-filter').value;
-  const ct = document.getElementById('lead-contact-filter').value;
-  const [sumRes, listRes] = await Promise.all([
-    fetch('/api/leads/summary?campaign=' + encodeURIComponent(camp)).then(r => r.json()),
-    fetch('/api/leads?campaign=' + encodeURIComponent(camp) + '&status=' + encodeURIComponent(st) + '&contact=' + encodeURIComponent(ct)).then(r => r.json()),
-  ]);
-  const s = sumRes.summary || {};
-  document.getElementById('lead-kpi-cards').innerHTML = [
-    { l: 'Audited Domains', v: s.total || 0, s: 'Zero duplicates (UNIQUE domain)', c: 'blue' },
-    { l: 'Qualified Leads', v: s.qualified || 0, s: (s.ready_email || 0) + ' MX-verified email · ' + (s.form_only || 0) + ' form-only', c: 'green' },
-    { l: 'Outreach Sent', v: s.sent || 0, s: (s.replied || 0) + ' replied', c: 'amber' },
-    { l: 'Won Customers', v: s.won || 0, s: 'Converted to BDG Clients', c: 'green' },
-  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+function setLeadsPage(p) { leadsPage = p; renderLeadsTable(); }
+function setLeadsPerPage(sz) { leadsPerPage = sz; leadsPage = 1; renderLeadsTable(); }
 
-  currentLeadsCache = {};
-  const leads = listRes.leads || [];
+function getFilteredLeadsRows() {
+  const q = (document.getElementById('leads-search')?.value || '').trim().toLowerCase();
+  const terms = q ? q.split(/\\s+/).filter(Boolean) : [];
+  if (!terms.length) return leadsRowsCache;
+  return leadsRowsCache.filter(l => {
+    const hay = [l.company_name, l.root_domain, l.city, l.state, l.category, l.contact_email, l.issues_json, l.status].join(' ').toLowerCase();
+    return terms.every(w => hay.includes(w));
+  });
+}
+
+function renderLeadsTable() {
+  const leads = getFilteredLeadsRows();
   if (leads.length === 0) {
     document.getElementById('leads-body').innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">No leads match this filter yet.</td></tr>';
+    renderPager('leads-pager', 0, 1, leadsPerPage, 'setLeadsPage', 'setLeadsPerPage');
     return;
   }
-  document.getElementById('leads-body').innerHTML = leads.map(l => {
-    currentLeadsCache[l.id] = l;
+  const effPer = leadsPerPage === 'all' ? Math.max(1, leads.length) : Number(leadsPerPage || 50);
+  const totalPages = Math.max(1, Math.ceil(leads.length / effPer));
+  if (leadsPage > totalPages) leadsPage = totalPages;
+  const slice = leads.slice((leadsPage - 1) * effPer, leadsPage * effPer);
+  document.getElementById('leads-body').innerHTML = slice.map(l => {
     let issues = [];
     try { issues = JSON.parse(l.issues_json || '[]'); } catch {}
     const chips = [];
@@ -2437,6 +2626,40 @@ async function loadLeads() {
       (l.status === 'replied' || l.status === 'sent' ? '<button class="btn btn-sm" onclick="convertLead(' + l.id + ')">Won → Client</button>' : '') +
       '</td></tr>';
   }).join('');
+  renderPager('leads-pager', leads.length, leadsPage, leadsPerPage, 'setLeadsPage', 'setLeadsPerPage');
+}
+
+function exportLeadsCsv() {
+  const rows = getFilteredLeadsRows();
+  if (!rows.length) { toast('No leads to export', false); return; }
+  downloadCsv(
+    'bdg-leads.csv',
+    ['Company', 'Domain', 'City', 'State', 'Category', 'Score', 'Contact Email', 'Contact Form', 'Status'],
+    rows.map(l => [l.company_name, l.root_domain, l.city, l.state, l.category, l.revenue_score || 0, l.contact_email || '', l.contact_form_url || '', l.status])
+  );
+}
+
+async function loadLeads() {
+  const camp = document.getElementById('lead-campaign-filter').value;
+  const st = document.getElementById('lead-status-filter').value;
+  const ct = document.getElementById('lead-contact-filter').value;
+  const [sumRes, listRes] = await Promise.all([
+    fetch('/api/leads/summary?campaign=' + encodeURIComponent(camp)).then(r => r.json()),
+    fetch('/api/leads?campaign=' + encodeURIComponent(camp) + '&status=' + encodeURIComponent(st) + '&contact=' + encodeURIComponent(ct)).then(r => r.json()),
+  ]);
+  const s = sumRes.summary || {};
+  document.getElementById('lead-kpi-cards').innerHTML = [
+    { l: 'Audited Domains', v: s.total || 0, s: 'Zero duplicates (UNIQUE domain)', c: 'blue' },
+    { l: 'Qualified Leads', v: s.qualified || 0, s: (s.ready_email || 0) + ' MX-verified email · ' + (s.form_only || 0) + ' form-only', c: 'green' },
+    { l: 'Outreach Sent', v: s.sent || 0, s: (s.replied || 0) + ' replied', c: 'amber' },
+    { l: 'Won Customers', v: s.won || 0, s: 'Converted to BDG Clients', c: 'green' },
+  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+
+  currentLeadsCache = {};
+  leadsRowsCache = listRes.leads || [];
+  leadsRowsCache.forEach(l => { currentLeadsCache[l.id] = l; });
+  leadsPage = 1;
+  renderLeadsTable();
 }
 
 function openLeadModal(id) {
@@ -2912,13 +3135,124 @@ async function loadSettings() {
   document.getElementById('set-inv-footer').value = s.invoice_footer || '';
   document.getElementById('set-admin-name').value = s.admin_display_name || 'admin';
   document.getElementById('set-admin-avatar').value = s.admin_avatar_url || '';
+  const ttlEl = document.getElementById('set-session-ttl');
+  if (ttlEl) ttlEl.value = String(s.session_ttl_days || 7);
+
+  renderTotpSettingsState(Boolean(rt.adminTotpEnabled));
 
   document.getElementById('set-runtime-status').innerHTML =
     '<div>Email Send Guard: <span class="badge ' + (rt.stagingMode ? 'b-invoiced' : 'b-up') + '">' + (rt.stagingMode ? 'Staging Test Mode' : 'Live Production') + '</span></div>' +
     '<div>Brevo Transactional API: <span class="badge ' + (rt.hasBrevoKey ? 'b-up' : 'b-unpaid') + '">' + (rt.hasBrevoKey ? 'Connected' : 'Missing Key') + '</span></div>' +
     '<div>Automation Bearer Token (bootpie): <span class="badge ' + (rt.hasApiToken ? 'b-up' : 'b-unpaid') + '">' + (rt.hasApiToken ? 'Active' : 'Unset') + '</span></div>' +
+    '<div>Admin Login 2FA (TOTP): <span class="badge ' + (rt.adminTotpEnabled ? 'b-up' : 'b-invoiced') + '">' + (rt.adminTotpEnabled ? 'Enabled' : 'Not Configured') + '</span></div>' +
     '<div>Brute-Force Protection: <span class="badge b-up">Enabled</span> <span style="font-size:11px;color:var(--muted)">(Challenge @ 2 fails · Lockout 30s–30m)</span></div>' +
+    '<div>Security Headers &amp; CSP Nonces: <span class="badge b-up">Enforced</span> <span style="font-size:11px;color:var(--muted)">(HSTS · XFO · POST Logout · ' + esc(String(s.session_ttl_days || 7)) + 'd TTL)</span></div>' +
     (s.updated_at ? '<div style="font-size:11px;color:var(--muted);margin-top:6px">Last saved: ' + esc(s.updated_at) + ' UTC</div>' : '');
+
+  loadAuditLogs();
+}
+
+let pendingTotpSetupToken = '';
+let pendingTotpUri = '';
+
+function renderTotpSettingsState(enabled) {
+  const line = document.getElementById('totp-status-line');
+  const btns = document.getElementById('totp-action-btns');
+  if (!line || !btns) return;
+  if (enabled) {
+    line.innerHTML = '<span class="badge b-up">Active</span> Admin password sign-ins require a 6-digit authenticator code.';
+    btns.innerHTML = '<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="openDisableTotp()">Disable 2FA</button>';
+  } else {
+    line.innerHTML = '<span class="badge b-invoiced">Optional</span> Add a 6-digit authenticator step to Admin password sign-ins.';
+    btns.innerHTML = '<button type="button" class="btn btn-sm" onclick="startTotpSetup()">Set Up 2FA</button>';
+  }
+}
+
+async function startTotpSetup() {
+  const res = await fetch('/api/auth/totp/setup', { method: 'POST' });
+  const d = await res.json();
+  if (!res.ok) { toast(d.error || 'Failed to start 2FA setup', false); return; }
+  pendingTotpSetupToken = d.setupToken;
+  pendingTotpUri = d.otpauthUri;
+  document.getElementById('totp-setup-secret').textContent = d.secret;
+  document.getElementById('totp-verify-code').value = '';
+  document.getElementById('totp-disable-box').style.display = 'none';
+  document.getElementById('totp-setup-box').style.display = 'block';
+  document.getElementById('totp-verify-code').focus();
+}
+
+function cancelTotpSetup() {
+  pendingTotpSetupToken = '';
+  pendingTotpUri = '';
+  document.getElementById('totp-setup-box').style.display = 'none';
+}
+
+async function confirmEnableTotp() {
+  const code = document.getElementById('totp-verify-code').value.trim();
+  if (!code) { toast('Enter the 6-digit code from your authenticator app', false); return; }
+  const res = await fetch('/api/auth/totp/enable', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ setupToken: pendingTotpSetupToken, code }),
+  });
+  const d = await res.json();
+  if (res.ok) {
+    cancelTotpSetup();
+    toast('Admin 2FA enabled! Your next password login will ask for a 6-digit code.');
+    loadSettings();
+  } else {
+    toast(d.error || 'Failed to enable 2FA', false);
+  }
+}
+
+function openDisableTotp() {
+  document.getElementById('totp-setup-box').style.display = 'none';
+  document.getElementById('totp-disable-pw').value = '';
+  document.getElementById('totp-disable-box').style.display = 'block';
+  document.getElementById('totp-disable-pw').focus();
+}
+
+async function confirmDisableTotp() {
+  const password = document.getElementById('totp-disable-pw').value;
+  if (!password) { toast('Enter your admin password', false); return; }
+  const res = await fetch('/api/auth/totp/disable', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const d = await res.json();
+  if (res.ok) {
+    document.getElementById('totp-disable-box').style.display = 'none';
+    toast('Admin 2FA disabled.');
+    loadSettings();
+  } else {
+    toast(d.error || 'Failed to disable 2FA', false);
+  }
+}
+
+async function loadAuditLogs() {
+  const tb = document.getElementById('audit-logs-body');
+  if (!tb) return;
+  const act = document.getElementById('audit-action-filter')?.value || '';
+  const d = await fetch('/api/audit-logs?limit=80&action=' + encodeURIComponent(act)).then(r => r.json());
+  const logs = d.logs || [];
+  tb.innerHTML = logs.map(l => {
+    const cls = l.action.includes('fail') || l.action.includes('delete') || l.action.includes('disable')
+      ? 'b-unpaid'
+      : l.action.startsWith('vault.')
+        ? 'b-invoiced'
+        : l.action.includes('success') || l.action.includes('enable')
+          ? 'b-up'
+          : 'b-closed';
+    return '<tr>' +
+      '<td style="white-space:nowrap;font-size:12px;color:var(--muted)">' + esc(l.created_at) + '</td>' +
+      '<td><strong>' + esc(l.actor) + '</strong> <span style="font-size:11px;color:var(--muted)">(' + esc(l.role) + ')</span></td>' +
+      '<td><span class="badge ' + cls + '">' + esc(l.action) + '</span></td>' +
+      '<td style="font-size:12px">' + esc(l.target || '—') + '</td>' +
+      '<td style="font-size:12px;color:var(--muted)">' + esc(l.details || '—') + '</td>' +
+      '<td><code style="font-size:11px">' + esc(l.ip_hash || '—') + '</code></td>' +
+      '</tr>';
+  }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">No audit events recorded yet.</td></tr>';
 }
 
 async function saveSettings() {
@@ -2941,6 +3275,7 @@ async function saveSettings() {
     invoice_footer: document.getElementById('set-inv-footer').value.trim(),
     admin_display_name: document.getElementById('set-admin-name').value.trim(),
     admin_avatar_url: document.getElementById('set-admin-avatar').value.trim(),
+    session_ttl_days: Number(document.getElementById('set-session-ttl')?.value || 7),
   };
   if (!payload.company_name) { toast('Company name is required', false); return; }
   const res = await fetch('/api/settings', {

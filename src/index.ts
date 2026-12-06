@@ -14,13 +14,19 @@ type AppEnv = Env & {
   N8N_SHEET_SYNC_WEBHOOK_URL?: string;
 };
 
-const app = new Hono<{ Bindings: AppEnv }>();
+type AppVariables = {
+  cspNonce: string;
+};
+
+const app = new Hono<{ Bindings: AppEnv; Variables: AppVariables }>();
 
 // Restrict CORS strictly to public health check; authenticated APIs are same-origin or server-to-server Bearer
 app.use('/api/health', cors());
 
-// Global security headers + no-store on sensitive responses
+// Global security headers + per-request CSP nonce + no-store on sensitive responses
 app.use('*', async (c, next) => {
+  const nonce = generateUrlSafeToken(16);
+  c.set('cspNonce', nonce);
   await next();
   const p = c.req.path;
   c.res.headers.set('X-Content-Type-Options', 'nosniff');
@@ -29,9 +35,18 @@ app.use('*', async (c, next) => {
   c.res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   c.res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   if (p !== '/favicon.svg' && p !== '/favicon.ico') {
+    const isAuthPage =
+      p === '/login' ||
+      p === '/login/2fa' ||
+      p === '/logout' ||
+      p === '/auth/verify' ||
+      p === '/auth/reset';
+    const scriptPolicy = isAuthPage
+      ? `script-src 'self' 'nonce-${nonce}'`
+      : `script-src 'self' 'unsafe-inline'; script-src-elem 'self' 'nonce-${nonce}'`;
     c.res.headers.set(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+      `default-src 'self'; ${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
     );
     if (!c.res.headers.has('Cache-Control')) {
       c.res.headers.set('Cache-Control', 'no-store');
@@ -83,32 +98,62 @@ interface CompanySettings {
   outreach_daily_cap: number;
   admin_display_name: string;
   admin_avatar_url: string;
+  session_ttl_days: number;
+  admin_totp_enabled: boolean;
   updated_at?: string;
 }
 
 async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanySettings> {
-  const row = await db.prepare('SELECT * FROM company_settings WHERE id = 1').first<CompanySettings>();
+  const row = await db.prepare('SELECT * FROM company_settings WHERE id = 1').first<Record<string, unknown>>();
+  const rawTtl = Number(row?.session_ttl_days ?? 7);
+  const ttlDays = Number.isFinite(rawTtl) && rawTtl >= 1 && rawTtl <= 30 ? Math.round(rawTtl) : 7;
   return {
-    company_name: row?.company_name || env.BUSINESS_NAME || 'Bootstrap Digital Group',
-    legal_name: row?.legal_name || '',
-    tagline: row?.tagline || 'Cakeboot v2.0 by BDG',
-    website: row?.website || '',
-    location: row?.location || '',
-    timezone: row?.timezone || 'America/Los_Angeles',
-    currency: row?.currency || 'USD',
-    billing_email: row?.billing_email || env.SENDER_EMAIL || '',
-    outreach_email: row?.outreach_email || env.OUTREACH_SENDER_EMAIL || '',
-    phone: row?.phone || '',
-    invoice_prefix: row?.invoice_prefix || 'BDG-',
-    payment_terms: row?.payment_terms || 'Net 30',
-    payment_methods: row?.payment_methods || 'ACH, Zelle, Check, Square',
+    company_name: String(row?.company_name || env.BUSINESS_NAME || 'Bootstrap Digital Group'),
+    legal_name: String(row?.legal_name || ''),
+    tagline: String(row?.tagline || 'Cakeboot v2.0 by BDG'),
+    website: String(row?.website || ''),
+    location: String(row?.location || ''),
+    timezone: String(row?.timezone || 'America/Los_Angeles'),
+    currency: String(row?.currency || 'USD'),
+    billing_email: String(row?.billing_email || env.SENDER_EMAIL || ''),
+    outreach_email: String(row?.outreach_email || env.OUTREACH_SENDER_EMAIL || ''),
+    phone: String(row?.phone || ''),
+    invoice_prefix: String(row?.invoice_prefix || 'BDG-'),
+    payment_terms: String(row?.payment_terms || 'Net 30'),
+    payment_methods: String(row?.payment_methods || 'ACH, Zelle, Check, Square'),
     default_tax_rate: Number(row?.default_tax_rate ?? 0),
-    invoice_footer: row?.invoice_footer || 'Thank you for your business.',
+    invoice_footer: String(row?.invoice_footer || 'Thank you for your business.'),
     outreach_daily_cap: Number(row?.outreach_daily_cap ?? 25),
-    admin_display_name: row?.admin_display_name || 'admin',
-    admin_avatar_url: row?.admin_avatar_url || env.USER_AVATAR_URL || '',
-    updated_at: row?.updated_at,
+    admin_display_name: String(row?.admin_display_name || 'admin'),
+    admin_avatar_url: String(row?.admin_avatar_url || env.USER_AVATAR_URL || ''),
+    session_ttl_days: ttlDays,
+    admin_totp_enabled: Boolean(Number(row?.admin_totp_enabled || 0)),
+    updated_at: row?.updated_at ? String(row.updated_at) : undefined,
   };
+}
+
+async function logAudit(
+  db: D1Database,
+  req: Request,
+  env: AppEnv,
+  entry: { actor: string; role: string; action: string; target?: string; details?: string }
+): Promise<void> {
+  try {
+    const ipHash = await getAuthRateKey(req, env.ADMIN_PASSWORD || env.VAULT_ENCRYPTION_KEY || 'bdg-audit');
+    await db
+      .prepare('INSERT INTO audit_logs (actor, role, action, target, ip_hash, details) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(
+        entry.actor || 'unknown',
+        entry.role || 'unknown',
+        entry.action,
+        String(entry.target || '').slice(0, 160),
+        ipHash.slice(0, 16),
+        String(entry.details || '').slice(0, 300)
+      )
+      .run();
+  } catch {
+    // Audit logging must never break primary request flow
+  }
 }
 
 function safeNextPath(raw: string | undefined): string {
@@ -193,7 +238,7 @@ async function resolveRequestRole(
   return { username, actualRole, effectiveRole, isPreview };
 }
 
-async function verifySessionCookie(cookieHeader: string, secret: string): Promise<boolean> {
+async function verifySessionCookie(cookieHeader: string, secret: string, maxAgeSec = 7 * 86400): Promise<boolean> {
   const m = cookieHeader.match(/(?:^|;\s*)bdg_session=([^;]+)/);
   if (!m) return false;
   const val = decodeURIComponent(m[1]);
@@ -201,7 +246,7 @@ async function verifySessionCookie(cookieHeader: string, secret: string): Promis
   if (dot <= 0) return false;
   const payload = val.slice(0, dot);
   const parsed = parseSessionParts(cookieHeader);
-  if (!parsed || !parsed.issuedAt || Date.now() - parsed.issuedAt > 2592000 * 1000) return false;
+  if (!parsed || !parsed.issuedAt || Date.now() - parsed.issuedAt > maxAgeSec * 1000) return false;
   const expected = await signSession(secret, payload);
   return timingSafeMatch(val, expected);
 }
@@ -457,7 +502,7 @@ app.get('/login', async (c) => {
     <label for="u">Username</label><input id="u" name="username" value="admin" required autocomplete="username"/>
     <div class="lbl-row">
       <label for="p">Password</label>
-      <button type="button" class="link" onclick="switchPane('reset')">Forgot password?</button>
+      <button type="button" class="link" data-pane="reset">Forgot password?</button>
     </div>
     <input id="p" name="password" type="password" required autocomplete="current-password" autofocus/>
     ${
@@ -472,7 +517,7 @@ app.get('/login', async (c) => {
     <button type="submit" class="primary" id="submit-btn"${state.wait_sec > 0 ? ' disabled' : ''}>${state.wait_sec > 0 ? `Locked (${state.wait_sec}s)` : 'Sign In'}</button>
   </form>
   <div class="divider">or</div>
-  <button type="button" class="secondary" onclick="switchPane('magic')">Sign in with Email Link</button>
+  <button type="button" class="secondary" data-pane="magic">Sign in with Email Link</button>
 </div>
 
 <div id="pane-magic"${mode !== 'magic' ? ' class="hidden"' : ''}>
@@ -484,7 +529,7 @@ app.get('/login', async (c) => {
     <button type="submit" class="primary">Send One-Time Sign-In Link</button>
   </form>
   <div style="text-align:center;margin-top:14px">
-    <button type="button" class="link" onclick="switchPane('password')">&larr; Back to password sign in</button>
+    <button type="button" class="link" data-pane="password">&larr; Back to password sign in</button>
   </div>
 </div>
 
@@ -496,11 +541,12 @@ app.get('/login', async (c) => {
     <button type="submit" class="primary">Send Password Reset Link</button>
   </form>
   <div style="text-align:center;margin-top:14px">
-    <button type="button" class="link" onclick="switchPane('password')">&larr; Back to password sign in</button>
+    <button type="button" class="link" data-pane="password">&larr; Back to password sign in</button>
   </div>
 </div>`;
 
-  const scriptHtml = `<script>
+  const nonce = c.get('cspNonce');
+  const scriptHtml = `<script nonce="${nonce}">
 function switchPane(name) {
   ['password','magic','reset'].forEach(p => {
     const el = document.getElementById('pane-' + p);
@@ -510,6 +556,9 @@ function switchPane(name) {
   const f = document.getElementById(focusId);
   if (f) f.focus();
 }
+document.querySelectorAll('[data-pane]').forEach(btn => {
+  btn.addEventListener('click', () => switchPane(btn.getAttribute('data-pane')));
+});
 ${
   state.wait_sec > 0
     ? `(function(){
@@ -594,6 +643,7 @@ app.post('/auth/request-link', async (c) => {
           <p style="color:#64748b;font-size:12px;line-height:1.5">This single-use link expires in <strong>15 minutes</strong>. If you did not request it, you can safely ignore this email.</p>
         </div>`,
       });
+      await logAudit(c.env.DB, c.req.raw, c.env, { actor: target.username, role: target.role, action: 'auth.magic_link_sent', target: target.email });
     } else {
       const link = `${origin}/auth/reset?token=${encodeURIComponent(rawToken)}`;
       await sendAuthEmailViaBrevo(c.env, {
@@ -607,6 +657,7 @@ app.post('/auth/request-link', async (c) => {
           <p style="color:#64748b;font-size:12px;line-height:1.5">This single-use link expires in <strong>15 minutes</strong> and will sign out all other active sessions once completed.</p>
         </div>`,
       });
+      await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.password_reset_sent', target: target.email });
     }
   }
 
@@ -664,10 +715,13 @@ app.post('/auth/verify', async (c) => {
   const rateKey = await getAuthRateKey(c.req.raw, fallback || sessionSecret);
   await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
 
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const maxAge = cs.session_ttl_days * 86400;
   const role = normalizeRole(row.role);
   const sessToken = await signSession(sessionSecret, `${row.username}:${role}:${Date.now()}`);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: row.username, role, action: 'auth.magic_link_login', target: row.email });
   const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
-  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
   headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   return new Response(null, { status: 302, headers });
@@ -741,9 +795,12 @@ app.post('/auth/reset', async (c) => {
   const rateKey = await getAuthRateKey(c.req.raw, fallback || sessionSecret);
   await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
 
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const maxAge = cs.session_ttl_days * 86400;
   const sessToken = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.password_reset_complete', target: row.email });
   const headers = new Headers({ Location: '/overview', 'Cache-Control': 'no-store' });
-  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(sessToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
   headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   return new Response(null, { status: 302, headers });
@@ -823,25 +880,129 @@ app.post('/login', async (c) => {
   const user = String(form.username || '').trim();
   const pass = String(form.password || '');
   if (user === 'admin' && (await verifyAdminPassword(pass, c.env.DB, c.env))) {
+    const cs = await getCompanySettings(c.env.DB, c.env);
+    if (cs.admin_totp_enabled) {
+      const pendingToken = await signSession(sessionSecret, `2fa:admin:${Date.now()}`);
+      await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.login_2fa_challenge' });
+      const headers = new Headers({ Location: `/login/2fa${nextPath !== '/' ? `?next=${encodeURIComponent(nextPath)}` : ''}`, 'Cache-Control': 'no-store' });
+      headers.append('Set-Cookie', `bdg_2fa_pending=${encodeURIComponent(pendingToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=300`);
+      return new Response(null, { status: 302, headers });
+    }
     await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
+    const maxAge = cs.session_ttl_days * 86400;
     const token = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
+    await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.login_success' });
     const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
-    headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+    headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
+    headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+    return new Response(null, { status: 302, headers });
+  }
+
+  await new Promise((r) => setTimeout(r, 450));
+  const failRes = await recordAuthFailure(c.env.DB, rateKey);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: user || 'unknown', role: 'unauthenticated', action: 'auth.login_failed', details: `attempt #${failRes.failed_count}` });
+  return c.redirect(`/login?err=1${nextQs}`);
+});
+
+async function verifyPending2faCookie(cookieHeader: string, secret: string): Promise<boolean> {
+  const m = cookieHeader.match(/(?:^|;\s*)bdg_2fa_pending=([^;]+)/);
+  if (!m) return false;
+  const val = decodeURIComponent(m[1]);
+  const dot = val.lastIndexOf('.');
+  if (dot <= 0) return false;
+  const payload = val.slice(0, dot);
+  const parts = payload.split(':');
+  if (parts.length !== 3 || parts[0] !== '2fa' || parts[1] !== 'admin') return false;
+  const issued = Number(parts[2] || 0);
+  if (!issued || Date.now() - issued > 300 * 1000) return false;
+  const expected = await signSession(secret, payload);
+  return timingSafeMatch(val, expected);
+}
+
+app.get('/login/2fa', async (c) => {
+  const nextPath = safeNextPath(c.req.query('next'));
+  const err = c.req.query('err') || '';
+  const { sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const cookie = c.req.header('Cookie') || '';
+  if (!sessionSecret || !(await verifyPending2faCookie(cookie, sessionSecret))) {
+    return c.redirect('/login');
+  }
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const errHtml = err === '1' ? '<div class="err">Invalid 6-digit authenticator code. Please try again.</div>' : '';
+  const bodyHtml = `${errHtml}
+<form method="POST" action="/login/2fa">
+  <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
+  <label for="totp-code">Authenticator App Code (6 digits)</label>
+  <input id="totp-code" name="code" inputmode="numeric" pattern="[0-9\\s]{6,8}" maxlength="8" required autocomplete="one-time-code" placeholder="000 000" autofocus/>
+  <button type="submit" class="primary">Verify &amp; Sign In</button>
+</form>
+<div style="text-align:center;margin-top:14px">
+  <a class="link" href="/login">&larr; Back to sign in</a>
+</div>`;
+  return c.html(authPageShell(`Two-Factor Verification — ${cs.company_name}`, cs.company_name, `${cs.tagline} · 2FA Verification`, bodyHtml), 200, {
+    'Cache-Control': 'no-store',
+  });
+});
+
+app.post('/login/2fa', async (c) => {
+  const form = await c.req.parseBody();
+  const nextPath = safeNextPath(String(form.next || '/'));
+  const code = String(form.code || '').replace(/\s+/g, '');
+  const { fallback, sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const cookie = c.req.header('Cookie') || '';
+  if (!sessionSecret || !(await verifyPending2faCookie(cookie, sessionSecret))) {
+    return c.redirect('/login');
+  }
+  const rateSecret = fallback || sessionSecret;
+  const rateKey = await getAuthRateKey(c.req.raw, rateSecret);
+  const state = await getAuthAttemptState(c.env.DB, rateKey);
+  if (state.wait_sec > 0) return c.redirect('/login?locked=1');
+
+  const row = await c.env.DB.prepare('SELECT admin_totp_secret_enc FROM company_settings WHERE id = 1').first<{ admin_totp_secret_enc?: string }>();
+  const seed = row?.admin_totp_secret_enc ? await decryptVaultText(row.admin_totp_secret_enc, c.env) : '';
+  if (seed && (await verifyTotpCode(seed, code))) {
+    await c.env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(rateKey).run();
+    const cs = await getCompanySettings(c.env.DB, c.env);
+    const maxAge = cs.session_ttl_days * 86400;
+    const token = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
+    await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.login_2fa_success' });
+    const headers = new Headers({ Location: nextPath, 'Cache-Control': 'no-store' });
+    headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
+    headers.append('Set-Cookie', 'bdg_2fa_pending=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
     headers.append('Set-Cookie', 'bdg_logged_out=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
     return new Response(null, { status: 302, headers });
   }
 
   await new Promise((r) => setTimeout(r, 450));
   await recordAuthFailure(c.env.DB, rateKey);
-  return c.redirect(`/login?err=1${nextQs}`);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'unauthenticated', action: 'auth.login_2fa_failed' });
+  return c.redirect(`/login/2fa?err=1${nextPath !== '/' ? `&next=${encodeURIComponent(nextPath)}` : ''}`);
 });
 
-app.get('/logout', () => {
+// POST-only logout prevents cross-site logout CSRF; GET /logout shows a safe confirmation button
+app.post('/logout', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'auth.logout' });
   const headers = new Headers({ Location: '/login', 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', 'bdg_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  headers.append('Set-Cookie', 'bdg_2fa_pending=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   headers.append('Set-Cookie', 'bdg_preview_role=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   headers.append('Set-Cookie', 'bdg_logged_out=1; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000');
   return new Response(null, { status: 302, headers });
+});
+
+app.get('/logout', async (c) => {
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const bodyHtml = `<p style="font-size:13.5px;color:var(--muted);margin-bottom:18px;line-height:1.5">Click below to sign out of your active session.</p>
+<form method="POST" action="/logout">
+  <button type="submit" class="primary">Confirm Sign Out</button>
+</form>
+<div style="text-align:center;margin-top:14px">
+  <a class="link" href="/overview">&larr; Return to dashboard</a>
+</div>`;
+  return c.html(authPageShell(`Sign Out — ${cs.company_name}`, cs.company_name, `${cs.tagline} · Sign Out`, bodyHtml), 200, {
+    'Cache-Control': 'no-store',
+  });
 });
 
 // Protect UI & API when ADMIN_PASSWORD or API_TOKEN is configured (production edge safety)
@@ -849,6 +1010,7 @@ app.use('*', async (c, next) => {
   if (
     c.req.path === '/api/health' ||
     c.req.path === '/login' ||
+    c.req.path === '/login/2fa' ||
     c.req.path === '/logout' ||
     c.req.path === '/auth/request-link' ||
     c.req.path === '/auth/verify' ||
@@ -869,7 +1031,8 @@ app.use('*', async (c, next) => {
   }
   if (sessionSecret) {
     const cookie = c.req.header('Cookie') || '';
-    if (cookie && (await verifySessionCookie(cookie, sessionSecret))) {
+    const cs = await getCompanySettings(c.env.DB, c.env);
+    if (cookie && (await verifySessionCookie(cookie, sessionSecret, cs.session_ttl_days * 86400))) {
       // If session belongs to a team member email, verify they are still active in D1
       const parsed = parseSessionParts(cookie);
       if (parsed && parsed.username.includes('@')) {
@@ -912,6 +1075,8 @@ app.use('*', async (c, next) => {
     p === '/api/vault' ||
     p.startsWith('/api/vault/') ||
     p === '/api/settings' ||
+    p === '/api/audit-logs' ||
+    p.startsWith('/api/auth/totp/') ||
     ((p === '/api/team' || p.startsWith('/api/team/')) && m !== 'GET');
 
   const isFinancePage = p === '/invoices' || p === '/ledger';
@@ -976,10 +1141,78 @@ app.post('/api/auth/change-password', async (c) => {
     .run();
 
   const { sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const maxAge = cs.session_ttl_days * 86400;
   const newToken = await signSession(sessionSecret, `admin:admin:${Date.now()}`);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'auth.password_changed' });
   const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(newToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+  headers.append('Set-Cookie', `bdg_session=${encodeURIComponent(newToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`);
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+});
+
+// Admin-only TOTP 2FA setup / enable / disable
+app.post('/api/auth/totp/setup', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ctx.actualRole !== 'admin') return c.json({ error: 'Admin access required' }, 403);
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const { sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const secret = generateBase32Secret(20);
+  const issuer = encodeURIComponent(cs.company_name || 'Bootstrap Digital Group');
+  const label = encodeURIComponent(`${cs.company_name || 'BDG'}:admin`);
+  const otpauthUri = `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+  const setupToken = await signSession(sessionSecret || 'totp-setup', `totpsetup:${secret}:${Date.now()}`);
+  return c.json({ ok: true, secret, otpauthUri, setupToken });
+});
+
+app.post('/api/auth/totp/enable', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ctx.actualRole !== 'admin') return c.json({ error: 'Admin access required' }, 403);
+  const b = await c.req.json<{ setupToken?: string; code?: string }>();
+  const setupToken = String(b.setupToken || '').trim();
+  const code = String(b.code || '').replace(/\s+/g, '');
+  const { sessionSecret } = await getAdminAuthSecrets(c.env.DB, c.env);
+  const dot = setupToken.lastIndexOf('.');
+  if (dot <= 0) return c.json({ error: 'Invalid setup session. Click Set Up 2FA again.' }, 400);
+  const payload = setupToken.slice(0, dot);
+  const expected = await signSession(sessionSecret || 'totp-setup', payload);
+  if (!timingSafeMatch(setupToken, expected)) return c.json({ error: 'Invalid setup token' }, 400);
+  const parts = payload.split(':');
+  if (parts.length !== 3 || parts[0] !== 'totpsetup') return c.json({ error: 'Invalid setup token' }, 400);
+  const secret = parts[1];
+  const issued = Number(parts[2] || 0);
+  if (!issued || Date.now() - issued > 600 * 1000) return c.json({ error: 'Setup expired. Start again.' }, 400);
+
+  if (!(await verifyTotpCode(secret, code))) {
+    return c.json({ error: 'Code did not match. Check your authenticator app and try again.' }, 400);
+  }
+
+  const enc = await encryptVaultText(secret, c.env);
+  await c.env.DB.prepare("UPDATE company_settings SET admin_totp_secret_enc = ?, admin_totp_enabled = 1, updated_at = datetime('now') WHERE id = 1")
+    .bind(enc)
+    .run();
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'auth.totp_enabled' });
+  return c.json({ ok: true, adminTotpEnabled: true });
+});
+
+app.post('/api/auth/totp/disable', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ctx.actualRole !== 'admin') return c.json({ error: 'Admin access required' }, 403);
+  const b = await c.req.json<{ password?: string }>();
+  if (!(await verifyAdminPassword(String(b.password || ''), c.env.DB, c.env))) {
+    return c.json({ error: 'Admin password is required to disable 2FA.' }, 400);
+  }
+  await c.env.DB.prepare("UPDATE company_settings SET admin_totp_secret_enc = '', admin_totp_enabled = 0, updated_at = datetime('now') WHERE id = 1").run();
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'auth.totp_disabled' });
+  return c.json({ ok: true, adminTotpEnabled: false });
+});
+
+app.get('/api/audit-logs', async (c) => {
+  const limit = Math.max(10, Math.min(250, Number(c.req.query('limit') || 60)));
+  const action = (c.req.query('action') || '').trim();
+  const where = action ? 'WHERE action LIKE ?' : '';
+  const stmt = c.env.DB.prepare(`SELECT * FROM audit_logs ${where} ORDER BY id DESC LIMIT ?`);
+  const { results } = action ? await stmt.bind(`${action}%`, limit).all() : await stmt.bind(limit).all();
+  return c.json({ logs: results || [] });
 });
 
 // Admin-only role preview switcher (lets Admin verify Partner/Director/Associate restrictions live)
@@ -1062,7 +1295,7 @@ function getSessionUsername(cookieHeader: string): string {
   return user || 'admin';
 }
 
-const buildDashboardHtml = async (env: AppEnv, req: Request) => {
+const buildDashboardHtml = async (env: AppEnv, req: Request, cspNonce: string) => {
   const [cs, ctx] = await Promise.all([getCompanySettings(env.DB, env), resolveRequestRole(req, env)]);
   const displayUser =
     ctx.actualRole === 'admin' && cs.admin_display_name && cs.admin_display_name !== 'admin'
@@ -1078,12 +1311,13 @@ const buildDashboardHtml = async (env: AppEnv, req: Request) => {
     avatarUrl: cs.admin_avatar_url || env.USER_AVATAR_URL || '',
     stagingMode: env.STAGING_MODE === 'true',
     stagingTestEmail: env.STAGING_TEST_EMAIL || 'test@example.com',
+    cspNonce,
   });
 };
 
-app.get('/', async (c) => c.html(await buildDashboardHtml(c.env, c.req.raw)));
+app.get('/', async (c) => c.html(await buildDashboardHtml(c.env, c.req.raw, c.get('cspNonce'))));
 for (const route of APP_ROUTES) {
-  app.get(`/${route}`, async (c) => c.html(await buildDashboardHtml(c.env, c.req.raw)));
+  app.get(`/${route}`, async (c) => c.html(await buildDashboardHtml(c.env, c.req.raw, c.get('cspNonce'))));
 }
 
 app.get('/api/health', async (c) => {
@@ -1452,11 +1686,12 @@ app.get('/api/invoices/:id/pdf', async (c) => {
     .bind(id)
     .first<PdfInvoiceRecord>();
   if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
-  const { results } = await c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
-    .bind(id)
-    .all<PdfInvoiceItem>();
+  const [{ results }, cs] = await Promise.all([
+    c.env.DB.prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC').bind(id).all<PdfInvoiceItem>(),
+    getCompanySettings(c.env.DB, c.env),
+  ]);
 
-  const pdfBytes = await generateInvoicePdf(invoice, results);
+  const pdfBytes = await generateInvoicePdf(invoice, results, cs);
   if (c.env.FILES) {
     const key = `invoices/invoice-${invoice.invoice_no}.pdf`;
     c.executionCtx.waitUntil(
@@ -1525,7 +1760,8 @@ app.post('/api/invoices/:id/send', async (c) => {
     htmlContent = `<p style="background:#fef3c7;border:1px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:12px;"><strong>STAGING TEST MODE</strong> — Intended To: ${escapeHtml(body.to_emails || invoice.billing_email || '(none)')}</p>${htmlContent}`;
   }
 
-  const pdfBytes = await generateInvoicePdf(invoice, items);
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const pdfBytes = await generateInvoicePdf(invoice, items, cs);
   const brevoPayload: Record<string, unknown> = {
     sender: { email: c.env.SENDER_EMAIL, name: c.env.SENDER_NAME },
     replyTo: { email: c.env.SENDER_EMAIL, name: c.env.SENDER_NAME },
@@ -2315,8 +2551,10 @@ app.post('/api/team', async (c) => {
   const res = await c.env.DB.prepare(
     `INSERT INTO team_members (role, name, email, mobile, city, state, profile_link, notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
   )
-    .bind(role, name, String(b.email || ''), String(b.mobile || ''), String(b.city || ''), String(b.state || ''), String(b.profile_link || ''), String(b.notes || ''))
+    .bind(role, name, String(b.email || ''), String(b.mobile || ''), String(b.city || ''), String(b.state || ''), sanitizeHttpUrl(b.profile_link), String(b.notes || ''))
     .run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'team.create', target: `${name} (${role})` });
   return c.json({ ok: true, id: res.meta.last_row_id }, 201);
 });
 
@@ -2345,6 +2583,14 @@ app.patch('/api/team/:id', async (c) => {
       id
     )
     .run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: 'team.update',
+    target: `team#${id}`,
+    details: [b.role ? `role=${b.role}` : '', b.status ? `status=${b.status}` : ''].filter(Boolean).join(', '),
+  });
   return c.json({ ok: true, id });
 });
 
@@ -2401,6 +2647,8 @@ app.get('/api/settings', async (c) => {
       hasBrevoKey: Boolean(c.env.BREVO_API_KEY),
       hasApiToken: Boolean(c.env.API_TOKEN),
       hasAdminPassword: Boolean(c.env.ADMIN_PASSWORD),
+      adminTotpEnabled: settings.admin_totp_enabled,
+      sessionTtlDays: settings.session_ttl_days,
     },
   });
 });
@@ -2411,6 +2659,7 @@ app.patch('/api/settings', async (c) => {
   if (companyName !== null && !companyName) {
     return c.json({ error: 'Company name cannot be empty' }, 400);
   }
+  const ttlDays = b.session_ttl_days !== undefined ? Math.max(1, Math.min(30, Math.round(Number(b.session_ttl_days)))) : null;
   await c.env.DB.prepare(
     `UPDATE company_settings SET
       company_name = COALESCE(NULLIF(?, ''), company_name),
@@ -2431,6 +2680,7 @@ app.patch('/api/settings', async (c) => {
       outreach_daily_cap = COALESCE(?, outreach_daily_cap),
       admin_display_name = COALESCE(NULLIF(?, ''), admin_display_name),
       admin_avatar_url = COALESCE(?, admin_avatar_url),
+      session_ttl_days = COALESCE(?, session_ttl_days),
       updated_at = datetime('now')
      WHERE id = 1`
   )
@@ -2452,9 +2702,12 @@ app.patch('/api/settings', async (c) => {
       b.invoice_footer !== undefined ? String(b.invoice_footer).trim() : null,
       b.outreach_daily_cap !== undefined ? Math.max(1, Math.min(300, Number(b.outreach_daily_cap))) : null,
       b.admin_display_name !== undefined ? String(b.admin_display_name).trim() : null,
-      b.admin_avatar_url !== undefined ? sanitizeHttpUrl(b.admin_avatar_url) : null
+      b.admin_avatar_url !== undefined ? sanitizeHttpUrl(b.admin_avatar_url) : null,
+      ttlDays
     )
     .run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'settings.update', target: 'company_settings' });
   const settings = await getCompanySettings(c.env.DB, c.env);
   return c.json({ ok: true, settings });
 });
@@ -2636,11 +2889,25 @@ function base32ToBytes(b32: string): Uint8Array {
   return new Uint8Array(out);
 }
 
-async function generateTotpCode(base32Secret: string): Promise<{ code: string; remaining: number; period: number }> {
-  const period = 30;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const counter = Math.floor(nowSec / period);
-  const remaining = period - (nowSec % period);
+function generateBase32Secret(byteLen = 20): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLen));
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += alphabet[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];
+  return out;
+}
+
+async function generateTotpCodeAt(base32Secret: string, counter: number): Promise<string> {
   const keyBytes = base32ToBytes(base32Secret);
   if (keyBytes.byteLength === 0) throw new Error('Invalid TOTP seed');
   const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
@@ -2657,8 +2924,27 @@ async function generateTotpCode(base32Secret: string): Promise<{ code: string; r
     ((hmac[offset + 1] & 0xff) << 16) |
     ((hmac[offset + 2] & 0xff) << 8) |
     (hmac[offset + 3] & 0xff);
-  const code = String(bin % 1_000_000).padStart(6, '0');
+  return String(bin % 1_000_000).padStart(6, '0');
+}
+
+async function generateTotpCode(base32Secret: string): Promise<{ code: string; remaining: number; period: number }> {
+  const period = 30;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const counter = Math.floor(nowSec / period);
+  const remaining = period - (nowSec % period);
+  const code = await generateTotpCodeAt(base32Secret, counter);
   return { code, remaining, period };
+}
+
+async function verifyTotpCode(base32Secret: string, candidate: string): Promise<boolean> {
+  const clean = candidate.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(clean)) return false;
+  const counter = Math.floor(Date.now() / 1000 / 30);
+  for (const delta of [-1, 0, 1]) {
+    const expected = await generateTotpCodeAt(base32Secret, counter + delta);
+    if (timingSafeMatch(clean, expected)) return true;
+  }
+  return false;
 }
 
 const VAULT_CATS = new Set(['cms', 'hosting', 'ftp', 'email', 'cdn', 'registrar', 'plugin', 'other']);
@@ -2792,6 +3078,8 @@ app.post('/api/vault', async (c) => {
       String(b.twofa_hint || '').trim()
     )
     .run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.create', target: `${domain} / ${accountLabel}` });
   return c.json({ ok: true, id: res.meta.last_row_id }, 201);
 });
 
@@ -2875,32 +3163,38 @@ app.patch('/api/vault/:id', async (c) => {
       id
     )
     .run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.update', target: `${domain} / ${String(existing.account_label || '')}` });
   return c.json({ ok: true, id });
 });
 
 app.post('/api/vault/:id/totp', async (c) => {
   const id = Number(c.req.param('id'));
-  const row = await c.env.DB.prepare('SELECT id, totp_secret_enc FROM domain_secrets WHERE id = ?')
+  const row = await c.env.DB.prepare('SELECT id, domain, account_label, totp_secret_enc FROM domain_secrets WHERE id = ?')
     .bind(id)
-    .first<{ id: number; totp_secret_enc: string }>();
+    .first<{ id: number; domain: string; account_label: string; totp_secret_enc: string }>();
   if (!row || !row.totp_secret_enc) return c.json({ error: 'No 2FA seed configured for this account' }, 404);
   const seed = await decryptVaultText(row.totp_secret_enc, c.env);
   if (!seed) return c.json({ error: 'Unable to decrypt 2FA seed' }, 500);
   const totp = await generateTotpCode(seed);
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.totp', target: `${row.domain} / ${row.account_label}` });
   return c.json({ ok: true, id: row.id, ...totp }, 200, { 'Cache-Control': 'no-store' });
 });
 
 app.post('/api/vault/:id/reveal', async (c) => {
   const id = Number(c.req.param('id'));
-  const row = await c.env.DB.prepare('SELECT id, password_enc, notes_enc, backup_codes_enc, has_totp FROM domain_secrets WHERE id = ?')
+  const row = await c.env.DB.prepare('SELECT id, domain, account_label, password_enc, notes_enc, backup_codes_enc, has_totp FROM domain_secrets WHERE id = ?')
     .bind(id)
-    .first<{ id: number; password_enc: string; notes_enc: string; backup_codes_enc: string; has_totp: number }>();
+    .first<{ id: number; domain: string; account_label: string; password_enc: string; notes_enc: string; backup_codes_enc: string; has_totp: number }>();
   if (!row) return c.json({ error: 'Secret not found' }, 404);
   const [password, notes, backup_codes] = await Promise.all([
     decryptVaultText(row.password_enc, c.env),
     decryptVaultText(row.notes_enc, c.env),
     decryptVaultText(row.backup_codes_enc, c.env),
   ]);
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.reveal', target: `${row.domain} / ${row.account_label}` });
   return c.json({ ok: true, id: row.id, password, notes, backup_codes, has_totp: Boolean(row.has_totp) }, 200, {
     'Cache-Control': 'no-store',
   });
@@ -2908,7 +3202,10 @@ app.post('/api/vault/:id/reveal', async (c) => {
 
 app.delete('/api/vault/:id', async (c) => {
   const id = Number(c.req.param('id'));
+  const existing = await c.env.DB.prepare('SELECT domain, account_label FROM domain_secrets WHERE id = ?').bind(id).first<{ domain: string; account_label: string }>();
   await c.env.DB.prepare('DELETE FROM domain_secrets WHERE id = ?').bind(id).run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.delete', target: existing ? `${existing.domain} / ${existing.account_label}` : `vault#${id}` });
   return c.json({ ok: true, id });
 });
 
