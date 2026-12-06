@@ -222,6 +222,7 @@ export function renderDashboardHtml(opts: {
   <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
   <div class="nav-group">Infrastructure</div>
   <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
+  <a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>
   <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>
   <div class="sidebar-foot">
     <div class="user-card">
@@ -565,13 +566,44 @@ export function renderDashboardHtml(opts: {
   </section>
 
   <section id="tab-sites" class="tab">
-    <header><h1>Sites, Domains &amp; SSL Registry</h1></header>
+    <header>
+      <h1>Sites, Domains &amp; SSL Registry</h1>
+      <button class="btn btn-ghost" onclick="navTo('vault', null, null)">Open Secret Vault</button>
+    </header>
     <div class="card" style="overflow-x:auto">
       <table>
-        <thead><tr><th>Domain</th><th>Client</th><th>Host</th><th>Registrar</th><th>CDN</th><th>SSL</th><th>Uptime</th></tr></thead>
+        <thead><tr><th>Domain</th><th>Client</th><th>Host</th><th>Registrar</th><th>CDN</th><th>SSL</th><th>Uptime</th><th>Secrets</th></tr></thead>
         <tbody id="sites-body"></tbody>
       </table>
     </div>
+  </section>
+
+  <section id="tab-vault" class="tab">
+    <header>
+      <div>
+        <h1>Domain Secret Vault <span class="badge b-up" id="vault-enc-badge" style="vertical-align:middle;margin-left:6px">AES-256-GCM Encrypted</span></h1>
+      </div>
+      <div class="toolbar" style="margin:0">
+        <input id="vault-search" placeholder="Search domain, account, username..." oninput="debounceVault()" style="width:220px" />
+        <select id="vault-domain-filter" onchange="loadVault()">
+          <option value="all">All Domains</option>
+        </select>
+        <select id="vault-cat-filter" onchange="loadVault()">
+          <option value="all">All Categories</option>
+          <option value="cms">CMS / Admin</option>
+          <option value="hosting">Hosting / cPanel</option>
+          <option value="email">Email / Webmail</option>
+          <option value="cdn">DNS / CDN</option>
+          <option value="ftp">FTP / SFTP</option>
+          <option value="registrar">Registrar</option>
+          <option value="plugin">Plugins / SaaS</option>
+          <option value="other">Other</option>
+        </select>
+        <button class="btn" onclick="openVaultModal()">+ Add Secret</button>
+      </div>
+    </header>
+    <div class="grid-4" id="vault-kpi-cards"></div>
+    <div id="vault-groups" style="display:flex;flex-direction:column;gap:14px"></div>
   </section>
 
   <section id="tab-settings" class="tab">
@@ -880,6 +912,58 @@ export function renderDashboardHtml(opts: {
   </div>
 </div>
 
+<!-- Add / Edit Domain Secret Modal -->
+<div class="modal-bg" id="vault-modal">
+  <div class="modal" style="max-width:600px">
+    <h2 id="vault-modal-title" style="font-size:18px;margin-bottom:14px;">Add Domain Secret</h2>
+    <input type="hidden" id="vl-id" />
+    <div class="split">
+      <div class="form-group">
+        <label>Domain</label>
+        <input id="vl-domain" list="vault-domain-list" placeholder="e.g. bootstrapdigitalgroup.com" />
+        <datalist id="vault-domain-list"></datalist>
+      </div>
+      <div class="form-group">
+        <label>Customer / Owner Group</label>
+        <input id="vl-customer" placeholder="e.g. Bootstrap Digital Group" />
+      </div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Account / Service Label</label><input id="vl-label" placeholder="e.g. WordPress Admin, cPanel, Cloudflare" /></div>
+      <div class="form-group">
+        <label>Category</label>
+        <select id="vl-cat">
+          <option value="cms">CMS / Admin</option>
+          <option value="hosting">Hosting / cPanel</option>
+          <option value="email">Email / Webmail</option>
+          <option value="cdn">DNS / CDN</option>
+          <option value="ftp">FTP / SFTP</option>
+          <option value="registrar">Registrar</option>
+          <option value="plugin">Plugins / SaaS</option>
+          <option value="other">Other</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group"><label>Login URL</label><input id="vl-url" placeholder="https://example.com/wp-admin" /></div>
+    <div class="split">
+      <div class="form-group"><label>Username / Email</label><input id="vl-user" autocomplete="off" /></div>
+      <div class="form-group">
+        <label style="display:flex;justify-content:space-between;align-items:center">
+          <span>Password (AES-256 encrypted)</span>
+          <a href="#" onclick="genStrongPassword();return false" style="color:var(--accent);font-size:11px;text-decoration:none">Generate Strong</a>
+        </label>
+        <input id="vl-pass" type="text" autocomplete="off" placeholder="Enter password" />
+      </div>
+    </div>
+    <div class="form-group"><label>2FA / Billing Hint (non-sensitive badge)</label><input id="vl-2fa" placeholder="e.g. Google Auth 2FA, CC on file, Manual renewal" /></div>
+    <div class="form-group"><label>Encrypted Private Notes</label><textarea id="vl-notes" rows="2" placeholder="Recovery hints, port numbers, PINs (encrypted at rest)..."></textarea></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn btn-ghost" onclick="closeModal('vault-modal')">Cancel</button>
+      <button class="btn" onclick="submitVaultSecret()">Save Secret</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add Transaction Modal -->
 <div class="modal-bg" id="tx-modal">
   <div class="modal">
@@ -935,6 +1019,7 @@ const VALID_TABS = {
   team: 'Partners & Team',
   services: 'Services',
   sites: 'Sites & SSL Registry',
+  vault: 'Secret Vault',
   settings: 'Company Settings',
 };
 
@@ -988,6 +1073,7 @@ function showTab(name, btn, pushUrl = false) {
   if (name === 'services') loadServices();
   if (name === 'leads') loadLeads();
   if (name === 'sites') loadSites();
+  if (name === 'vault') loadVault();
   if (name === 'settings') loadSettings();
 }
 
@@ -1294,8 +1380,234 @@ async function loadSites() {
     '<tr><td><strong>' + esc(s.domain) + '</strong></td><td>' + esc(s.client_name || 'BDG / Misc') + '</td>' +
     '<td>' + esc(s.host_provider) + '</td><td>' + esc(s.registrar) + '</td>' +
     '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(s.cdn_provider) + '</span></td>' +
-    '<td>' + esc(s.ssl_provider) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(s.uptime_status) + '</span></td></tr>'
+    '<td>' + esc(s.ssl_provider) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(s.uptime_status) + '</span></td>' +
+    '<td><button class="btn btn-sm btn-ghost" onclick="openDomainVault(\\'' + esc(s.domain) + '\\')">' + (s.secret_count ? (s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's')) : '+ Add') + '</button></td></tr>'
   ).join('');
+}
+
+let vaultCache = {};
+let vaultTimer = null;
+let pendingVaultDomain = null;
+const vaultRevealTimers = {};
+
+function openDomainVault(domain) {
+  pendingVaultDomain = domain;
+  showTab('vault', null, true);
+}
+
+function debounceVault() {
+  clearTimeout(vaultTimer);
+  vaultTimer = setTimeout(loadVault, 220);
+}
+
+const VAULT_CAT_LABELS = {
+  cms: 'CMS / Admin', hosting: 'Hosting', email: 'Email', cdn: 'DNS / CDN',
+  ftp: 'FTP', registrar: 'Registrar', plugin: 'Plugin / SaaS', other: 'Other',
+};
+
+async function loadVault() {
+  const domSel = document.getElementById('vault-domain-filter');
+  if (pendingVaultDomain) {
+    if (![...domSel.options].some(o => o.value === pendingVaultDomain)) {
+      const opt = document.createElement('option');
+      opt.value = pendingVaultDomain;
+      opt.textContent = pendingVaultDomain;
+      domSel.appendChild(opt);
+    }
+    domSel.value = pendingVaultDomain;
+    pendingVaultDomain = null;
+  }
+  const domain = domSel.value || 'all';
+  const cat = document.getElementById('vault-cat-filter').value || 'all';
+  const q = document.getElementById('vault-search').value.trim();
+  const url = '/api/vault?domain=' + encodeURIComponent(domain) + '&category=' + encodeURIComponent(cat) + (q ? '&q=' + encodeURIComponent(q) : '');
+  const d = await fetch(url).then(r => r.json());
+
+  const curDom = domSel.value || 'all';
+  const allDoms = d.domains || [];
+  domSel.innerHTML = '<option value="all">All Domains (' + allDoms.length + ')</option>' +
+    allDoms.map(x => '<option value="' + esc(x.domain) + '"' + (curDom === x.domain ? ' selected' : '') + '>' + esc(x.domain) + ' (' + x.cnt + ')</option>').join('');
+  if (curDom !== 'all' && ![...domSel.options].some(o => o.value === curDom)) {
+    const opt = document.createElement('option');
+    opt.value = curDom; opt.textContent = curDom; opt.selected = true;
+    domSel.appendChild(opt);
+  }
+
+  const dl = document.getElementById('vault-domain-list');
+  const uniqSites = [...new Set([...(d.knownSites || []).map(s => s.domain), ...allDoms.map(x => x.domain)])].sort();
+  dl.innerHTML = uniqSites.map(dm => '<option value="' + esc(dm) + '"></option>').join('');
+
+  const rows = d.secrets || [];
+  vaultCache = {};
+  const byDom = new Map();
+  let withPw = 0;
+  for (const r of rows) {
+    vaultCache[r.id] = r;
+    if (r.has_password) withPw++;
+    if (!byDom.has(r.domain)) byDom.set(r.domain, { domain: r.domain, customer: r.customer_group, items: [] });
+    byDom.get(r.domain).items.push(r);
+  }
+
+  document.getElementById('vault-kpi-cards').innerHTML = [
+    { l: 'Protected Domains', v: allDoms.length, s: byDom.size + ' matching current filter', c: 'blue' },
+    { l: 'Saved Accounts', v: rows.length, s: withPw + ' with encrypted passwords', c: 'green' },
+    { l: 'Encryption at Rest', v: d.encrypted ? 'AES-256' : 'Unset', s: 'Web Crypto AES-GCM · per-item IV', c: d.encrypted ? 'green' : 'red' },
+    { l: 'Zero-List Exposure', v: 'On-Demand', s: 'Auto-hides 15s after reveal', c: 'amber' },
+  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+
+  if (byDom.size === 0) {
+    document.getElementById('vault-groups').innerHTML =
+      '<div class="card" style="text-align:center;color:var(--muted);padding:28px">No secrets saved for this filter yet. Click <strong>+ Add Secret</strong> to store credentials securely.</div>';
+    return;
+  }
+
+  document.getElementById('vault-groups').innerHTML = [...byDom.values()].map(g => {
+    const trs = g.items.map(it => {
+      const linkHtml = it.login_url && /^https?:\\/\\//i.test(it.login_url)
+        ? ' <a href="' + esc(it.login_url) + '" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-size:11px">&#8599;</a>'
+        : (it.login_url ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.login_url) + '</div>' : '');
+      const userCell = it.username
+        ? '<code style="font-size:12px">' + esc(it.username) + '</code> <button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="copyText(' + JSON.stringify(it.username) + ', \\'Username\\')">Copy</button>'
+        : '<span style="color:var(--muted)">—</span>';
+      const pwCell = it.has_password
+        ? '<span id="vpw-' + it.id + '" style="font-family:ui-monospace,monospace;letter-spacing:.1em;color:var(--muted)">••••••••</span> ' +
+          '<button class="btn btn-sm btn-ghost" id="vrev-' + it.id + '" style="padding:2px 7px;font-size:11px" onclick="toggleReveal(' + it.id + ')">Reveal</button> ' +
+          '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="copyVaultPassword(' + it.id + ')">Copy</button>'
+        : '<span style="color:var(--muted)">—</span>';
+      const hintParts = [];
+      if (it.twofa_hint) hintParts.push('<span class="badge b-invoiced">' + esc(it.twofa_hint) + '</span>');
+      if (it.has_notes) hintParts.push('<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="revealVaultNotes(' + it.id + ')">Notes</button>');
+      return '<tr>' +
+        '<td><strong>' + esc(it.account_label) + '</strong>' + linkHtml + '</td>' +
+        '<td><span class="badge b-closed">' + esc(VAULT_CAT_LABELS[it.category] || it.category) + '</span></td>' +
+        '<td>' + userCell + '</td>' +
+        '<td style="white-space:nowrap">' + pwCell + '</td>' +
+        '<td>' + (hintParts.join(' ') || '<span style="color:var(--muted)">—</span>') + '</td>' +
+        '<td style="white-space:nowrap;display:flex;gap:6px">' +
+          '<button class="btn btn-sm btn-ghost" onclick="openVaultModal(' + it.id + ')">Edit</button>' +
+          '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteVaultSecret(' + it.id + ')">Delete</button>' +
+        '</td></tr>';
+    }).join('');
+    return '<div class="card" style="overflow-x:auto">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap">' +
+        '<div><strong style="font-size:15px">' + esc(g.domain) + '</strong>' +
+          (g.customer ? ' <span style="font-size:12px;color:var(--muted)">· ' + esc(g.customer) + '</span>' : '') +
+          ' <span class="badge b-archived" style="margin-left:6px">' + g.items.length + ' account' + (g.items.length === 1 ? '' : 's') + '</span></div>' +
+        '<button class="btn btn-sm btn-ghost" onclick="openVaultModal(null, \\'' + esc(g.domain) + '\\', \\'' + esc(g.customer || '') + '\\')">+ Add for ' + esc(g.domain) + '</button>' +
+      '</div>' +
+      '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA / Notes</th><th>Actions</th></tr></thead><tbody>' + trs + '</tbody></table>' +
+    '</div>';
+  }).join('');
+}
+
+async function copyText(val, label) {
+  await navigator.clipboard.writeText(val);
+  toast((label || 'Value') + ' copied to clipboard');
+}
+
+async function toggleReveal(id) {
+  const el = document.getElementById('vpw-' + id);
+  const btn = document.getElementById('vrev-' + id);
+  if (!el || !btn) return;
+  if (el.dataset.shown === '1') {
+    el.textContent = '••••••••';
+    el.style.letterSpacing = '.1em';
+    el.style.color = 'var(--muted)';
+    el.dataset.shown = '0';
+    btn.textContent = 'Reveal';
+    clearTimeout(vaultRevealTimers[id]);
+    return;
+  }
+  const res = await fetch('/api/vault/' + id + '/reveal', { method: 'POST' });
+  const d = await res.json();
+  if (!res.ok) { toast('Failed to decrypt secret', false); return; }
+  el.textContent = d.password || '(empty)';
+  el.style.letterSpacing = '0';
+  el.style.color = 'var(--text)';
+  el.dataset.shown = '1';
+  btn.textContent = 'Hide';
+  clearTimeout(vaultRevealTimers[id]);
+  vaultRevealTimers[id] = setTimeout(() => {
+    if (el.dataset.shown === '1') toggleReveal(id);
+  }, 15000);
+}
+
+async function copyVaultPassword(id) {
+  const res = await fetch('/api/vault/' + id + '/reveal', { method: 'POST' });
+  const d = await res.json();
+  if (!res.ok || !d.password) { toast('No password to copy', false); return; }
+  await navigator.clipboard.writeText(d.password);
+  toast('Password decrypted & copied to clipboard');
+}
+
+async function revealVaultNotes(id) {
+  const res = await fetch('/api/vault/' + id + '/reveal', { method: 'POST' });
+  const d = await res.json();
+  if (!res.ok) { toast('Failed to decrypt notes', false); return; }
+  alert('Encrypted Notes:\\n\\n' + (d.notes || '(none)'));
+}
+
+function genStrongPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_';
+  const arr = new Uint8Array(20);
+  crypto.getRandomValues(arr);
+  document.getElementById('vl-pass').value = [...arr].map(b => chars[b % chars.length]).join('');
+}
+
+async function openVaultModal(id, presetDomain, presetCustomer) {
+  const it = id ? vaultCache[id] : null;
+  const activeDom = document.getElementById('vault-domain-filter').value;
+  document.getElementById('vault-modal-title').textContent = it ? 'Edit Domain Secret' : 'Add Domain Secret';
+  document.getElementById('vl-id').value = it ? it.id : '';
+  document.getElementById('vl-domain').value = it ? it.domain : (presetDomain || (activeDom !== 'all' ? activeDom : ''));
+  document.getElementById('vl-customer').value = it ? (it.customer_group || '') : (presetCustomer || '');
+  document.getElementById('vl-label').value = it ? it.account_label : '';
+  document.getElementById('vl-cat').value = it ? (it.category || 'cms') : 'cms';
+  document.getElementById('vl-url').value = it ? (it.login_url || '') : '';
+  document.getElementById('vl-user').value = it ? (it.username || '') : '';
+  document.getElementById('vl-pass').value = '';
+  document.getElementById('vl-pass').placeholder = it && it.has_password ? 'Leave blank to keep existing encrypted password' : 'Enter password';
+  document.getElementById('vl-2fa').value = it ? (it.twofa_hint || '') : '';
+  document.getElementById('vl-notes').value = '';
+  if (it && it.has_notes) {
+    const rev = await fetch('/api/vault/' + it.id + '/reveal', { method: 'POST' }).then(r => r.json());
+    document.getElementById('vl-notes').value = rev.notes || '';
+  }
+  document.getElementById('vault-modal').classList.add('open');
+}
+
+async function submitVaultSecret() {
+  const id = document.getElementById('vl-id').value;
+  const domain = document.getElementById('vl-domain').value.trim();
+  const label = document.getElementById('vl-label').value.trim();
+  if (!domain || !label) { toast('Domain and Account Label are required', false); return; }
+  const payload = {
+    domain,
+    customer_group: document.getElementById('vl-customer').value.trim(),
+    account_label: label,
+    category: document.getElementById('vl-cat').value,
+    login_url: document.getElementById('vl-url').value.trim(),
+    username: document.getElementById('vl-user').value.trim(),
+    twofa_hint: document.getElementById('vl-2fa').value.trim(),
+    notes: document.getElementById('vl-notes').value.trim(),
+  };
+  const pw = document.getElementById('vl-pass').value;
+  if (pw) payload.password = pw;
+  const res = await fetch(id ? ('/api/vault/' + id) : '/api/vault', {
+    method: id ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  closeModal('vault-modal');
+  if (res.ok) { toast(id ? 'Secret updated & encrypted!' : 'Secret saved & encrypted!'); loadVault(); }
+  else toast('Failed to save secret', false);
+}
+
+async function deleteVaultSecret(id) {
+  if (!confirm('Permanently delete this secret from the vault?')) return;
+  await fetch('/api/vault/' + id, { method: 'DELETE' });
+  toast('Secret deleted');
+  loadVault();
 }
 
 let currentLeadsCache = {};

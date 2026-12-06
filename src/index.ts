@@ -7,6 +7,7 @@ type AppEnv = Env & {
   FILES?: R2Bucket;
   API_TOKEN?: string;
   ADMIN_PASSWORD?: string;
+  VAULT_ENCRYPTION_KEY?: string;
   BUSINESS_NAME?: string;
   USER_AVATAR_URL?: string;
   OUTREACH_SENDER_EMAIL?: string;
@@ -30,6 +31,7 @@ const APP_ROUTES = [
   'team',
   'services',
   'sites',
+  'vault',
   'settings',
 ] as const;
 
@@ -981,7 +983,8 @@ app.post('/api/webhooks/payment', async (c) => {
 // === Sites, Domains & SSL Registry (NEED 2) ===
 app.get('/api/sites', async (c) => {
   const { results } = await c.env.DB.prepare(`
-    SELECT s.*, c.name AS client_name
+    SELECT s.*, c.name AS client_name,
+      (SELECT COUNT(*) FROM domain_secrets ds WHERE LOWER(ds.domain) = LOWER(s.domain) OR ds.site_id = s.id) AS secret_count
     FROM sites s
     LEFT JOIN clients c ON c.id = s.client_id
     ORDER BY s.domain ASC
@@ -1718,6 +1721,272 @@ app.get('/api/employee-dashboard', async (c) => {
     activeClients: clientRes.results || [],
     serviceCoverage: serviceRes.results || [],
   });
+});
+
+// === Encrypted Domain Secret Vault (AES-256-GCM at rest) ===
+async function importVaultKey(env: AppEnv): Promise<CryptoKey> {
+  const rawKey = env.VAULT_ENCRYPTION_KEY?.trim();
+  if (!rawKey) throw new Error('VAULT_ENCRYPTION_KEY is not configured');
+  let keyBytes: Uint8Array;
+  try {
+    const decoded = Uint8Array.from(atob(rawKey), (ch) => ch.charCodeAt(0));
+    keyBytes = decoded.byteLength === 32 ? decoded : new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawKey)));
+  } catch {
+    keyBytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawKey)));
+  }
+  return crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptVaultText(plain: string, env: AppEnv): Promise<string> {
+  if (!plain) return '';
+  const key = await importVaultKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plain));
+  return `v1:${uint8ToBase64(iv)}:${uint8ToBase64(new Uint8Array(ct))}`;
+}
+
+async function decryptVaultText(blob: string, env: AppEnv): Promise<string> {
+  if (!blob) return '';
+  if (!blob.startsWith('v1:')) return '';
+  const parts = blob.split(':');
+  if (parts.length !== 3) return '';
+  const key = await importVaultKey(env);
+  const iv = Uint8Array.from(atob(parts[1]), (ch) => ch.charCodeAt(0));
+  const ct = Uint8Array.from(atob(parts[2]), (ch) => ch.charCodeAt(0));
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+  return new TextDecoder().decode(plain);
+}
+
+const VAULT_CATS = new Set(['cms', 'hosting', 'ftp', 'email', 'cdn', 'registrar', 'plugin', 'other']);
+
+function normalizeVaultDomain(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/.*$/, '');
+}
+
+app.get('/api/vault', async (c) => {
+  const domain = (c.req.query('domain') || '').trim().toLowerCase();
+  const category = (c.req.query('category') || 'all').trim().toLowerCase();
+  const q = (c.req.query('q') || '').trim().toLowerCase();
+
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+  if (domain && domain !== 'all') {
+    clauses.push('LOWER(domain) = ?');
+    binds.push(domain);
+  }
+  if (category && category !== 'all') {
+    clauses.push('category = ?');
+    binds.push(category);
+  }
+  if (q) {
+    clauses.push('(LOWER(domain) LIKE ? OR LOWER(customer_group) LIKE ? OR LOWER(account_label) LIKE ? OR LOWER(username) LIKE ? OR LOWER(login_url) LIKE ?)');
+    const like = `%${q}%`;
+    binds.push(like, like, like, like, like);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const [rowsRes, domRes, sitesRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id, site_id, domain, customer_group, account_label, category, login_url, username,
+              has_password, has_notes, twofa_hint, created_at, updated_at
+       FROM domain_secrets ${where}
+       ORDER BY customer_group ASC, domain ASC, category ASC, account_label ASC`
+    )
+      .bind(...binds)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT domain, customer_group, COUNT(*) AS cnt
+       FROM domain_secrets
+       GROUP BY domain
+       ORDER BY domain ASC`
+    ).all(),
+    c.env.DB.prepare('SELECT id, domain FROM sites ORDER BY domain ASC').all(),
+  ]);
+
+  return c.json({
+    encrypted: Boolean(c.env.VAULT_ENCRYPTION_KEY),
+    secrets: rowsRes.results || [],
+    domains: domRes.results || [],
+    knownSites: sitesRes.results || [],
+  });
+});
+
+app.post('/api/vault', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>();
+  const domain = normalizeVaultDomain(String(b.domain || ''));
+  const accountLabel = String(b.account_label || '').trim();
+  if (!domain || !accountLabel) {
+    return c.json({ error: 'Domain and Account Label are required' }, 400);
+  }
+  const cat = VAULT_CATS.has(String(b.category || '')) ? String(b.category) : 'cms';
+  const password = String(b.password || '');
+  const notes = String(b.notes || '');
+  const passwordEnc = password ? await encryptVaultText(password, c.env) : '';
+  const notesEnc = notes ? await encryptVaultText(notes, c.env) : '';
+
+  const site = await c.env.DB.prepare('SELECT id FROM sites WHERE LOWER(domain) = ?').bind(domain).first<{ id: number }>();
+
+  const res = await c.env.DB.prepare(
+    `INSERT INTO domain_secrets (site_id, domain, customer_group, account_label, category, login_url, username, password_enc, notes_enc, has_password, has_notes, twofa_hint)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      site?.id ?? null,
+      domain,
+      String(b.customer_group || '').trim(),
+      accountLabel,
+      cat,
+      String(b.login_url || '').trim(),
+      String(b.username || '').trim(),
+      passwordEnc,
+      notesEnc,
+      password ? 1 : 0,
+      notes ? 1 : 0,
+      String(b.twofa_hint || '').trim()
+    )
+    .run();
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.patch('/api/vault/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>();
+  const existing = await c.env.DB.prepare('SELECT * FROM domain_secrets WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!existing) return c.json({ error: 'Secret not found' }, 404);
+
+  const domain = b.domain !== undefined ? normalizeVaultDomain(String(b.domain)) : String(existing.domain);
+  const site = await c.env.DB.prepare('SELECT id FROM sites WHERE LOWER(domain) = ?').bind(domain).first<{ id: number }>();
+  const cat = b.category !== undefined && VAULT_CATS.has(String(b.category)) ? String(b.category) : String(existing.category);
+
+  let passwordEnc = String(existing.password_enc || '');
+  let hasPassword = Number(existing.has_password || 0);
+  if (b.clear_password === true) {
+    passwordEnc = '';
+    hasPassword = 0;
+  } else if (typeof b.password === 'string' && b.password.length > 0) {
+    passwordEnc = await encryptVaultText(b.password, c.env);
+    hasPassword = 1;
+  }
+
+  let notesEnc = String(existing.notes_enc || '');
+  let hasNotes = Number(existing.has_notes || 0);
+  if (b.notes !== undefined) {
+    const nStr = String(b.notes || '');
+    notesEnc = nStr ? await encryptVaultText(nStr, c.env) : '';
+    hasNotes = nStr ? 1 : 0;
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE domain_secrets SET
+      site_id = ?, domain = ?, customer_group = ?, account_label = ?, category = ?,
+      login_url = ?, username = ?, password_enc = ?, notes_enc = ?,
+      has_password = ?, has_notes = ?, twofa_hint = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  )
+    .bind(
+      site?.id ?? null,
+      domain,
+      b.customer_group !== undefined ? String(b.customer_group).trim() : String(existing.customer_group || ''),
+      b.account_label !== undefined && String(b.account_label).trim() ? String(b.account_label).trim() : String(existing.account_label),
+      cat,
+      b.login_url !== undefined ? String(b.login_url).trim() : String(existing.login_url || ''),
+      b.username !== undefined ? String(b.username).trim() : String(existing.username || ''),
+      passwordEnc,
+      notesEnc,
+      hasPassword,
+      hasNotes,
+      b.twofa_hint !== undefined ? String(b.twofa_hint).trim() : String(existing.twofa_hint || ''),
+      id
+    )
+    .run();
+  return c.json({ ok: true, id });
+});
+
+app.post('/api/vault/:id/reveal', async (c) => {
+  const id = Number(c.req.param('id'));
+  const row = await c.env.DB.prepare('SELECT id, password_enc, notes_enc FROM domain_secrets WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; password_enc: string; notes_enc: string }>();
+  if (!row) return c.json({ error: 'Secret not found' }, 404);
+  const password = await decryptVaultText(row.password_enc, c.env);
+  const notes = await decryptVaultText(row.notes_enc, c.env);
+  return c.json({ ok: true, id: row.id, password, notes }, 200, { 'Cache-Control': 'no-store' });
+});
+
+app.delete('/api/vault/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  await c.env.DB.prepare('DELETE FROM domain_secrets WHERE id = ?').bind(id).run();
+  return c.json({ ok: true, id });
+});
+
+app.post('/api/vault/import', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const body = await c.req.json<{
+    items: Array<{
+      domain: string;
+      customer_group?: string;
+      account_label: string;
+      category?: string;
+      login_url?: string;
+      username?: string;
+      password?: string;
+      notes?: string;
+      twofa_hint?: string;
+    }>;
+  }>();
+  const items = Array.isArray(body.items) ? body.items : [];
+  const sitesRes = await c.env.DB.prepare('SELECT id, domain FROM sites').all();
+  const siteMap = new Map<string, number>();
+  for (const s of (sitesRes.results || []) as Array<{ id: number; domain: string }>) {
+    siteMap.set(s.domain.toLowerCase(), s.id);
+  }
+  let inserted = 0;
+  let skipped = 0;
+  for (const it of items) {
+    const domain = normalizeVaultDomain(it.domain);
+    const label = String(it.account_label || '').trim();
+    const username = String(it.username || '').trim();
+    if (!domain || !label) continue;
+    const dup = await c.env.DB.prepare(
+      'SELECT id FROM domain_secrets WHERE LOWER(domain) = ? AND LOWER(account_label) = ? AND LOWER(username) = ?'
+    )
+      .bind(domain, label.toLowerCase(), username.toLowerCase())
+      .first();
+    if (dup) {
+      skipped++;
+      continue;
+    }
+    const cat = VAULT_CATS.has(String(it.category || '')) ? String(it.category) : 'cms';
+    const pw = String(it.password || '');
+    const nt = String(it.notes || '');
+    const pwEnc = pw ? await encryptVaultText(pw, c.env) : '';
+    const ntEnc = nt ? await encryptVaultText(nt, c.env) : '';
+    await c.env.DB.prepare(
+      `INSERT INTO domain_secrets (site_id, domain, customer_group, account_label, category, login_url, username, password_enc, notes_enc, has_password, has_notes, twofa_hint)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        siteMap.get(domain) ?? null,
+        domain,
+        String(it.customer_group || '').trim(),
+        label,
+        cat,
+        String(it.login_url || '').trim(),
+        username,
+        pwEnc,
+        ntEnc,
+        pw ? 1 : 0,
+        nt ? 1 : 0,
+        String(it.twofa_hint || '').trim()
+      )
+      .run();
+    inserted++;
+  }
+  return c.json({ ok: true, inserted, skipped });
 });
 
 export default app;
