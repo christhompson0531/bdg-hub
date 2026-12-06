@@ -147,7 +147,15 @@ export function renderDashboardHtml(opts: {
   .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
   .green { color: var(--green); } .amber { color: var(--amber); } .red { color: var(--red); } .blue { color: #60a5fa; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; padding: 10px 12px; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+  th { text-align: left; padding: 10px 12px; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th.sortable { cursor: pointer; user-select: none; transition: color .12s; }
+  th.sortable:hover { color: var(--text); }
+  th.sortable::after { content: ' ⇅'; opacity: .28; font-size: 10px; margin-left: 2px; }
+  th.sortable:hover::after { opacity: .65; }
+  th.sort-asc { color: var(--heading-accent); }
+  th.sort-asc::after { content: ' ▲'; opacity: 1; }
+  th.sort-desc { color: var(--heading-accent); }
+  th.sort-desc::after { content: ' ▼'; opacity: 1; }
   td { padding: 10px 12px; border-bottom: 1px solid rgba(38,51,72,.55); vertical-align: middle; }
   tr:hover td { background: var(--row-hover); }
   .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: capitalize; }
@@ -1159,6 +1167,64 @@ function toast(msg, ok = true) {
   el.innerHTML = '<div class="alert ' + (ok ? 'alert-ok' : 'alert-warn') + '">' + esc(msg) + '</div>';
   setTimeout(() => { el.innerHTML = ''; }, 5000);
 }
+
+const NON_SORTABLE_HEADERS = new Set(['actions', 'password', '2fa & notes']);
+
+function markSortableHeaders(root) {
+  (root || document).querySelectorAll('table thead th').forEach(th => {
+    const label = (th.textContent || '').trim().toLowerCase();
+    if (!NON_SORTABLE_HEADERS.has(label)) th.classList.add('sortable');
+  });
+}
+
+function getCellSortValue(tr, idx) {
+  const td = tr.children[idx];
+  if (!td) return { type: 'str', v: '' };
+  const sel = td.querySelector('select');
+  const raw = (sel ? sel.value : (td.textContent || '')).trim();
+  if (!raw || raw === '—') return { type: 'str', v: '' };
+  if (/^\\d{4}-\\d{2}-\\d{2}/.test(raw)) return { type: 'str', v: raw.slice(0, 10) };
+  const money = raw.replace(/[$,\\s]/g, '');
+  if (/^-?\\d+(\\.\\d+)?$/.test(money)) return { type: 'num', v: Number(money) };
+  const leadNum = raw.match(/^(\\d+)\\s+account/i);
+  if (leadNum) return { type: 'num', v: Number(leadNum[1]) };
+  if (/^\\+\\s*add$/i.test(raw)) return { type: 'num', v: 0 };
+  return { type: 'str', v: raw.toLowerCase() };
+}
+
+document.addEventListener('click', (e) => {
+  const th = e.target?.closest ? e.target.closest('table thead th.sortable') : null;
+  if (!th) return;
+  const table = th.closest('table');
+  const tbody = table?.querySelector('tbody');
+  if (!tbody) return;
+  const ths = [...th.parentElement.children];
+  const colIdx = ths.indexOf(th);
+  if (colIdx < 0) return;
+
+  const nextDir = th.classList.contains('sort-asc') ? 'desc' : 'asc';
+  ths.forEach(h => h.classList.remove('sort-asc', 'sort-desc'));
+  th.classList.add(nextDir === 'asc' ? 'sort-asc' : 'sort-desc');
+
+  const allRows = [...tbody.querySelectorAll('tr')];
+  const emptyRows = allRows.filter(r => r.classList.contains('search-empty-row') || r.children.length === 1);
+  const dataRows = allRows.filter(r => !emptyRows.includes(r));
+  const mult = nextDir === 'asc' ? 1 : -1;
+
+  dataRows.sort((a, b) => {
+    const va = getCellSortValue(a, colIdx);
+    const vb = getCellSortValue(b, colIdx);
+    if (va.type === 'num' && vb.type === 'num') return (va.v - vb.v) * mult;
+    return String(va.v).localeCompare(String(vb.v), undefined, { numeric: true, sensitivity: 'base' }) * mult;
+  });
+
+  for (const r of dataRows) tbody.appendChild(r);
+  for (const r of emptyRows) tbody.appendChild(r);
+});
+
+markSortableHeaders(document);
+const _vg = document.getElementById('vault-groups');
+if (_vg) new MutationObserver(() => markSortableHeaders(_vg)).observe(_vg, { childList: true });
 
 function filterTable(tbodyId, inputId) {
   const tbody = document.getElementById(tbodyId);
