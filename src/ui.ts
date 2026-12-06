@@ -61,6 +61,7 @@ export function renderDashboardHtml(opts: {
   const avatarInner = opts.avatarUrl
     ? `<img src="${escHtml(opts.avatarUrl)}" alt="${user}" />`
     : `<span>${initials}</span>`;
+  const currentYear = String(new Date().getFullYear());
   const monthOptionsHtml = `<option value="all">All Months</option>
           <option value="01">January</option><option value="02">February</option><option value="03">March</option>
           <option value="04">April</option><option value="05">May</option><option value="06">June</option>
@@ -303,12 +304,12 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-overview" class="tab active">
     <header>
-      <h1 id="dash-heading">${canViewFinance ? 'Executive Overview (2026)' : 'Workspace Overview'}</h1>
+      <h1 id="dash-heading">${canViewFinance ? `Executive Overview (${currentYear})` : 'Workspace Overview'}</h1>
       ${
         canViewFinance
           ? `<div class="toolbar" style="margin:0">
         <select id="dash-year-filter" onchange="loadDashboard()">
-          <option value="2026">2026</option>
+          <option value="${currentYear}">${currentYear}</option>
           <option value="all">All Years</option>
         </select>
         <button class="btn" onclick="openTxModal()">+ Log Expense / Revenue</button>
@@ -407,10 +408,11 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-invoices" class="tab">
     <header>
-      <h1 id="inv-heading">Invoices</h1>
+      <h1 id="inv-heading">Invoices (${currentYear})</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="invoices-search" placeholder="Search invoices, clients..." oninput="filterTable('invoices-body', 'invoices-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="invoices-search" placeholder="Search invoices, clients..." oninput="filterTable('invoices-body', 'invoices-search')" />
         <select id="inv-year-filter" onchange="loadInvoices()">
+          <option value="${currentYear}">${currentYear}</option>
           <option value="all">All Years</option>
         </select>
         <select id="inv-month-filter" onchange="loadInvoices()">
@@ -440,11 +442,11 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-ledger" class="tab">
     <header>
-      <h1 id="ledger-heading">Financial Ledger (2026)</h1>
+      <h1 id="ledger-heading">Financial Ledger (${currentYear})</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="ledger-search" placeholder="Search description, category..." oninput="filterTable('tx-body', 'ledger-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="ledger-search" placeholder="Search description, category..." oninput="filterTable('tx-body', 'ledger-search')" />
         <select id="tx-year-filter" onchange="loadTransactions()">
-          <option value="2026">2026</option>
+          <option value="${currentYear}">${currentYear}</option>
           <option value="all">All Years</option>
         </select>
         <select id="tx-month-filter" onchange="loadTransactions()">
@@ -497,7 +499,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Projects &amp; Clients</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="clients-search" placeholder="Search clients, email, stack..." oninput="filterTable('clients-body', 'clients-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="clients-search" placeholder="Search clients, email, stack..." oninput="filterTable('clients-body', 'clients-search')" />
         <select id="cl-status-filter" onchange="renderClientsTable()">
           <option value="all">All Statuses</option>
           <option value="active">Active</option>
@@ -535,10 +537,11 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-inquiries" class="tab">
     <header>
-      <h1>Inquiries (Legacy Contacts)</h1>
+      <h1 id="inq-heading">Inquiries (${currentYear})</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="inquiries-search" placeholder="Search name, email, message..." oninput="filterTable('inquiries-body', 'inquiries-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="inquiries-search" placeholder="Search name, email, message..." oninput="filterTable('inquiries-body', 'inquiries-search')" />
         <select id="inq-year-filter" onchange="loadInquiries()">
+          <option value="${currentYear}">${currentYear}</option>
           <option value="all">All Years</option>
         </select>
         <select id="inq-month-filter" onchange="loadInquiries()">
@@ -563,10 +566,11 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-applicants" class="tab">
     <header>
-      <h1>Applicants</h1>
+      <h1 id="app-heading">Applicants (${currentYear})</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="applicants-search" placeholder="Search applicant, city, notes..." oninput="filterTable('applicants-body', 'applicants-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="applicants-search" placeholder="Search applicant, city, notes..." oninput="filterTable('applicants-body', 'applicants-search')" />
         <select id="app-year-filter" onchange="loadApplicants()">
+          <option value="${currentYear}">${currentYear}</option>
           <option value="all">All Years</option>
         </select>
         <select id="app-month-filter" onchange="loadApplicants()">
@@ -596,7 +600,7 @@ export function renderDashboardHtml(opts: {
         <h1>Employee &amp; Workforce Dashboard</h1>
       </div>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="emp-search" placeholder="Search team, email, city..." oninput="filterTable('emp-roster-body', 'emp-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="emp-search" placeholder="Search team, email, city..." oninput="filterTable('emp-roster-body', 'emp-search')" />
         <select id="emp-role-filter" onchange="renderEmpRoster()">
           <option value="all">All Roles</option>
           <option value="admin">Admins</option>
@@ -656,7 +660,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Partners, Directors &amp; Associates</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="team-search" placeholder="Search name, role, email..." oninput="filterTable('team-body', 'team-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="team-search" placeholder="Search name, role, email..." oninput="filterTable('team-body', 'team-search')" />
         <select id="team-role-filter" onchange="loadTeam()">
           <option value="all">All Roles</option>
           <option value="director">Directors</option>
@@ -684,7 +688,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Service Catalog</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="services-search" placeholder="Search services, category..." oninput="filterTable('services-body', 'services-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="services-search" placeholder="Search services, category..." oninput="filterTable('services-body', 'services-search')" />
         <select id="svc-cat-filter" onchange="renderServicesTable()">
           <option value="all">All Categories</option>
         </select>
@@ -708,7 +712,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Leads &amp; Automated Outreach</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="leads-search" placeholder="Search business, domain, bug..." oninput="filterTable('leads-body', 'leads-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="leads-search" placeholder="Search business, domain, bug..." oninput="filterTable('leads-body', 'leads-search')" />
         <select id="lead-campaign-filter" onchange="loadLeads()">
           <option value="all">All Campaigns</option>
           <option value="bdg-local">BDG Local (San Jose / South Bay)</option>
@@ -745,7 +749,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Sites, Domains &amp; SSL Registry</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="sites-search" placeholder="Search domain, client, host..." oninput="filterTable('sites-body', 'sites-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="sites-search" placeholder="Search domain, client, host..." oninput="filterTable('sites-body', 'sites-search')" />
         <select id="sites-uptime-filter" onchange="renderSitesTable()">
           <option value="all">All Uptime</option>
           <option value="up">Online (Up)</option>
@@ -779,7 +783,7 @@ export function renderDashboardHtml(opts: {
         <h1>Secret Vault &amp; 2FA <span class="badge b-up" id="vault-enc-badge" style="vertical-align:middle;margin-left:6px">AES-256-GCM</span></h1>
       </div>
       <div class="toolbar" style="margin:0">
-        <input type="search" class="search-box" id="vault-search" placeholder="Search domain, client, login..." oninput="renderVaultGroups()" style="width:240px" />
+        <input type="search" autocomplete="off" class="search-box" id="vault-search" placeholder="Search domain, client, login..." oninput="renderVaultGroups()" style="width:240px" />
         <select id="vault-group-by" onchange="renderVaultGroups()">
           <option value="domain">Group by Domain</option>
           <option value="client">Group by Client / Project</option>
@@ -1359,7 +1363,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-let _reapplyingSearch = false;
+const _origFetch = window.fetch.bind(window);
+window.fetch = async function(...args) {
+  const res = await _origFetch(...args);
+  const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+  if (res.status === 401 && url.startsWith('/api/')) {
+    const next = encodeURIComponent(window.location.pathname + window.location.search);
+    window.location.href = '/login?next=' + next;
+  }
+  return res;
+};
+
 [
   ['invoices-body', 'invoices-search'],
   ['tx-body', 'ledger-search'],
@@ -1374,15 +1388,18 @@ let _reapplyingSearch = false;
 ].forEach(([tbId, inpId]) => {
   const tb = document.getElementById(tbId);
   if (!tb) return;
-  new MutationObserver(() => {
-    if (_reapplyingSearch) return;
+  const obs = new MutationObserver((records) => {
+    const onlyEmptyRow = records.every(r =>
+      [...r.addedNodes, ...r.removedNodes].every(n => n.nodeType === 1 && n.classList && n.classList.contains('search-empty-row'))
+    );
+    if (onlyEmptyRow) return;
     const inp = document.getElementById(inpId);
     if (inp && inp.value.trim()) {
-      _reapplyingSearch = true;
-      filterTable(tbId, inpId);
-      _reapplyingSearch = false;
+      obs.disconnect();
+      try { filterTable(tbId, inpId); } finally { obs.observe(tb, { childList: true }); }
     }
-  }).observe(tb, { childList: true });
+  });
+  obs.observe(tb, { childList: true });
 });
 
 let APP_BIZ_NAME = ${JSON.stringify(opts.businessName || 'Bootstrap Digital Group')};
@@ -1537,16 +1554,20 @@ function openTxModal() {
   document.getElementById('tx-modal').classList.add('open');
 }
 
+const CURRENT_YEAR = String(new Date().getFullYear());
+
 function populateYearSelect(selId, years, current) {
   const sel = document.getElementById(selId);
-  if (!sel || !years || !years.length) return;
-  const opts = years.map(y => '<option value="' + esc(y) + '"' + (current === y ? ' selected' : '') + '>' + esc(y) + '</option>').join('');
-  sel.innerHTML = opts + '<option value="all"' + (current === 'all' ? ' selected' : '') + '>All Years (' + esc(years[years.length - 1]) + '–' + esc(years[0]) + ')</option>';
+  if (!sel) return;
+  const merged = [...new Set([CURRENT_YEAR, ...(years || []).map(String)])].sort((a, b) => b.localeCompare(a));
+  const opts = merged.map(y => '<option value="' + esc(y) + '"' + (current === y ? ' selected' : '') + '>' + esc(y) + '</option>').join('');
+  const range = merged.length > 1 ? ' (' + esc(merged[merged.length - 1]) + '–' + esc(merged[0]) + ')' : '';
+  sel.innerHTML = opts + '<option value="all"' + (current === 'all' ? ' selected' : '') + '>All Years' + range + '</option>';
 }
 
 async function loadDashboard() {
   const sel = document.getElementById('dash-year-filter');
-  const year = sel ? sel.value : '2026';
+  const year = sel ? (sel.value || CURRENT_YEAR) : CURRENT_YEAR;
   const d = await fetch('/api/dashboard?year=' + encodeURIComponent(year)).then(r => r.json());
   const k = d.kpis;
   if (!d.canViewFinance) {
@@ -1580,7 +1601,7 @@ async function loadDashboard() {
 }
 
 async function loadInvoices() {
-  const year = document.getElementById('inv-year-filter').value || 'all';
+  const year = document.getElementById('inv-year-filter').value || CURRENT_YEAR;
   const month = document.getElementById('inv-month-filter').value || 'all';
   const clientId = document.getElementById('inv-client-filter').value || 'all';
   const st = document.getElementById('inv-status-filter').value || 'all';
@@ -1779,7 +1800,7 @@ async function submitNewInvoice() {
 }
 
 async function loadTransactions() {
-  const year = document.getElementById('tx-year-filter').value || '2026';
+  const year = document.getElementById('tx-year-filter').value || CURRENT_YEAR;
   const month = document.getElementById('tx-month-filter').value || 'all';
   const cat = document.getElementById('tx-cat-filter').value || 'all';
   const type = document.getElementById('tx-type-filter').value || 'all';
@@ -2761,13 +2782,13 @@ function renderEmpRoster() {
 }
 
 async function loadEmployees() {
-  const d = await fetch('/api/employee-dashboard?year=2026').then(r => r.json());
+  const d = await fetch('/api/employee-dashboard?year=' + encodeURIComponent(CURRENT_YEAR)).then(r => r.json());
   lastEmpData = d;
   const k = d.kpis || {};
   const rc = k.roleCounts || {};
   const empCards = [
     { l: 'Active Team', v: k.activeTeam || 0, s: (rc.director || 0) + ' dir · ' + (rc.partner || 0) + ' partners · ' + (rc.associate || 0) + ' assoc · ' + (k.inactiveTeam || 0) + ' inactive', c: 'blue' },
-    ...(d.canViewFinance ? [{ l: '2026 Contractor Spend', v: fmt(k.contractorTotal), s: (k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of 2026 rev', c: 'amber' }] : []),
+    ...(d.canViewFinance ? [{ l: CURRENT_YEAR + ' Contractor Spend', v: fmt(k.contractorTotal), s: (k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of ' + CURRENT_YEAR + ' rev', c: 'amber' }] : []),
     { l: 'Hiring Pipeline', v: k.realApplicants || 0, s: (k.applicantsNew || 0) + ' new · ' + (k.applicantsReviewing || 0) + ' reviewing · ' + (k.applicantsHired || 0) + ' hired', c: 'green' },
     { l: 'Managed Workload', v: (k.activeClients || 0) + ' Clients', s: (k.sitesUp || 0) + '/' + (k.sitesTotal || 0) + ' sites up' + (k.sitesDown ? ' · ' + k.sitesDown + ' down' : ''), c: k.sitesDown ? 'amber' : 'green' },
   ];
@@ -2880,10 +2901,13 @@ async function saveSettings() {
 
 async function loadInquiries() {
   const st = document.getElementById('inq-filter').value;
-  const year = document.getElementById('inq-year-filter')?.value || 'all';
+  const year = document.getElementById('inq-year-filter')?.value || CURRENT_YEAR;
   const month = document.getElementById('inq-month-filter')?.value || 'all';
   const d = await fetch('/api/inquiries?status=' + encodeURIComponent(st) + '&year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month)).then(r => r.json());
   if (d.availableYears) populateYearSelect('inq-year-filter', d.availableYears, year);
+  const monthName = month === 'all' ? '' : (' · ' + document.getElementById('inq-month-filter').selectedOptions[0].textContent);
+  const inqH = document.getElementById('inq-heading');
+  if (inqH) inqH.textContent = 'Inquiries (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
   document.getElementById('inquiries-body').innerHTML = (d.inquiries || []).map(q =>
     '<tr><td style="white-space:nowrap">' + esc((q.created_at || '').slice(0, 10)) + '</td>' +
     '<td><strong>' + esc(q.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(q.email) + (q.phone ? ' · ' + esc(q.phone) : '') + '</div></td>' +
@@ -2904,10 +2928,13 @@ async function setInqStatus(id, status) {
 
 async function loadApplicants() {
   const st = document.getElementById('app-filter').value;
-  const year = document.getElementById('app-year-filter')?.value || 'all';
+  const year = document.getElementById('app-year-filter')?.value || CURRENT_YEAR;
   const month = document.getElementById('app-month-filter')?.value || 'all';
   const d = await fetch('/api/applicants?status=' + encodeURIComponent(st) + '&year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month)).then(r => r.json());
   if (d.availableYears) populateYearSelect('app-year-filter', d.availableYears, year);
+  const monthName = month === 'all' ? '' : (' · ' + document.getElementById('app-month-filter').selectedOptions[0].textContent);
+  const appH = document.getElementById('app-heading');
+  if (appH) appH.textContent = 'Applicants (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
   document.getElementById('applicants-body').innerHTML = (d.applicants || []).map(a =>
     '<tr><td style="white-space:nowrap">' + esc((a.created_at || '').slice(0, 10)) + '</td>' +
     '<td><strong>' + esc(a.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(a.email) + (a.mobile ? ' · ' + esc(a.mobile) : '') + '</div></td>' +
