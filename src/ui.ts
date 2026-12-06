@@ -44,13 +44,14 @@ export function renderDashboardHtml(opts: {
   .theme-pill.active { background: var(--accent); color: #fff; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
-  aside { width: 235px; background: var(--surface); border-right: 1px solid var(--border); padding: 20px 14px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
-  .brand { font-weight: 700; font-size: 16px; padding: 8px 10px 18px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+  aside { width: 244px; background: var(--surface); border-right: 1px solid var(--border); padding: 18px 14px; display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; }
+  .brand { font-weight: 700; font-size: 16px; padding: 6px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
   .brand small { display: block; color: var(--muted); font-weight: 400; font-size: 11px; margin-top: 3px; }
-  .nav-group { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #64748b; font-weight: 700; padding: 10px 10px 4px; margin-top: 4px; }
-  .nav-btn { background: transparent; border: none; color: var(--muted); text-align: left; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
-  .nav-btn:hover { background: var(--surface-2); color: var(--text); }
-  .nav-btn.active { background: var(--nav-active-bg); color: var(--nav-active-fg); }
+  .nav-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .11em; color: var(--heading-accent); font-weight: 800; padding: 12px 8px 5px; margin-top: 8px; border-top: 1px solid var(--border); user-select: none; }
+  .brand + .nav-group { border-top: none; margin-top: 2px; padding-top: 4px; }
+  .nav-btn { background: transparent; border: none; border-left: 2px solid transparent; color: var(--text-soft); text-align: left; padding: 8px 12px 8px 14px; margin-left: 8px; border-radius: 0 8px 8px 0; cursor: pointer; font-size: 13.5px; font-weight: 500; transition: all .15s; }
+  .nav-btn:hover { background: var(--surface-2); color: var(--text); border-left-color: var(--muted); }
+  .nav-btn.active { background: var(--nav-active-bg); color: var(--nav-active-fg); border-left-color: var(--accent); font-weight: 600; }
   main { flex: 1; padding: 28px 32px; overflow-y: auto; max-width: 1400px; }
   header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 12px; flex-wrap: wrap; }
   h1 { font-size: 22px; font-weight: 700; }
