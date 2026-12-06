@@ -202,24 +202,33 @@ function parseSessionParts(cookieHeader: string): { username: string; role: AppR
 async function resolveRequestRole(
   req: Request,
   env: AppEnv
-): Promise<{ username: string; actualRole: AppRole; effectiveRole: AppRole; isPreview: boolean }> {
+): Promise<{ username: string; displayName: string; actualRole: AppRole; effectiveRole: AppRole; isPreview: boolean }> {
   const auth = req.headers.get('Authorization') || '';
   const apiToken = env.API_TOKEN?.trim();
   if (apiToken && auth.startsWith('Bearer ') && timingSafeMatch(auth.slice(7).trim(), apiToken)) {
-    return { username: 'automation', actualRole: 'admin', effectiveRole: 'admin', isPreview: false };
+    return { username: 'automation', displayName: 'Automation', actualRole: 'admin', effectiveRole: 'admin', isPreview: false };
   }
   const cookie = req.headers.get('Cookie') || '';
   const sess = parseSessionParts(cookie);
   let username = sess?.username || 'admin';
+  let displayName = username;
   let actualRole: AppRole = sess?.role || 'admin';
 
-  // If signed in as a team member email, always enforce their live D1 role immediately
+  // Enforce live D1 role and pull exact case-sensitive employee name from team_members
   if (username.includes('@')) {
-    const member = await env.DB.prepare('SELECT role, status FROM team_members WHERE LOWER(email) = ?')
+    const member = await env.DB.prepare('SELECT name, role, status FROM team_members WHERE LOWER(TRIM(email)) = ?')
       .bind(username.toLowerCase())
-      .first<{ role: string; status: string }>();
+      .first<{ name: string; role: string; status: string }>();
     if (member) {
       actualRole = normalizeRole(member.role);
+      if (member.name && member.name.trim()) displayName = member.name.trim();
+    }
+  } else if (username === 'admin') {
+    const adminRow = await env.DB.prepare(
+      "SELECT name FROM team_members WHERE role = 'admin' AND status = 'active' ORDER BY id ASC LIMIT 1"
+    ).first<{ name: string }>();
+    if (adminRow?.name && adminRow.name.trim()) {
+      displayName = adminRow.name.trim();
     }
   }
 
@@ -235,7 +244,7 @@ async function resolveRequestRole(
       }
     }
   }
-  return { username, actualRole, effectiveRole, isPreview };
+  return { username, displayName, actualRole, effectiveRole, isPreview };
 }
 
 async function verifySessionCookie(cookieHeader: string, secret: string, maxAgeSec = 7 * 86400): Promise<boolean> {
@@ -1313,9 +1322,9 @@ function getSessionUsername(cookieHeader: string): string {
 const buildDashboardHtml = async (env: AppEnv, req: Request, cspNonce: string) => {
   const [cs, ctx] = await Promise.all([getCompanySettings(env.DB, env), resolveRequestRole(req, env)]);
   const displayUser =
-    ctx.username === 'admin' && cs.admin_display_name && cs.admin_display_name !== 'admin'
+    ctx.username === 'admin' && cs.admin_display_name && cs.admin_display_name.toLowerCase() !== 'admin'
       ? cs.admin_display_name
-      : ctx.username;
+      : ctx.displayName;
   return renderDashboardHtml({
     businessName: cs.company_name,
     appName: cs.tagline || 'Cakeboot v2.0 by BDG',
