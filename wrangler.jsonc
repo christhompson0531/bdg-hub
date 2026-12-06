@@ -27,5 +27,11 @@
   // ],
   "vars": {
     "STAGING_MODE": "true"
-  }
+  },
+  "routes": [
+    {
+      "pattern": "cakeboot-staging.bootstrapdigitalgroup.com",
+      "custom_domain": true
+    }
+  ]
 }
