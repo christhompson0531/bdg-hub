@@ -868,6 +868,11 @@ export function renderDashboardHtml(opts: {
           <option value="plugin">Plugins / SaaS</option>
           <option value="other">Other</option>
         </select>
+        <select id="vault-billing-filter" onchange="loadVault()">
+          <option value="all">All Billing States</option>
+          <option value="monitored">Monitored Billing Accounts</option>
+          <option value="alerts">Payment Alerts (&le;2mo / No Card)</option>
+        </select>
         <button class="btn" onclick="openVaultModal()">+ Add Secret</button>
       </div>
     </header>
@@ -1436,6 +1441,17 @@ export function renderDashboardHtml(opts: {
     </div>
     <div class="form-group"><label>Encrypted 2FA Backup / Recovery Codes</label><textarea id="vl-backup" rows="2" placeholder="One-time recovery codes (AES-256 encrypted)..."></textarea></div>
     <div class="form-group"><label>Encrypted Private Notes</label><textarea id="vl-notes" rows="2" placeholder="Port numbers, DNS notes, recovery hints (AES-256 encrypted)..."></textarea></div>
+    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px;background:var(--bg)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-weight:600;color:var(--text)">
+          <input type="checkbox" id="vl-billing-monitored" style="width:auto" />
+          <span>Monitor Payment Availability (weekly n8n &le;2-month expiry check)</span>
+        </label>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="addVaultCardRow()">+ Add Card / PayPal</button>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Store non-sensitive metadata only (card brand, last 4 digits, expiration MM/YYYY) — never enter full card numbers or CVVs.</div>
+      <div id="vl-cards-list" style="display:flex;flex-direction:column;gap:6px"></div>
+    </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
       <button class="btn btn-ghost" onclick="closeModal('vault-modal')">Cancel</button>
       <button class="btn" onclick="submitVaultSecret()">Save Secret</button>
@@ -2853,7 +2869,8 @@ async function loadVault() {
   const domain = domSel.value || 'all';
   const clientId = cliSel.value || 'all';
   const cat = document.getElementById('vault-cat-filter').value || 'all';
-  const url = '/api/vault?domain=' + encodeURIComponent(domain) + '&client_id=' + encodeURIComponent(clientId) + '&category=' + encodeURIComponent(cat);
+  const billing = document.getElementById('vault-billing-filter')?.value || 'all';
+  const url = '/api/vault?domain=' + encodeURIComponent(domain) + '&client_id=' + encodeURIComponent(clientId) + '&category=' + encodeURIComponent(cat) + '&billing=' + encodeURIComponent(billing);
   const d = await fetch(url).then(r => r.json());
 
   const curDom = domSel.value || 'all';
@@ -2881,22 +2898,57 @@ async function loadVault() {
 
   vaultRows = d.secrets || [];
   vaultCache = {};
-  let withPw = 0, withTotp = 0, withBackup = 0;
+  let withPw = 0, withTotp = 0, withBackup = 0, monitoredCnt = 0, healthyBilling = 0, warnBilling = 0, critBilling = 0;
   for (const r of vaultRows) {
     vaultCache[r.id] = r;
     if (r.has_password) withPw++;
     if (r.has_totp) withTotp++;
     if (r.has_backup_codes) withBackup++;
+    if (r.billing_monitored) {
+      monitoredCnt++;
+      const st = r.payment_health?.status;
+      if (st === 'ok') healthyBilling++;
+      else if (st === 'expiring_soon') warnBilling++;
+      else critBilling++;
+    }
   }
+
+  const billColor = critBilling > 0 ? 'red' : (warnBilling > 0 ? 'amber' : 'green');
+  const billVal = monitoredCnt > 0 ? (healthyBilling + '/' + monitoredCnt + ' OK') : (d.encrypted ? 'AES-256' : 'Unset');
+  const billSub = monitoredCnt > 0
+    ? ((critBilling + warnBilling) > 0
+        ? (critBilling + ' missing/expired · ' + warnBilling + ' ≤2mo')
+        : 'All monitored accounts >2mo valid')
+    : 'AES-GCM · 15s auto-hide';
 
   document.getElementById('vault-kpi-cards').innerHTML = [
     { l: 'Protected Domains', v: allDoms.length, s: vaultClients.length + ' linked clients', c: 'blue' },
     { l: 'Saved Accounts', v: vaultRows.length, s: withPw + ' encrypted passwords', c: 'green' },
     { l: 'Live 2FA Seeds', v: withTotp, s: withBackup + ' with backup codes · RFC 6238', c: 'amber' },
-    { l: 'Encryption at Rest', v: d.encrypted ? 'AES-256' : 'Unset', s: 'AES-GCM · 15s auto-hide', c: d.encrypted ? 'green' : 'red' },
+    { l: monitoredCnt > 0 ? 'Billing Cards Health' : 'Encryption at Rest', v: billVal, s: billSub, c: monitoredCnt > 0 ? billColor : (d.encrypted ? 'green' : 'red') },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
   renderVaultGroups();
+}
+
+function formatPaymentHealthHtml(it) {
+  const ph = it.payment_health;
+  if (!ph || (!it.billing_monitored && (!ph.cards || ph.cards.length === 0))) return '';
+  if (ph.status === 'unverified') {
+    return '<span class="badge b-unpaid" title="Monitored registrar/hosting account needs payment card verification">Card Verify Needed</span>';
+  }
+  if (ph.status === 'expired') {
+    return '<span class="badge b-unpaid" title="All saved cards on this monitored account are expired">All Cards Expired (' + ph.total_cards + ')</span>';
+  }
+  const valid = (ph.cards || []).filter(c => c.status !== 'expired');
+  const lead = valid.find(c => c.is_primary) || valid[0];
+  if (!lead) return '';
+  const cardTxt = esc(lead.brand) + (lead.last4 ? ' ••' + esc(lead.last4) : '') + (lead.expires_on ? ' (' + esc(lead.expires_on) + ')' : '');
+  const extra = valid.length > 1 ? ' +' + (valid.length - 1) : '';
+  if (ph.status === 'expiring_soon') {
+    return '<span class="badge b-sent" title="All valid forms of payment expire within 2 months (' + (ph.max_days_remaining ?? '?') + 'd left)">Exp &le;2mo: ' + cardTxt + extra + '</span>';
+  }
+  return '<span class="badge b-up" title="' + valid.length + ' valid payment method(s)' + (ph.expired_card_count > 0 ? ', ' + ph.expired_card_count + ' old expired on file' : '') + (it.payment_verified_at ? ' · verified ' + esc(it.payment_verified_at) : '') + '">' + cardTxt + extra + '</span>';
 }
 
 function renderVaultGroups() {
@@ -2904,7 +2956,8 @@ function renderVaultGroups() {
   const terms = (document.getElementById('vault-search')?.value || '').trim().toLowerCase().split(/\\s+/).filter(Boolean);
   const filteredRows = terms.length
     ? vaultRows.filter(r => {
-        const hay = [r.domain, r.client_name, r.customer_group, r.account_label, r.category, VAULT_CAT_LABELS[r.category], r.username, r.login_url, r.twofa_hint, r.has_totp ? '2fa totp authenticator' : '', r.has_backup_codes ? 'backup recovery' : ''].join(' ').toLowerCase();
+        const cardHay = (r.payment_cards || []).map(c => [c.brand, c.last4, c.label, c.exp_month && c.exp_year ? (String(c.exp_month).padStart(2, '0') + '/' + c.exp_year) : ''].join(' ')).join(' ');
+        const hay = [r.domain, r.client_name, r.customer_group, r.account_label, r.category, VAULT_CAT_LABELS[r.category], r.username, r.login_url, r.twofa_hint, r.has_totp ? '2fa totp authenticator' : '', r.has_backup_codes ? 'backup recovery' : '', r.billing_monitored ? 'billing monitored payment' : '', r.payment_health?.status || '', cardHay].join(' ').toLowerCase();
         return terms.every(t => hay.includes(t));
       })
     : vaultRows;
@@ -2954,6 +3007,8 @@ function renderVaultGroups() {
       if (it.has_backup_codes) {
         secParts.push('<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="revealVaultBackup(' + it.id + ')">Backup Codes</button>');
       }
+      const payHtml = formatPaymentHealthHtml(it);
+      if (payHtml) secParts.push(payHtml);
       if (it.twofa_hint) secParts.push('<span class="badge b-invoiced">' + esc(it.twofa_hint) + '</span>');
       if (it.has_notes) secParts.push('<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="revealVaultNotes(' + it.id + ')">Notes</button>');
       return '<tr>' +
@@ -2974,7 +3029,7 @@ function renderVaultGroups() {
           ' <span class="badge b-archived" style="margin-left:6px">' + g.items.length + ' account' + (g.items.length === 1 ? '' : 's') + '</span></div>' +
         '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' +
       '</div>' +
-      '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th><th>Actions</th></tr></thead><tbody>' + trs + '</tbody></table>' +
+      '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA, Billing &amp; Notes</th><th>Actions</th></tr></thead><tbody>' + trs + '</tbody></table>' +
     '</div>';
   }).join('');
 }
@@ -3089,6 +3144,12 @@ async function openVaultModal(id, presetDomain, presetCustomer, presetClientId) 
   document.getElementById('vl-2fa').value = it ? (it.twofa_hint || '') : '';
   document.getElementById('vl-backup').value = '';
   document.getElementById('vl-notes').value = '';
+  document.getElementById('vl-billing-monitored').checked = Boolean(it && it.billing_monitored);
+  const cardsBox = document.getElementById('vl-cards-list');
+  cardsBox.innerHTML = '';
+  for (const card of (it && Array.isArray(it.payment_cards) ? it.payment_cards : [])) {
+    addVaultCardRow(card);
+  }
   if (it && (it.has_notes || it.has_backup_codes)) {
     const rev = await fetch('/api/vault/' + it.id + '/reveal', { method: 'POST' }).then(r => r.json());
     document.getElementById('vl-notes').value = rev.notes || '';
@@ -3097,12 +3158,93 @@ async function openVaultModal(id, presetDomain, presetCustomer, presetClientId) 
   document.getElementById('vault-modal').classList.add('open');
 }
 
+function addVaultCardRow(card) {
+  const c = card || { brand: 'Visa', last4: '', exp_month: '', exp_year: '', is_primary: false, label: '' };
+  const row = document.createElement('div');
+  row.className = 'vl-card-row';
+  row.style.cssText = 'display:grid;grid-template-columns:115px 72px 62px 76px 74px 1fr 28px;gap:6px;align-items:center';
+  const brands = ['Visa', 'MasterCard', 'Amex', 'Discover', 'PayPal', 'ACH', 'Other'];
+  const brandOpts = brands.map(b => '<option value="' + b + '"' + (String(c.brand || '').toLowerCase() === b.toLowerCase() ? ' selected' : '') + '>' + b + '</option>').join('');
+  const noExp = Boolean(c.no_expiry) || /^(paypal|ach)$/i.test(String(c.brand || ''));
+  row.innerHTML =
+    '<select class="vlc-brand" onchange="toggleVaultCardExpiry(this)" style="padding:5px 6px;font-size:12px">' + brandOpts + '</select>' +
+    '<input class="vlc-last4" maxlength="4" placeholder="Last 4" value="' + esc(c.last4 || '') + '" style="padding:5px 6px;font-size:12px" />' +
+    '<input class="vlc-month" type="number" min="1" max="12" placeholder="MM" value="' + (noExp ? '' : esc(c.exp_month ? String(c.exp_month) : '')) + '"' + (noExp ? ' disabled' : '') + ' style="padding:5px 6px;font-size:12px" />' +
+    '<input class="vlc-year" type="number" min="2000" max="2100" placeholder="YYYY" value="' + (noExp ? '' : esc(c.exp_year ? String(c.exp_year) : '')) + '"' + (noExp ? ' disabled' : '') + ' style="padding:5px 6px;font-size:12px" />' +
+    '<label style="display:flex;align-items:center;gap:4px;margin:0;font-size:11px;cursor:pointer"><input type="checkbox" class="vlc-primary" style="width:auto"' + (c.is_primary ? ' checked' : '') + ' />Default</label>' +
+    '<input class="vlc-label" maxlength="48" placeholder="Label (e.g. Primary Card)" value="' + esc(c.label || '') + '" style="padding:5px 6px;font-size:12px" />' +
+    '<button type="button" class="btn btn-sm btn-ghost" style="padding:4px;color:var(--red)" onclick="this.parentElement.remove()" title="Remove">&times;</button>';
+  document.getElementById('vl-cards-list').appendChild(row);
+  if (!card) document.getElementById('vl-billing-monitored').checked = true;
+}
+
+function toggleVaultCardExpiry(sel) {
+  const row = sel.closest('.vl-card-row');
+  if (!row) return;
+  const noExp = /^(paypal|ach)$/i.test(sel.value);
+  const m = row.querySelector('.vlc-month');
+  const y = row.querySelector('.vlc-year');
+  m.disabled = noExp;
+  y.disabled = noExp;
+  if (noExp) { m.value = ''; y.value = ''; }
+}
+
+function collectVaultCardRows() {
+  const rows = [...document.querySelectorAll('#vl-cards-list .vl-card-row')];
+  const out = [];
+  for (const r of rows) {
+    const brand = r.querySelector('.vlc-brand').value;
+    const last4 = r.querySelector('.vlc-last4').value.trim();
+    const noExp = /^(paypal|ach)$/i.test(brand);
+    const mStr = r.querySelector('.vlc-month').value.trim();
+    const yStr = r.querySelector('.vlc-year').value.trim();
+    if (!noExp && !last4 && !mStr && !yStr) continue;
+    if (last4.replace(/\\D+/g, '').length > 4) {
+      throw new Error('Enter only the last 4 digits — never enter a full card number');
+    }
+    if (!noExp) {
+      const m = Number(mStr);
+      let y = Number(yStr);
+      if (y >= 0 && y < 100) y += 2000;
+      if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y) || y < 2000 || y > 2100) {
+        throw new Error('Enter a valid MM (1-12) and YYYY expiration for ' + brand + (last4 ? ' ••' + last4 : ''));
+      }
+      out.push({
+        brand,
+        last4,
+        exp_month: m,
+        exp_year: y,
+        is_primary: r.querySelector('.vlc-primary').checked,
+        label: r.querySelector('.vlc-label').value.trim(),
+      });
+    } else {
+      out.push({
+        brand,
+        last4,
+        exp_month: null,
+        exp_year: null,
+        no_expiry: true,
+        is_primary: r.querySelector('.vlc-primary').checked,
+        label: r.querySelector('.vlc-label').value.trim(),
+      });
+    }
+  }
+  return out;
+}
+
 async function submitVaultSecret() {
   const id = document.getElementById('vl-id').value;
   const clientIdVal = document.getElementById('vl-client').value;
   const domain = document.getElementById('vl-domain').value.trim();
   const label = document.getElementById('vl-label').value.trim();
   if ((!domain && !clientIdVal) || !label) { toast('Domain (or Client) and Account Label are required', false); return; }
+  let paymentCards = [];
+  try {
+    paymentCards = collectVaultCardRows();
+  } catch (err) {
+    toast(err.message || 'Invalid payment card details', false);
+    return;
+  }
   const payload = {
     client_id: clientIdVal ? Number(clientIdVal) : null,
     domain: domain || 'client-wide',
@@ -3114,6 +3256,8 @@ async function submitVaultSecret() {
     twofa_hint: document.getElementById('vl-2fa').value.trim(),
     backup_codes: document.getElementById('vl-backup').value.trim(),
     notes: document.getElementById('vl-notes').value.trim(),
+    billing_monitored: document.getElementById('vl-billing-monitored').checked,
+    payment_cards: paymentCards,
   };
   const pw = document.getElementById('vl-pass').value;
   if (pw) payload.password = pw;
@@ -3124,9 +3268,11 @@ async function submitVaultSecret() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  closeModal('vault-modal');
-  if (res.ok) { toast(id ? 'Secret updated & encrypted!' : 'Secret saved & encrypted!'); loadVault(); }
-  else toast('Failed to save secret', false);
+  if (res.ok) { closeModal('vault-modal'); toast(id ? 'Secret updated & encrypted!' : 'Secret saved & encrypted!'); loadVault(); }
+  else {
+    const err = await res.json().catch(() => ({}));
+    toast(err.error || 'Failed to save secret', false);
+  }
 }
 
 async function deleteVaultSecret(id) {

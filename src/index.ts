@@ -3533,6 +3533,171 @@ async function verifyTotpCode(base32Secret: string, candidate: string): Promise<
 
 const VAULT_CATS = new Set(['cms', 'hosting', 'ftp', 'email', 'cdn', 'registrar', 'plugin', 'other']);
 
+interface VaultPaymentCard {
+  brand: string;
+  last4: string;
+  exp_month: number | null;
+  exp_year: number | null;
+  no_expiry?: boolean;
+  is_primary?: boolean;
+  label?: string;
+}
+
+interface EvaluatedPaymentCard extends VaultPaymentCard {
+  expires_on: string | null;
+  days_remaining: number | null;
+  status: 'valid' | 'expiring_soon' | 'expired';
+}
+
+interface AccountPaymentHealth {
+  monitored: boolean;
+  status: 'unmonitored' | 'ok' | 'expiring_soon' | 'expired' | 'unverified';
+  total_cards: number;
+  valid_card_count: number;
+  expired_card_count: number;
+  max_days_remaining: number | null;
+  furthest_expiry: string | null;
+  primary_expired: boolean;
+  cards: EvaluatedPaymentCard[];
+}
+
+function sanitizePaymentCards(raw: unknown): { ok: true; cards: VaultPaymentCard[] } | { ok: false; error: string } {
+  let list: unknown[] = [];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: true, cards: [] };
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed)) return { ok: false, error: 'payment_cards must be a JSON array' };
+      list = parsed;
+    } catch {
+      return { ok: false, error: 'Invalid payment_cards JSON' };
+    }
+  } else if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw === null || raw === undefined) {
+    return { ok: true, cards: [] };
+  } else {
+    return { ok: false, error: 'payment_cards must be an array' };
+  }
+
+  if (list.length > 20) return { ok: false, error: 'At most 20 payment methods allowed per account' };
+  const out: VaultPaymentCard[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const brand = String(rec.brand || 'Card').trim().slice(0, 24) || 'Card';
+    const rawLast4 = String(rec.last4 || '').trim();
+    const digitsOnly = rawLast4.replace(/\D+/g, '');
+    if (digitsOnly.length > 4) {
+      return { ok: false, error: 'Store only the last 4 digits — never store a full card number' };
+    }
+    const noExpiry = Boolean(rec.no_expiry) || /^(paypal|ach|bank)$/i.test(brand);
+    let expMonth: number | null = null;
+    let expYear: number | null = null;
+    if (!noExpiry) {
+      expMonth = Number(rec.exp_month);
+      expYear = Number(rec.exp_year);
+      if (expYear >= 0 && expYear < 100) expYear += 2000;
+      if (!Number.isInteger(expMonth) || expMonth < 1 || expMonth > 12) {
+        return { ok: false, error: `Invalid expiration month on ${brand} ${digitsOnly || ''}`.trim() };
+      }
+      if (!Number.isInteger(expYear) || expYear < 2000 || expYear > 2100) {
+        return { ok: false, error: `Invalid expiration year on ${brand} ${digitsOnly || ''}`.trim() };
+      }
+    }
+    out.push({
+      brand,
+      last4: digitsOnly || rawLast4.slice(0, 4),
+      exp_month: expMonth,
+      exp_year: expYear,
+      ...(noExpiry ? { no_expiry: true } : {}),
+      is_primary: Boolean(rec.is_primary),
+      label: String(rec.label || '').trim().slice(0, 48),
+    });
+  }
+  return { ok: true, cards: out };
+}
+
+function parseStoredPaymentCards(jsonText: unknown): VaultPaymentCard[] {
+  const res = sanitizePaymentCards(typeof jsonText === 'string' && jsonText.trim() ? jsonText : '[]');
+  return res.ok ? res.cards : [];
+}
+
+function evaluateAccountPaymentHealth(
+  monitored: boolean,
+  cards: VaultPaymentCard[],
+  warnDays = 62,
+  nowMs = Date.now()
+): AccountPaymentHealth {
+  const evaluated: EvaluatedPaymentCard[] = cards.map((card) => {
+    if (card.no_expiry || !card.exp_month || !card.exp_year) {
+      return {
+        ...card,
+        expires_on: null,
+        days_remaining: null,
+        status: 'valid',
+      };
+    }
+    // Credit card expires at the end of the last day of exp_month / exp_year (UTC)
+    const endOfMonthMs = Date.UTC(card.exp_year, card.exp_month, 0, 23, 59, 59, 999);
+    const daysRemaining = Math.floor((endOfMonthMs - nowMs) / 86_400_000);
+    const mm = String(card.exp_month).padStart(2, '0');
+    const expiresOn = `${mm}/${card.exp_year}`;
+    const status: 'valid' | 'expiring_soon' | 'expired' =
+      daysRemaining < 0 ? 'expired' : daysRemaining <= warnDays ? 'expiring_soon' : 'valid';
+    return {
+      ...card,
+      expires_on: expiresOn,
+      days_remaining: daysRemaining,
+      status,
+    };
+  });
+
+  const validCards = evaluated.filter((c) => c.status !== 'expired');
+  const expiredCount = evaluated.length - validCards.length;
+  const primaryExpired = evaluated.some((c) => Boolean(c.is_primary) && c.status === 'expired');
+
+  let maxDays: number | null = null;
+  let furthestExpiry: string | null = null;
+  for (const vc of validCards) {
+    if (vc.days_remaining === null) {
+      maxDays = 99999;
+      furthestExpiry = 'no-expiry';
+      break;
+    }
+    if (maxDays === null || vc.days_remaining > maxDays) {
+      maxDays = vc.days_remaining;
+      furthestExpiry = vc.expires_on;
+    }
+  }
+
+  let accountStatus: AccountPaymentHealth['status'];
+  if (!monitored && evaluated.length === 0) {
+    accountStatus = 'unmonitored';
+  } else if (evaluated.length === 0) {
+    accountStatus = 'unverified';
+  } else if (validCards.length === 0) {
+    accountStatus = 'expired';
+  } else if (maxDays !== null && maxDays <= warnDays) {
+    accountStatus = 'expiring_soon';
+  } else {
+    accountStatus = 'ok';
+  }
+
+  return {
+    monitored,
+    status: accountStatus,
+    total_cards: evaluated.length,
+    valid_card_count: validCards.length,
+    expired_card_count: expiredCount,
+    max_days_remaining: maxDays === 99999 ? null : maxDays,
+    furthest_expiry: furthestExpiry,
+    primary_expired: primaryExpired,
+    cards: evaluated,
+  };
+}
+
 function normalizeVaultDomain(raw: string): string {
   return String(raw || '')
     .trim()
@@ -3546,6 +3711,7 @@ app.get('/api/vault', async (c) => {
   const domain = (c.req.query('domain') || '').trim().toLowerCase();
   const clientId = (c.req.query('client_id') || '').trim();
   const category = (c.req.query('category') || 'all').trim().toLowerCase();
+  const billing = (c.req.query('billing') || 'all').trim().toLowerCase();
   const q = (c.req.query('q') || '').trim().toLowerCase();
 
   const clauses: string[] = [];
@@ -3566,19 +3732,23 @@ app.get('/api/vault', async (c) => {
     clauses.push('ds.category = ?');
     binds.push(category);
   }
+  if (billing === 'monitored') {
+    clauses.push('ds.billing_monitored = 1');
+  }
   if (q) {
     clauses.push(
-      '(LOWER(ds.domain) LIKE ? OR LOWER(ds.customer_group) LIKE ? OR LOWER(COALESCE(cl.name, "")) LIKE ? OR LOWER(ds.account_label) LIKE ? OR LOWER(ds.username) LIKE ? OR LOWER(ds.login_url) LIKE ?)'
+      '(LOWER(ds.domain) LIKE ? OR LOWER(ds.customer_group) LIKE ? OR LOWER(COALESCE(cl.name, "")) LIKE ? OR LOWER(ds.account_label) LIKE ? OR LOWER(ds.username) LIKE ? OR LOWER(ds.login_url) LIKE ? OR LOWER(ds.payment_cards_json) LIKE ?)'
     );
     const like = `%${q}%`;
-    binds.push(like, like, like, like, like, like);
+    binds.push(like, like, like, like, like, like, like);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const [rowsRes, domRes, sitesRes, clientsRes] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT ds.id, ds.site_id, ds.client_id, cl.name AS client_name, ds.domain, ds.customer_group,
+      `SELECT ds.id, ds.site_id, ds.client_id, cl.name AS client_name, cl.status AS client_status, ds.domain, ds.customer_group,
               ds.account_label, ds.category, ds.login_url, ds.username,
               ds.has_password, ds.has_notes, ds.has_totp, ds.has_backup_codes, ds.twofa_hint,
+              ds.billing_monitored, ds.payment_cards_json, ds.payment_verified_at,
               ds.created_at, ds.updated_at
        FROM domain_secrets ds
        LEFT JOIN clients cl ON cl.id = ds.client_id
@@ -3586,7 +3756,7 @@ app.get('/api/vault', async (c) => {
        ORDER BY COALESCE(cl.name, ds.customer_group, ds.domain) ASC, ds.domain ASC, ds.category ASC, ds.account_label ASC`
     )
       .bind(...binds)
-      .all(),
+      .all<Record<string, unknown>>(),
     c.env.DB.prepare(
       `SELECT domain, customer_group, COUNT(*) AS cnt
        FROM domain_secrets
@@ -3601,13 +3771,111 @@ app.get('/api/vault', async (c) => {
     ).all(),
   ]);
 
+  const enriched = (rowsRes.results || []).map((row) => {
+    const monitored = Boolean(Number(row.billing_monitored || 0));
+    const cards = parseStoredPaymentCards(row.payment_cards_json);
+    const health = evaluateAccountPaymentHealth(monitored, cards, 62);
+    return {
+      ...row,
+      billing_monitored: monitored ? 1 : 0,
+      payment_cards: cards,
+      payment_health: health,
+    };
+  });
+
+  const secrets =
+    billing === 'alerts'
+      ? enriched.filter(
+          (r) =>
+            r.billing_monitored === 1 &&
+            (r.payment_health.status === 'expiring_soon' ||
+              r.payment_health.status === 'expired' ||
+              r.payment_health.status === 'unverified')
+        )
+      : enriched;
+
   return c.json({
     encrypted: Boolean(c.env.VAULT_ENCRYPTION_KEY),
-    secrets: rowsRes.results || [],
+    secrets,
     domains: domRes.results || [],
     knownSites: sitesRes.results || [],
     clients: clientsRes.results || [],
   });
+});
+
+app.get('/api/vault/payment-health', async (c) => {
+  const rawWarn = Number(c.req.query('warn_days') || 62);
+  const warnDays = Number.isFinite(rawWarn) ? Math.min(365, Math.max(7, Math.floor(rawWarn))) : 62;
+  const asOfParam = (c.req.query('as_of') || '').trim();
+  let evalMs = Date.now();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(asOfParam)) {
+    const parsedMs = Date.parse(`${asOfParam}T12:00:00Z`);
+    if (Number.isFinite(parsedMs)) evalMs = parsedMs;
+  }
+
+  const rowsRes = await c.env.DB.prepare(
+    `SELECT ds.id, ds.client_id, cl.name AS client_name, cl.status AS client_status,
+            ds.domain, ds.customer_group, ds.account_label, ds.category, ds.login_url, ds.username,
+            ds.billing_monitored, ds.payment_cards_json, ds.payment_verified_at, ds.updated_at
+     FROM domain_secrets ds
+     LEFT JOIN clients cl ON cl.id = ds.client_id
+     WHERE ds.billing_monitored = 1
+     ORDER BY COALESCE(cl.name, ds.customer_group, ds.domain) ASC, ds.account_label ASC`
+  ).all<Record<string, unknown>>();
+
+  let healthyCount = 0;
+  let warningCount = 0;
+  let criticalCount = 0;
+  let unverifiedCount = 0;
+
+  const accounts = (rowsRes.results || []).map((row) => {
+    const cards = parseStoredPaymentCards(row.payment_cards_json);
+    const health = evaluateAccountPaymentHealth(true, cards, warnDays, evalMs);
+    if (health.status === 'ok') healthyCount++;
+    else if (health.status === 'expiring_soon') warningCount++;
+    else if (health.status === 'unverified') {
+      criticalCount++;
+      unverifiedCount++;
+    } else {
+      criticalCount++;
+    }
+    return {
+      id: Number(row.id),
+      client_id: row.client_id ? Number(row.client_id) : null,
+      client_name: String(row.client_name || row.customer_group || 'Bootstrap Digital Group'),
+      client_status: String(row.client_status || 'internal'),
+      domain: String(row.domain || ''),
+      account_label: String(row.account_label || ''),
+      category: String(row.category || ''),
+      username: String(row.username || ''),
+      login_url: String(row.login_url || ''),
+      payment_verified_at: String(row.payment_verified_at || ''),
+      status: health.status,
+      valid_card_count: health.valid_card_count,
+      expired_card_count: health.expired_card_count,
+      max_days_remaining: health.max_days_remaining,
+      furthest_expiry: health.furthest_expiry,
+      primary_expired: health.primary_expired,
+      cards: health.cards,
+    };
+  });
+
+  return c.json(
+    {
+      ok: true,
+      checked_at: new Date(evalMs).toISOString(),
+      warn_days_threshold: warnDays,
+      total_monitored: accounts.length,
+      healthy_count: healthyCount,
+      warning_count: warningCount,
+      critical_count: criticalCount,
+      unverified_count: unverifiedCount,
+      needs_attention: warningCount > 0 || criticalCount > 0,
+      accounts,
+    },
+    200,
+    { 'Cache-Control': 'no-store' }
+  );
 });
 
 app.post('/api/vault', async (c) => {
@@ -3625,6 +3893,17 @@ app.post('/api/vault', async (c) => {
   const totpSecret = extractBase32Secret(String(b.totp_secret || ''));
   const backupCodes = String(b.backup_codes || '').trim();
 
+  const cardsInput = b.payment_cards !== undefined ? b.payment_cards : b.payment_cards_json;
+  const cardsParsed = sanitizePaymentCards(cardsInput);
+  if (!cardsParsed.ok) return c.json({ error: cardsParsed.error }, 400);
+  const billingMonitored = Boolean(b.billing_monitored) ? 1 : 0;
+  const paymentVerifiedAt =
+    b.payment_verified_at !== undefined
+      ? String(b.payment_verified_at || '').trim().slice(0, 32)
+      : cardsParsed.cards.length > 0
+        ? new Date().toISOString().slice(0, 10)
+        : '';
+
   const [passwordEnc, notesEnc, totpEnc, backupEnc] = await Promise.all([
     password ? encryptVaultText(password, c.env) : Promise.resolve(''),
     notes ? encryptVaultText(notes, c.env) : Promise.resolve(''),
@@ -3639,8 +3918,9 @@ app.post('/api/vault', async (c) => {
 
   const res = await c.env.DB.prepare(
     `INSERT INTO domain_secrets (site_id, client_id, domain, customer_group, account_label, category, login_url, username,
-       password_enc, notes_enc, totp_secret_enc, backup_codes_enc, has_password, has_notes, has_totp, has_backup_codes, twofa_hint)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       password_enc, notes_enc, totp_secret_enc, backup_codes_enc, has_password, has_notes, has_totp, has_backup_codes, twofa_hint,
+       billing_monitored, payment_cards_json, payment_verified_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       site?.id ?? null,
@@ -3659,7 +3939,10 @@ app.post('/api/vault', async (c) => {
       notes ? 1 : 0,
       totpSecret ? 1 : 0,
       backupCodes ? 1 : 0,
-      String(b.twofa_hint || '').trim()
+      String(b.twofa_hint || '').trim(),
+      billingMonitored,
+      JSON.stringify(cardsParsed.cards),
+      paymentVerifiedAt
     )
     .run();
   const ctx = await resolveRequestRole(c.req.raw, c.env);
@@ -3719,11 +4002,29 @@ app.patch('/api/vault/:id', async (c) => {
     hasBackup = bcStr ? 1 : 0;
   }
 
+  const billingMonitored =
+    b.billing_monitored !== undefined ? (Boolean(b.billing_monitored) ? 1 : 0) : Number(existing.billing_monitored || 0) ? 1 : 0;
+
+  let paymentCardsJson = String(existing.payment_cards_json || '[]');
+  let paymentVerifiedAt = String(existing.payment_verified_at || '');
+  if (b.payment_cards !== undefined || b.payment_cards_json !== undefined) {
+    const cardsParsed = sanitizePaymentCards(b.payment_cards !== undefined ? b.payment_cards : b.payment_cards_json);
+    if (!cardsParsed.ok) return c.json({ error: cardsParsed.error }, 400);
+    paymentCardsJson = JSON.stringify(cardsParsed.cards);
+    if (b.payment_verified_at === undefined && cardsParsed.cards.length > 0) {
+      paymentVerifiedAt = new Date().toISOString().slice(0, 10);
+    }
+  }
+  if (b.payment_verified_at !== undefined) {
+    paymentVerifiedAt = String(b.payment_verified_at || '').trim().slice(0, 32);
+  }
+
   await c.env.DB.prepare(
     `UPDATE domain_secrets SET
       site_id = ?, client_id = ?, domain = ?, customer_group = ?, account_label = ?, category = ?,
       login_url = ?, username = ?, password_enc = ?, notes_enc = ?, totp_secret_enc = ?, backup_codes_enc = ?,
-      has_password = ?, has_notes = ?, has_totp = ?, has_backup_codes = ?, twofa_hint = ?, updated_at = datetime('now')
+      has_password = ?, has_notes = ?, has_totp = ?, has_backup_codes = ?, twofa_hint = ?,
+      billing_monitored = ?, payment_cards_json = ?, payment_verified_at = ?, updated_at = datetime('now')
      WHERE id = ?`
   )
     .bind(
@@ -3744,6 +4045,9 @@ app.patch('/api/vault/:id', async (c) => {
       hasTotp,
       hasBackup,
       b.twofa_hint !== undefined ? String(b.twofa_hint).trim() : String(existing.twofa_hint || ''),
+      billingMonitored,
+      paymentCardsJson,
+      paymentVerifiedAt,
       id
     )
     .run();
