@@ -14,6 +14,7 @@ export function renderDashboardHtml(opts: {
   defaultInvoiceNote?: string;
 }): string {
   const canViewFinance = opts.role === 'admin' || opts.role === 'director';
+  const canViewVault = opts.role === 'admin' || opts.role === 'director' || opts.role === 'partner';
   const isAdmin = opts.role === 'admin';
   const isRealAdmin = (opts.actualRole || opts.role) === 'admin';
   const escHtml = (s: string) =>
@@ -285,9 +286,11 @@ export function renderDashboardHtml(opts: {
       <a class="nav-btn" href="/leads" data-tab="leads" onclick="return navTo('leads', this, event)">Leads &amp; Outreach</a>
       ${
         canViewFinance
-          ? `<a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
+          ? `<a class="nav-btn" href="/monetize" data-tab="monetize" onclick="return navTo('monetize', this, event)">Lead Monetization</a>
+      <a class="nav-btn" href="/invoices" data-tab="invoices" onclick="return navTo('invoices', this, event)">Invoices</a>
       <a class="nav-btn" href="/ledger" data-tab="ledger" onclick="return navTo('ledger', this, event)">Financial Ledger</a>`
-          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Invoices — Restricted, accessible to Admin and Director"><span>Invoices</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Lead Monetization — Restricted, accessible to Admin and Director"><span>Lead Monetization</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+      <span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Invoices — Restricted, accessible to Admin and Director"><span>Invoices</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
       <span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Financial Ledger — Restricted, accessible to Admin and Director"><span>Financial Ledger</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
       }
     </div>
@@ -308,11 +311,14 @@ export function renderDashboardHtml(opts: {
     <div class="nav-items">
       <a class="nav-btn" href="/sites" data-tab="sites" onclick="return navTo('sites', this, event)">Sites &amp; SSL Registry</a>
       ${
+        canViewVault
+          ? `<a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>`
+          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Partner, Director, Admin" aria-label="Secret Vault — Restricted, accessible to Partner, Director, and Admin"><span>Secret Vault</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
+      }
+      ${
         isAdmin
-          ? `<a class="nav-btn" href="/vault" data-tab="vault" onclick="return navTo('vault', this, event)">Secret Vault</a>
-      <a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>`
-          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin only" aria-label="Secret Vault — Restricted, accessible to Admin only"><span>Secret Vault</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
-      <span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin only" aria-label="Company Settings — Restricted, accessible to Admin only"><span>Company Settings</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
+          ? `<a class="nav-btn" href="/settings" data-tab="settings" onclick="return navTo('settings', this, event)">Company Settings</a>`
+          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin only" aria-label="Company Settings — Restricted, accessible to Admin only"><span>Company Settings</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
       }
     </div>
   </div>
@@ -362,6 +368,7 @@ export function renderDashboardHtml(opts: {
       ${
         canViewFinance
           ? `<div class="toolbar" style="margin:0">
+        <button type="button" class="btn btn-sm btn-ghost" id="dash-privacy-btn" onclick="toggleDashPrivacy()" aria-pressed="false" title="Hide or show financial figures" style="display:inline-flex;align-items:center;gap:6px"></button>
         <select id="dash-year-filter" onchange="loadDashboard()">
           <option value="${currentYear}">${currentYear}</option>
           <option value="all">All Years</option>
@@ -593,6 +600,110 @@ export function renderDashboardHtml(opts: {
     </div>
   </section>
 
+  <!-- Project / Client Overview Page -->
+  <section id="tab-client-detail" class="tab">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+      <div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="closeClientOverview()" style="margin-bottom:8px">&larr; Back to Projects &amp; Clients</button>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h1 id="cd-title" style="margin:0">Client Overview</h1>
+          <span id="cd-status-badge"></span>
+          <span id="cd-platform-chip" class="badge b-closed" style="display:none"></span>
+        </div>
+        <div id="cd-subtitle" style="font-size:12.5px;color:var(--muted);margin-top:4px"></div>
+      </div>
+      <div class="toolbar" style="margin:0" id="cd-actions"></div>
+    </div>
+
+    <div class="grid-4" id="cd-kpi-cards" style="margin-bottom:16px"></div>
+
+    <div class="split" style="align-items:start">
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <h3 style="font-size:15px;margin:0;color:var(--heading-accent)">Hosted Sites &amp; SSL Health</h3>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="showTab('sites', null, true)">Sites Registry &rarr;</button>
+          </div>
+          <div style="overflow-x:auto">
+            <table>
+              <thead><tr><th>Domain</th><th>Status</th><th>SSL Exp</th><th>Domain Exp</th><th>Host / CDN</th></tr></thead>
+              <tbody id="cd-sites-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" id="cd-invoices-card" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <h3 style="font-size:15px;margin:0;color:var(--heading-accent)">Invoices &amp; Billing History</h3>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn btn-sm btn-ghost" id="cd-all-inv-btn">View All &rarr;</button>
+              <button type="button" class="btn btn-sm btn-green" id="cd-new-inv-btn">+ New Invoice</button>
+            </div>
+          </div>
+          <div style="overflow-x:auto">
+            <table>
+              <thead><tr><th>Invoice #</th><th>Date</th><th>Due</th><th>Amount</th><th>Status</th></tr></thead>
+              <tbody id="cd-invoices-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" id="cd-tx-card" style="display:none">
+          <h3 style="font-size:15px;margin:0 0 10px;color:var(--heading-accent)">Recent Ledger Transactions</h3>
+          <div style="overflow-x:auto">
+            <table>
+              <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Amount</th><th>Billable</th></tr></thead>
+              <tbody id="cd-tx-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card">
+          <h3 style="font-size:15px;margin:0 0 10px;color:var(--heading-accent)">Client &amp; Billing Profile</h3>
+          <div id="cd-profile-body" style="font-size:13px;line-height:1.8;color:var(--text-soft)"></div>
+        </div>
+
+        <div class="card" id="cd-vault-card" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <h3 style="font-size:15px;margin:0;color:var(--heading-accent)">Linked Vault Accounts</h3>
+            <button type="button" class="btn btn-sm btn-ghost" id="cd-open-vault-btn">Open Vault &rarr;</button>
+          </div>
+          <div id="cd-vault-body" style="font-size:12.5px"></div>
+        </div>
+
+        <div class="card" id="cd-cards-card" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <div>
+              <h3 style="font-size:15px;margin:0;color:var(--heading-accent)">Client Payment Credit Cards</h3>
+              <div style="font-size:11px;color:var(--muted)">Masked by default · Optional full card &amp; CVV encrypted with AES-256-GCM (audit-logged on reveal)</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-green" onclick="openClientCardModal()">+ Add Card</button>
+          </div>
+          <div id="cd-cards-body" style="display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+            <h3 style="font-size:15px;margin:0;color:var(--heading-accent)">Cakeboot Accounts With Access</h3>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="showTab('team', null, true)">Manage Team &rarr;</button>
+          </div>
+          <div id="cd-access-body" style="display:flex;flex-direction:column;gap:6px;font-size:12.5px"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="font-size:15px;margin:0 0 10px;color:var(--heading-accent)">Project Notes &amp; Activity</h3>
+          <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+            <input id="cd-note-input" placeholder="Add a quick note or call summary..." style="flex:1;min-width:180px" onkeydown="if(event.key==='Enter')addClientOverviewNote()" />
+            <button type="button" class="btn btn-sm" onclick="addClientOverviewNote()">Add</button>
+          </div>
+          <div id="cd-notes-body" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section id="tab-inquiries" class="tab">
     <header>
       <h1 id="inq-heading">Inquiries (${currentYear})</h1>
@@ -769,8 +880,15 @@ export function renderDashboardHtml(opts: {
   </section>
 
   <section id="tab-leads" class="tab">
-    <header>
-      <h1>Leads &amp; Automated Outreach</h1>
+    <header style="margin-bottom:12px;">
+      <div>
+        <h1>Leads &amp; Automated Outreach</h1>
+        <div style="display:inline-flex;gap:6px;margin-top:10px;padding:4px;border-radius:10px;background:var(--surface);border:1px solid var(--border);">
+          <button type="button" class="btn btn-sm" id="leads-subtab-queue-btn" onclick="switchLeadsSubtab('queue')">Prospect Queue &amp; Leads</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="leads-subtab-summary-btn" onclick="switchLeadsSubtab('summary')">Campaign Summary</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="leads-subtab-campaigns-btn" onclick="switchLeadsSubtab('campaigns')">Campaigns</button>
+        </div>
+      </div>
       <div class="toolbar" style="margin:0">
         <input type="search" autocomplete="off" class="search-box" id="leads-search" placeholder="Search business, domain, bug..." oninput="leadsPage=1;renderLeadsTable()" />
         <select id="lead-campaign-filter" onchange="loadLeads()">
@@ -784,26 +902,100 @@ export function renderDashboardHtml(opts: {
           <option value="all">All Statuses</option>
           <option value="new">New (No Email/Issues)</option>
           <option value="sent">Sent</option>
-          <option value="replied">Replied</option>
+          <option value="replied">Replied / Responded</option>
           <option value="won">Won</option>
           <option value="dismissed">Dismissed</option>
-          <option value="do_not_contact">Do Not Contact</option>
+          <option value="do_not_contact">Request No Contact (DNC)</option>
         </select>
         <select id="lead-contact-filter" onchange="loadLeads()">
           <option value="all">Email or Form</option>
           <option value="email">Has Email</option>
           <option value="form">Contact Form Only</option>
         </select>
+        <select id="lead-brevo-filter" onchange="loadLeads()">
+          <option value="all">All Campaign Signals</option>
+          <option value="opened">Opened / Clicked</option>
+          <option value="clicked">Clicked</option>
+          <option value="responded">Responded / Replied</option>
+          <option value="delivered_unopened">Delivered (Unopened)</option>
+          <option value="bounced">Bounced / Failed</option>
+          <option value="hard_bounce">Hard Bounce Only</option>
+          <option value="unsubscribed">Request No Contact / Unsubscribed</option>
+        </select>
+        <button class="btn btn-ghost" id="btn-sync-brevo" onclick="syncBrevoSignals()" title="Poll Brevo transactional events API now">Sync Brevo</button>
         <button class="btn btn-ghost" onclick="exportLeadsCsv()">Export CSV</button>
       </div>
     </header>
-    <div class="grid-4" id="lead-kpi-cards"></div>
-    <div class="card" style="overflow-x:auto">
-      <table>
-        <thead><tr><th>Business &amp; Location</th><th>Score</th><th>Verified Website Bugs</th><th>Contact</th><th>Status</th><th>Actions</th></tr></thead>
-        <tbody id="leads-body"></tbody>
-      </table>
-      <div class="pager" id="leads-pager"></div>
+
+    <div id="leads-queue-view">
+      <div class="card" id="auto-send-bar" style="margin-bottom:12px;padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <strong style="font-size:13px;">BDG Local Auto-Send</strong>
+          <span class="badge b-closed" id="auto-send-status-badge">Loading...</span>
+          <span style="font-size:12px;color:var(--text-soft);" id="auto-send-meta"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label style="font-size:12px;color:var(--text-soft);display:inline-flex;align-items:center;gap:6px;margin:0;">
+            Max / day
+            <input type="number" min="1" max="300" id="auto-send-daily-cap" value="10" style="width:72px;padding:5px 8px;" />
+          </label>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="saveAutoSendConfig()">Save Cap</button>
+          <button type="button" class="btn btn-sm" id="btn-auto-send-toggle" onclick="toggleAutoSend()">Pause</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-auto-send-run" onclick="runAutoSendNow()" title="Send the next qualified BDG Local lead right now">Send 1 Now</button>
+        </div>
+      </div>
+      <div class="grid-4" id="lead-kpi-cards"></div>
+      <div class="card" style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Business &amp; Location</th><th>Score</th><th>Verified Website Bugs</th><th>Contact</th><th>Status &amp; Brevo</th><th>Actions</th></tr></thead>
+          <tbody id="leads-body"></tbody>
+        </table>
+        <div class="pager" id="leads-pager"></div>
+      </div>
+    </div>
+
+    <div id="leads-summary-view" style="display:none;">
+      <div class="grid-4" id="lead-summary-kpis-1" style="margin-bottom:14px;"></div>
+      <div class="grid-4" id="lead-summary-kpis-2" style="margin-bottom:16px;"></div>
+      <div class="split" style="align-items:stretch;margin-bottom:16px;">
+        <div class="card" id="lead-summary-funnel-card"></div>
+        <div class="card" id="lead-summary-guardrail-card"></div>
+      </div>
+      <div class="card" style="overflow-x:auto;margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3 style="font-size:15px;margin:0;">Campaign Performance Breakdown</h3>
+          <span style="font-size:12px;color:var(--muted);">Click any metric card above to drill into matching prospects</span>
+        </div>
+        <table>
+          <thead><tr><th>Campaign</th><th>Audited</th><th>Qualified</th><th>Prospects Contacted</th><th>Messages Sent</th><th>Delivered</th><th>Opened</th><th>Clicked</th><th>Responded</th><th>Bounced</th><th>Request No Contact</th><th>Won</th></tr></thead>
+          <tbody id="lead-summary-campaigns-body"></tbody>
+        </table>
+      </div>
+      <div class="card" style="overflow-x:auto;">
+        <h3 style="font-size:15px;margin:0 0 10px;">Recent Outreach, Responses, Bounces &amp; Opt-Outs</h3>
+        <table>
+          <thead><tr><th>Last Activity (UTC)</th><th>Prospect</th><th>Recipient</th><th>Attempts</th><th>Outcome / Signal</th><th>Details / Reply / Reason</th><th>Action</th></tr></thead>
+          <tbody id="lead-summary-recent-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="leads-campaigns-view" style="display:none;">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+          <div>
+            <h3 style="font-size:15px;margin:0;color:var(--heading-accent)">All Outreach &amp; Monetization Campaigns</h3>
+            <div style="font-size:12px;color:var(--muted)">Manage outbound SMB lead campaigns alongside BDG's Spam-to-Buyer Email Packs campaign.</div>
+          </div>
+          ${canViewFinance ? '<button type="button" class="btn btn-sm btn-green" onclick="openCampaignModal()">+ New Campaign</button>' : ''}
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>Campaign</th><th>Type</th><th>Target / Offer</th><th>Total</th><th>Qualified</th><th>Contacted</th><th>Replied</th><th>Won</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody id="campaigns-list-body"><tr><td colspan="10" style="text-align:center;color:var(--muted);padding:18px">Loading campaigns...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -828,7 +1020,7 @@ export function renderDashboardHtml(opts: {
           <option value="all">All Clients</option>
         </select>
         ${canViewFinance ? '<button class="btn" onclick="openSiteModal()">+ Add Site</button>' : ''}
-        ${isAdmin ? '<button class="btn btn-ghost" onclick="navTo(\'vault\', null, null)">Open Secret Vault</button>' : ''}
+        ${canViewVault ? '<button class="btn btn-ghost" onclick="navTo(\'vault\', null, null)">Open Secret Vault</button>' : ''}
       </div>
     </header>
     <div class="grid-4" id="sites-summary-cards"></div>
@@ -848,8 +1040,8 @@ export function renderDashboardHtml(opts: {
       <div class="toolbar" style="margin:0">
         <input type="search" autocomplete="off" class="search-box" id="vault-search" placeholder="Search domain, client, login..." oninput="renderVaultGroups()" style="width:240px" />
         <select id="vault-group-by" onchange="renderVaultGroups()">
+          <option value="client" selected>Group by Client / Project</option>
           <option value="domain">Group by Domain</option>
-          <option value="client">Group by Client / Project</option>
         </select>
         <select id="vault-client-filter" onchange="loadVault()">
           <option value="all">All Clients</option>
@@ -864,16 +1056,20 @@ export function renderDashboardHtml(opts: {
           <option value="email">Email / Webmail</option>
           <option value="cdn">DNS / CDN</option>
           <option value="ftp">FTP / SFTP</option>
-          <option value="registrar">Registrar</option>
+          ${isAdmin ? '<option value="registrar">Registrar</option>' : ''}
           <option value="plugin">Plugins / SaaS</option>
           <option value="other">Other</option>
         </select>
-        <select id="vault-billing-filter" onchange="loadVault()">
+        ${
+          canViewVault
+            ? `<select id="vault-billing-filter" onchange="loadVault()">
           <option value="all">All Billing States</option>
           <option value="monitored">Monitored Billing Accounts</option>
           <option value="alerts">Payment Alerts (&le;2mo / No Card)</option>
         </select>
-        <button class="btn" onclick="openVaultModal()">+ Add Secret</button>
+        <button class="btn" onclick="openVaultModal()">+ Add Secret</button>`
+            : ''
+        }
       </div>
     </header>
     <div class="grid-4" id="vault-kpi-cards"></div>
@@ -953,7 +1149,7 @@ export function renderDashboardHtml(opts: {
         </div>
         <div class="split">
           <div class="form-group"><label>Accepted Payment Methods</label><input id="set-pay-methods" placeholder="ACH, Zelle, Check, Square" /></div>
-          <div class="form-group"><label>Daily Outreach Cap</label><input type="number" min="1" max="300" id="set-outreach-cap" /></div>
+          <div class="form-group"><label>Manual Outreach Cap / Day (0 = unlimited)</label><input type="number" min="0" max="500" id="set-outreach-cap" /></div>
         </div>
         <div class="form-group" style="margin-bottom:0">
           <label>Default Invoice Note (shown on PDFs unless overridden at the invoice level)</label>
@@ -1031,9 +1227,9 @@ export function renderDashboardHtml(opts: {
                 <div style="display:flex;gap:8px;align-items:center">
                   <select id="preview-role-select" onchange="setPreviewRole(this.value)">
                     <option value=""${!opts.isPreview ? ' selected' : ''}>Admin — Full Access (Default)</option>
-                    <option value="director"${opts.isPreview && opts.role === 'director' ? ' selected' : ''}>Director — Finance Allowed</option>
-                    <option value="partner"${opts.isPreview && opts.role === 'partner' ? ' selected' : ''}>Partner — No Invoices / Ledger</option>
-                    <option value="associate"${opts.isPreview && opts.role === 'associate' ? ' selected' : ''}>Associate — No Invoices / Ledger</option>
+                    <option value="director"${opts.isPreview && opts.role === 'director' ? ' selected' : ''}>Director — Finance + Scoped Vault</option>
+                    <option value="partner"${opts.isPreview && opts.role === 'partner' ? ' selected' : ''}>Partner — Scoped Vault, No Finance</option>
+                    <option value="associate"${opts.isPreview && opts.role === 'associate' ? ' selected' : ''}>Associate — No Finance / No Vault</option>
                   </select>
                 </div>
               </div>`
@@ -1072,18 +1268,195 @@ export function renderDashboardHtml(opts: {
       </div>
     </div>
   </section>
+
+  <!-- TAB: LEAD MONETIZATION & SPAM-TO-BUYER EXCHANGE -->
+  <section id="tab-monetize" class="tab">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+      <div>
+        <h2 style="font-size:20px;margin-bottom:4px">Lead Monetization &amp; Spam-to-Buyer Exchange</h2>
+        <div style="font-size:12.5px;color:var(--muted)">BDG keeps exclusive 21-day First-Look on web/SSL/speed bug leads; non-competing clean SMBs &amp; matured overflow package into CCPA-safe packs sold back to inbound SEO/marketing spammers.</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="importInquirySpamBuyers()">Import Inquiries &rarr; Buyers</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="releaseMaturedFirstLook()">Release Matured (21d+) Leads</button>
+        <button type="button" class="btn btn-sm" onclick="loadMonetize()">Refresh Exchange</button>
+      </div>
+    </div>
+
+    <div class="card" id="spam-auto-send-bar" style="margin-bottom:12px;padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <strong style="font-size:13px;">BDG Spam-Agency Auto-Send</strong>
+        <span class="badge b-closed" id="spam-auto-send-badge">Loading...</span>
+        <span style="font-size:12px;color:var(--text-soft);" id="spam-auto-send-meta"></span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <label style="font-size:12px;color:var(--text-soft);display:inline-flex;align-items:center;gap:6px;margin:0;">
+          Max / day
+          <input type="number" min="1" max="200" id="spam-auto-send-daily-cap" value="3" style="width:72px;padding:5px 8px;" />
+        </label>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="saveSpamAutoSendConfig()">Save Cap</button>
+        <button type="button" class="btn btn-sm" id="btn-spam-auto-send-toggle" onclick="toggleSpamAutoSend()">Pause</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-spam-auto-send-run" onclick="runSpamAutoSendNow()">Send 1 Now</button>
+      </div>
+    </div>
+
+    <div class="grid-4" id="monetize-kpi-cards" style="margin-bottom:16px"></div>
+
+    <div class="split" style="margin-bottom:16px">
+      <div class="card">
+        <h3 style="font-size:15px;margin-bottom:6px;color:var(--heading-accent)">1-Click Partner Pack &amp; Watermarked Sample Exporter</h3>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.5">
+          Automatically excludes <strong>BDG First-Look</strong>, <strong>BDG Protected</strong> (active/sent/won), and all <strong>Do-Not-Contact</strong> emails &amp; domains.
+        </div>
+        <div class="split">
+          <div class="form-group">
+            <label>Partner Pool Segment</label>
+            <select id="mon-pool">
+              <option value="all_partner">All Partner-Ready SMBs (Clean + Released Overflow)</option>
+              <option value="clean">Clean-Site SMBs Only (Ideal for SEO / Ads / Lead-Gen Buyers)</option>
+              <option value="bugs">Released Web-Bug Overflow Only (SSL / Speed / Mobile Issues)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Industry Vertical</label>
+            <select id="mon-vertical">
+              <option value="all">All SMB Verticals</option>
+              <option value="home_services">Home Services &amp; Contractors (HVAC / Plumbing / Roofing)</option>
+              <option value="medical_dental">Dental, Medical &amp; Wellness Clinics</option>
+              <option value="pro_services">Legal, CPA &amp; Professional Services</option>
+              <option value="auto_mfg">Auto, Manufacturing &amp; Local SMB</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Privacy &amp; Compliance Filter</label>
+          <select id="mon-compliance">
+            <option value="role_desk_only">Role-Desk Corporate Emails Only — info@, office@, contact@ (Recommended · CCPA/CPRA Safe)</option>
+            <option value="corp_only">All Corporate Domain Emails (Role-Desk + Named Business Domain, Excludes Gmail/Yahoo)</option>
+            <option value="all_mx">All MX-Verified Business Contacts</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+          <button type="button" class="btn btn-sm btn-ghost" onclick="previewSamplePack(true)">Preview &amp; Copy 5-Lead Watermarked Sample</button>
+          <button type="button" class="btn btn-sm btn-green" onclick="exportPartnerPackCsv()">Download Full Pack CSV</button>
+        </div>
+        <div id="mon-sample-preview" style="display:none;margin-top:12px;padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);font-size:11.5px;overflow-x:auto"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="font-size:15px;margin-bottom:6px;color:var(--heading-accent)">Audited Inventory by Vertical</h3>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Live Cloudflare D1 inventory from 2x/day <code>bootpie</code> discovery runs (<code>$0/mo</code> marginal cost).</div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Vertical</th>
+                <th>Audited</th>
+                <th>MX Emails</th>
+                <th>BDG 1st-Look</th>
+                <th>Partner Ready</th>
+                <th>Role-Desk</th>
+              </tr>
+            </thead>
+            <tbody id="mon-vertical-body"><tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">Loading inventory...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+        <div>
+          <h3 style="font-size:15px;color:var(--heading-accent)">BDG First-Look Exclusive Queue (Protected Web Opportunities)</h3>
+          <div style="font-size:12px;color:var(--muted)">BDG gets exclusive first crack at every discovered site with SSL, speed, mobile, or broken-link bugs for 21 days. Release early only if BDG skips a lead.</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="showTab('leads', null, true)">Open Full Leads Queue &rarr;</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Company / Domain</th>
+              <th>Location &amp; Niche</th>
+              <th>MX Contact</th>
+              <th>Bugs</th>
+              <th>Score</th>
+              <th>Exclusive Until</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="mon-firstlook-body"><tr><td colspan="7" style="text-align:center;color:var(--muted);padding:16px">Loading BDG First-Look queue...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+        <div>
+          <h3 style="font-size:15px;color:var(--heading-accent)">Captured Spam-Agency Buyers (Inbound SEO, Web-Bug &amp; Lead-Gen Spammers)</h3>
+          <div style="font-size:12px;color:var(--muted)">Auto-harvested every 15m from <code>info@.Junk</code>, <code>info@.spam</code>, <code>sales@</code>, and WP spam inquiries — pre-scored with tailored counter-offers.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input id="mon-buyers-search" class="search-box" placeholder="Search buyers, domains, tags..." oninput="filterTable('mon-buyers-body', 'mon-buyers-search')" style="width:210px" />
+          <select id="mon-buyer-cat" onchange="loadSpamBuyers()">
+            <option value="all">All Pitch Categories</option>
+            <option value="seo_backlinks">SEO / Backlinks / Guest Posts</option>
+            <option value="web_bugs_redesign">Website Bugs / Redesign Pitches</option>
+            <option value="white_label_dev">White-Label Dev / Offshore</option>
+            <option value="social_ppc_ads">Paid Ads / Social / Video</option>
+            <option value="lead_gen_lists">B2B Lists / Lead-Gen Vendors</option>
+            <option value="ai_saas_tools">AI / Automation / SaaS</option>
+            <option value="other_b2b">Other B2B Pitches</option>
+            <option value="scam_phishing">Filtered Scams / Phishing</option>
+          </select>
+          <select id="mon-buyer-status" onchange="loadSpamBuyers()">
+            <option value="actionable">Actionable Buyers</option>
+            <option value="qualified_buyer">Qualified Buyers (Score 65+)</option>
+            <option value="captured">Captured (Lower Fit)</option>
+            <option value="counter_offered">Counter-Offered</option>
+            <option value="replied">Replied</option>
+            <option value="customer">Paying Customers</option>
+            <option value="ignored_scam">Ignored Scams</option>
+            <option value="do_not_contact">Opted Out / Do Not Contact</option>
+            <option value="all">All Records</option>
+          </select>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Agency / Spammer</th>
+              <th>Category &amp; Tags</th>
+              <th>Pitches</th>
+              <th>What They Pitched BDG</th>
+              <th>Recommended Offer</th>
+              <th>Fit</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="mon-buyers-body"><tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px">Loading captured spam buyers...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
 </main>
 
 <!-- Send Invoice via Brevo Modal -->
 <div class="modal-bg" id="send-modal">
   <div class="modal">
     <h2 style="font-size:18px;margin-bottom:12px;" id="send-modal-title">Send Invoice PDF via Brevo</h2>
-    <div class="alert alert-warn">
-      <label style="display:flex;gap:8px;align-items:center;cursor:${opts.stagingMode ? 'not-allowed' : 'pointer'};">
-        <input type="checkbox" id="send-test-mode" ${opts.stagingMode ? 'checked disabled' : ''} />
-        <span><strong>${opts.stagingMode ? 'Staging Mode (Locked):' : 'Test Mode:'}</strong> Override recipients and send ONLY to <code>${escHtml(opts.stagingTestEmail)}</code>${opts.stagingMode ? ' (cannot be disabled on staging)' : ''}</span>
+    ${
+      opts.stagingMode
+        ? `<div class="alert alert-warn">
+      <label style="display:flex;gap:8px;align-items:center;cursor:not-allowed;">
+        <input type="checkbox" id="send-test-mode" checked disabled />
+        <span><strong>Staging Mode (Locked):</strong> Override recipients and send ONLY to <code>${escHtml(opts.stagingTestEmail)}</code> (cannot be disabled on staging)</span>
       </label>
-    </div>
+    </div>`
+        : `<input type="checkbox" id="send-test-mode" style="display:none" />`
+    }
     <input type="hidden" id="send-inv-id" />
     <div class="form-group"><label>To (comma-separated)</label><input id="send-to" /></div>
     <div class="form-group"><label>CC</label><input id="send-cc" /></div>
@@ -1101,29 +1474,263 @@ export function renderDashboardHtml(opts: {
 
 <!-- Review & Send Lead Outreach Modal -->
 <div class="modal-bg" id="lead-modal">
-  <div class="modal" style="max-width:660px">
+  <div class="modal" style="max-width:780px">
     <h2 style="font-size:18px;margin-bottom:8px;" id="lead-modal-title">Review &amp; Send Outreach</h2>
-    <div id="lead-modal-bugs" style="margin-bottom:12px;font-size:12px;color:var(--muted);"></div>
-    <div class="alert alert-warn">
-      <label style="display:flex;gap:8px;align-items:center;cursor:${opts.stagingMode ? 'not-allowed' : 'pointer'};">
-        <input type="checkbox" id="lead-test-mode" ${opts.stagingMode ? 'checked disabled' : ''} />
-        <span><strong>${opts.stagingMode ? 'Staging Mode (Locked):' : 'Outreach Test Mode:'}</strong> Send ONLY to <code>${escHtml(opts.stagingTestEmail)}</code>${opts.stagingMode ? ' (cannot be disabled on staging).' : ' first to preview formatting. Uncheck to send live.'}</span>
+    <div id="lead-modal-bugs" style="margin-bottom:10px;font-size:12px;color:var(--muted);"></div>
+    <div id="lead-dnc-guardrail" style="display:none;margin-bottom:12px;padding:11px 14px;border-radius:10px;background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.55);color:#fca5a5;font-size:12.5px;line-height:1.5;"></div>
+    ${
+      opts.stagingMode
+        ? `<div class="alert alert-warn">
+      <label style="display:flex;gap:8px;align-items:center;cursor:not-allowed;">
+        <input type="checkbox" id="lead-test-mode" checked disabled onchange="refreshLeadSendGuardrailState()" />
+        <span><strong>Staging Mode (Locked):</strong> Send ONLY to <code>${escHtml(opts.stagingTestEmail)}</code> (cannot be disabled on staging).</span>
+      </label>
+    </div>`
+        : `<input type="checkbox" id="lead-test-mode" style="display:none" />`
+    }
+    <input type="hidden" id="lead-id" />
+    <div class="split">
+      <div class="form-group"><label>Recipient Email</label><input id="lead-to" placeholder="owner@business.com (or use Contact Form button below)" oninput="scheduleLeadHistoryRefresh()" /></div>
+      <div class="form-group"><label>Lead Workflow Status</label>
+        <select id="lead-status-input">
+          <option value="new">New</option>
+          <option value="qualified">Qualified</option>
+          <option value="approved">Approved</option>
+          <option value="sent">Sent</option>
+          <option value="replied">Replied</option>
+          <option value="won">Won</option>
+          <option value="dismissed">Dismissed</option>
+          <option value="do_not_contact">Opted Out / Do Not Contact</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>Monetization Pool Access (BDG First-Look Guarantee)</label>
+      <select id="lead-pool-input">
+        <option value="bdg_first_look">BDG First-Look (Reserved 21 Days Exclusively for BDG Web/SSL Pitch)</option>
+        <option value="partner_pool">Partner Pool (Eligible for Non-Competing Agency Lead Packs)</option>
+        <option value="bdg_protected">BDG Protected (Active Deal / Client / DNC — Never Exported)</option>
+      </select>
+    </div>
+
+    <div id="lead-brevo-panel" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--heading-accent);">Brevo Email Signals</div>
+        <div id="lead-brevo-badge-wrap" style="font-size:12px;"></div>
+      </div>
+      <div id="lead-brevo-meta" style="font-size:11.5px;color:var(--muted);margin-bottom:10px;"></div>
+      <div class="split">
+        <div class="form-group"><label>Brevo Delivery Signal</label>
+          <select id="lead-brevo-status">
+            <option value="">None / Not Sent</option>
+            <option value="sent">Sent (Pending Delivery)</option>
+            <option value="delivered">Delivered</option>
+            <option value="proxy_opened">Opened (Mail Proxy)</option>
+            <option value="opened">Opened</option>
+            <option value="clicked">Clicked</option>
+            <option value="hard_bounce">Hard Bounce</option>
+            <option value="soft_bounce">Soft Bounce</option>
+            <option value="invalid">Invalid Email</option>
+            <option value="blocked">Blocked</option>
+            <option value="deferred">Deferred</option>
+            <option value="unsubscribed">Unsubscribed</option>
+            <option value="spam">Spam Complaint</option>
+            <option value="error">Send Error</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Opened Date (UTC) <span id="lead-open-stats-hint" style="font-weight:400;color:var(--muted);"></span></label><input id="lead-opened-at" placeholder="YYYY-MM-DD HH:MM:SS" /></div>
+      </div>
+      <div class="split">
+        <div class="form-group"><label>Delivered Date (UTC)</label><input id="lead-delivered-at" placeholder="YYYY-MM-DD HH:MM:SS" /></div>
+        <div class="form-group"><label>Clicked Date (UTC)</label><input id="lead-clicked-at" placeholder="YYYY-MM-DD HH:MM:SS" /></div>
+      </div>
+      <div class="split">
+        <div class="form-group"><label>Bounce / Failure Type</label>
+          <select id="lead-bounce-type">
+            <option value="">None</option>
+            <option value="hard">Hard Bounce</option>
+            <option value="soft">Soft Bounce</option>
+            <option value="invalid">Invalid Email</option>
+            <option value="blocked">Blocked</option>
+            <option value="deferred">Deferred</option>
+            <option value="error">Error</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Bounced / Unsub Date (UTC)</label><input id="lead-bounced-at" placeholder="YYYY-MM-DD HH:MM:SS" /></div>
+      </div>
+      <div class="form-group" style="margin-bottom:6px;"><label>Bounce / Error Reason</label><input id="lead-bounce-reason" placeholder="SMTP diagnostic or bounce reason (auto-captured from Brevo)" /></div>
+      <div id="lead-brevo-events-list" style="font-size:11.5px;color:var(--muted);margin-top:6px;"></div>
+    </div>
+
+    <div class="form-group"><label>Subject</label><input id="lead-subject" /></div>
+    <div class="form-group" style="margin-bottom:8px;"><label>Personalized Pitch (Proof-Backed)</label><textarea id="lead-body" rows="7"></textarea></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+        Auto-appends 1-click unsubscribe link &amp; reply opt-out footer (<em>&ldquo;If you don&rsquo;t want to hear from us again on this, click here to unsubscribe or reply and just let us know.&rdquo;</em>).
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Open Contact Form</a>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="copyLeadPitch()">Copy Pitch</button>
+        <button type="button" id="lead-mark-sent-btn" class="btn btn-sm btn-ghost" onclick="markLeadSentManual()" title="Mark as Sent after submitting contact form">Mark Sent (Form)</button>
+      </div>
+    </div>
+    <div style="display:flex;gap:14px;justify-content:space-between;flex-wrap:wrap;align-items:flex-end;padding-top:12px;border-top:1px solid var(--border);">
+      <div id="lead-attempts-box" style="flex:1 1 320px;min-width:260px;font-size:12px;line-height:1.45;background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:9px 12px;">
+        <span style="color:var(--muted);">Checking previous outreach history...</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('lead-modal')">Cancel</button>
+        <button type="button" class="btn btn-ghost" onclick="saveLeadDetails()">Save Details</button>
+        <button type="button" class="btn btn-green" id="lead-send-btn" onclick="submitSendLead()">Approve &amp; Send via Brevo</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Review & Send Spam-Buyer Counter-Offer Modal -->
+<div class="modal-bg" id="spam-buyer-modal">
+  <div class="modal" style="max-width:760px">
+    <h2 style="font-size:18px;margin-bottom:6px;" id="sb-modal-title">Review Spam-Buyer Counter-Offer</h2>
+    <div id="sb-modal-meta" style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.5"></div>
+    <div id="sb-pitch-box" style="background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:10px 12px;font-size:12px;color:var(--text-soft);margin-bottom:12px;max-height:110px;overflow-y:auto;line-height:1.45"></div>
+    ${
+      opts.stagingMode
+        ? `<div class="alert alert-warn">
+      <label style="display:flex;gap:8px;align-items:center;cursor:not-allowed;">
+        <input type="checkbox" id="sb-test-mode" checked disabled />
+        <span><strong>Staging Mode (Locked):</strong> Send ONLY to <code>${escHtml(opts.stagingTestEmail)}</code> (cannot be disabled on staging).</span>
+      </label>
+    </div>`
+        : `<input type="checkbox" id="sb-test-mode" style="display:none" />`
+    }
+    <input type="hidden" id="sb-id" />
+    <div class="split">
+      <div class="form-group"><label>Recipient Email</label><input id="sb-to" /></div>
+      <div class="form-group"><label>Buyer Pipeline Status</label>
+        <select id="sb-status">
+          <option value="qualified_buyer">Qualified Buyer</option>
+          <option value="captured">Captured</option>
+          <option value="counter_offered">Counter-Offered</option>
+          <option value="replied">Replied</option>
+          <option value="customer">Paying Customer</option>
+          <option value="ignored_scam">Ignored Scam</option>
+          <option value="do_not_contact">Opted Out / Do Not Contact</option>
+        </select>
+      </div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Pitch Category</label>
+        <select id="sb-category">
+          <option value="seo_backlinks">SEO / Backlinks / Guest Posts</option>
+          <option value="web_bugs_redesign">Website Bugs / Redesign</option>
+          <option value="white_label_dev">White-Label Dev / Offshore</option>
+          <option value="social_ppc_ads">Paid Ads / Social / Video</option>
+          <option value="lead_gen_lists">B2B Lists / Lead-Gen Vendor</option>
+          <option value="ai_saas_tools">AI / Automation / SaaS</option>
+          <option value="other_b2b">Other B2B Pitch</option>
+          <option value="scam_phishing">Scam / Phishing</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Revenue Earned ($ USD)</label><input type="number" step="0.01" min="0" id="sb-revenue" placeholder="0.00" /></div>
+    </div>
+    <div class="form-group"><label>Counter-Offer Subject</label><input id="sb-subject" /></div>
+    <div class="form-group" style="margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+        <label style="margin:0">Counter-Offer Body</label>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="insertTeaserIntoBuyerOffer()">+ Insert 5-Lead Watermarked Teaser</button>
+      </div>
+      <textarea id="sb-body" rows="8"></textarea>
+    </div>
+    <div class="form-group"><label>Internal Notes</label><input id="sb-notes" placeholder="Optional deal / pack notes..." /></div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:12px;">
+      Includes 1-click <code>/unsubscribe-buyer/&lt;token&gt;</code> link &amp; Do-Not-Contact guardrail protection.
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+      <button type="button" class="btn btn-ghost" onclick="closeModal('spam-buyer-modal')">Cancel</button>
+      <button type="button" class="btn btn-ghost" onclick="saveSpamBuyerDetails()">Save Details</button>
+      <button type="button" class="btn btn-green" id="sb-send-btn" onclick="submitSendSpamBuyerOffer()">Approve &amp; Send Counter-Offer via Brevo</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add/Edit Client Payment Card Modal -->
+<div class="modal-bg" id="client-card-modal">
+  <div class="modal" style="max-width:540px">
+    <h2 style="font-size:18px;margin-bottom:8px" id="cc-modal-title">Add Client Credit Card</h2>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:12px;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border)">
+      <strong>Security Note:</strong> Recommended to store brand, last 4 digits, expiration &amp; cardholder name only. Full card number and CVV are optional, stored encrypted with <strong>AES-256-GCM</strong>, and audit-logged on every reveal.
+    </div>
+    <input type="hidden" id="cc-id" />
+    <div class="split">
+      <div class="form-group"><label>Card Label</label><input id="cc-label" placeholder="e.g. AutoPay Hosting MC" /></div>
+      <div class="form-group"><label>Brand</label>
+        <select id="cc-brand">
+          <option value="Visa">Visa</option>
+          <option value="Mastercard">Mastercard</option>
+          <option value="Amex">Amex</option>
+          <option value="Discover">Discover</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Cardholder Name</label><input id="cc-holder" placeholder="Name on card" /></div>
+      <div class="form-group"><label>Last 4 Digits</label><input id="cc-last4" maxlength="4" inputmode="numeric" placeholder="5893" /></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Exp Month (1–12)</label><input id="cc-exp-m" type="number" min="1" max="12" placeholder="4" /></div>
+      <div class="form-group"><label>Exp Year (YYYY)</label><input id="cc-exp-y" type="number" min="2000" max="2099" placeholder="2030" /></div>
+      <div class="form-group"><label>Billing ZIP</label><input id="cc-zip" placeholder="95050" /></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Full Card # (Optional, encrypted)</label><input id="cc-pan" type="password" autocomplete="off" placeholder="Leave blank to store last 4 only" /></div>
+      <div class="form-group"><label>CVV (Optional, encrypted)</label><input id="cc-cvv" type="password" maxlength="4" autocomplete="off" placeholder="Leave blank if not needed" /></div>
+    </div>
+    <div class="form-group"><label>Notes</label><input id="cc-notes" placeholder="e.g. Used for DreamHost / GoDaddy renewals" /></div>
+    <div class="form-group">
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer">
+        <input type="checkbox" id="cc-default" style="width:auto" />
+        <span>Set as default payment card for this client</span>
       </label>
     </div>
-    <input type="hidden" id="lead-id" />
-    <div class="form-group"><label>Recipient Email</label><input id="lead-to" placeholder="owner@business.com (or use Contact Form button below)" /></div>
-    <div class="form-group"><label>Subject</label><input id="lead-subject" /></div>
-    <div class="form-group"><label>Personalized Pitch (Proof-Backed)</label><textarea id="lead-body" rows="8"></textarea></div>
-    <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;align-items:center;">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Open Contact Form</a>
-        <button class="btn btn-sm btn-ghost" onclick="copyLeadPitch()">Copy Pitch</button>
-        <button id="lead-mark-sent-btn" class="btn btn-sm btn-ghost" onclick="markLeadSentManual()" title="Mark as Sent after submitting contact form">Mark Sent (Form)</button>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="btn btn-ghost" onclick="closeModal('client-card-modal')">Cancel</button>
+      <button type="button" class="btn btn-green" onclick="saveClientCard()">Save Card</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add/Edit Campaign Modal -->
+<div class="modal-bg" id="campaign-modal">
+  <div class="modal" style="max-width:560px">
+    <h2 style="font-size:18px;margin-bottom:12px" id="camp-modal-title">New Campaign</h2>
+    <input type="hidden" id="camp-id" />
+    <div class="split">
+      <div class="form-group"><label>Campaign Name</label><input id="camp-name" placeholder="e.g. Q1 Bay Area Dentists" /></div>
+      <div class="form-group"><label>Slug (ID)</label><input id="camp-slug" placeholder="e.g. q1-bay-dentists" /></div>
+    </div>
+    <div class="split">
+      <div class="form-group"><label>Campaign Type</label>
+        <select id="camp-type">
+          <option value="outbound_leads">Outbound SMB Leads</option>
+          <option value="spam_to_buyer">Spam-to-Buyer Email Packs</option>
+        </select>
       </div>
-      <div style="display:flex;gap:8px;">
-        <button class="btn btn-ghost" onclick="closeModal('lead-modal')">Cancel</button>
-        <button class="btn btn-green" onclick="submitSendLead()">Approve &amp; Send via Brevo</button>
+      <div class="form-group"><label>Status</label>
+        <select id="camp-status">
+          <option value="active">Active</option>
+          <option value="paused">Paused</option>
+          <option value="archived">Archived</option>
+        </select>
       </div>
+      <div class="form-group"><label>Daily Cap</label><input id="camp-cap" type="number" min="1" max="200" value="25" /></div>
+    </div>
+    <div class="form-group"><label>Target Audience</label><input id="camp-target" placeholder="Who this campaign targets..." /></div>
+    <div class="form-group"><label>Offer / Value Proposition</label><input id="camp-offer" placeholder="e.g. $125/50-SMB pack or $149/mo subscription" /></div>
+    <div class="form-group"><label>Notes</label><textarea id="camp-notes" rows="2" placeholder="Automation details or launch notes..."></textarea></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="btn btn-ghost" onclick="closeModal('campaign-modal')">Cancel</button>
+      <button type="button" class="btn btn-green" onclick="saveCampaign()">Save Campaign</button>
     </div>
   </div>
 </div>
@@ -1165,6 +1772,14 @@ export function renderDashboardHtml(opts: {
       <div class="form-group"><label>State</label><input id="tm-state" /></div>
     </div>
     <div class="form-group"><label>Status</label><select id="tm-status"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+    <div class="form-group">
+      <label>Clients Managed <span style="color:var(--red)">*</span></label>
+      <label style="display:flex;gap:8px;align-items:center;margin-bottom:6px;cursor:pointer;font-weight:600">
+        <input type="checkbox" id="tm-clients-all" style="width:auto" onchange="toggleTmClientsAll(this.checked)" />
+        <span>All Clients</span>
+      </label>
+      <div id="tm-clients-list" style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;max-height:150px;overflow-y:auto;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg);font-size:12px"></div>
+    </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;">
       <button class="btn btn-ghost" onclick="closeModal('team-modal')">Cancel</button>
       <button class="btn" onclick="submitTeam()">Save Member</button>
@@ -1321,12 +1936,24 @@ export function renderDashboardHtml(opts: {
 
 <!-- Full Message / Detail Viewer Modal (Inquiries & Applicants) -->
 <div class="modal-bg" id="detail-modal">
-  <div class="modal" style="max-width:580px">
+  <div class="modal" style="max-width:600px">
     <h2 id="det-title" style="font-size:18px;margin-bottom:6px;">Details</h2>
     <div id="det-meta" style="font-size:12px;color:var(--muted);margin-bottom:12px;"></div>
-    <div id="det-body" style="white-space:pre-wrap;font-size:13.5px;line-height:1.6;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);max-height:360px;overflow-y:auto;"></div>
-    <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+    <div id="det-body" style="white-space:pre-wrap;font-size:13.5px;line-height:1.6;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);max-height:300px;overflow-y:auto;"></div>
+    <div id="det-reply-wrap" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+      <input type="hidden" id="det-reply-inq-id" />
+      <div class="form-group" style="margin-bottom:10px;">
+        <label style="font-size:12px;">Reply Subject (via Brevo)</label>
+        <input id="det-reply-subject" placeholder="Re: Your inquiry with Bootstrap Digital Group" />
+      </div>
+      <div class="form-group" style="margin-bottom:10px;">
+        <label style="font-size:12px;">Message</label>
+        <textarea id="det-reply-body" rows="4" placeholder="Write your reply..."></textarea>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;">
       <button class="btn btn-ghost" onclick="closeModal('detail-modal')">Close</button>
+      <button class="btn" id="det-reply-btn" style="display:none;" onclick="sendInquiryReply()">Send Reply via Brevo</button>
     </div>
   </div>
 </div>
@@ -1806,6 +2433,7 @@ function renderPager(elId, total, page, perPage, onPageFn, onSizeFn) {
   ['emp-roster-body', 'emp-search'],
   ['inquiries-body', 'inquiries-search'],
   ['applicants-body', 'applicants-search'],
+  ['mon-buyers-body', 'mon-buyers-search'],
 ].forEach(([tbId, inpId]) => {
   const tb = document.getElementById(tbId);
   if (!tb) return;
@@ -1825,11 +2453,12 @@ function renderPager(elId, total, page, perPage, onPageFn, onSizeFn) {
 
 let APP_BIZ_NAME = ${JSON.stringify(opts.businessName || 'Bootstrap Digital Group')};
 const CAN_VIEW_FINANCE = ${canViewFinance ? 'true' : 'false'};
+const CAN_VIEW_VAULT = ${canViewVault ? 'true' : 'false'};
 let DEFAULT_INVOICE_NOTE = ${JSON.stringify(opts.defaultInvoiceNote || '').replace(/</g, '\\u003c')};
 const IS_ADMIN = ${isAdmin ? 'true' : 'false'};
 const VALID_TABS = {
   overview: 'Overview',
-  ...(CAN_VIEW_FINANCE ? { ecosystem: 'Ecosystem Map', invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
+  ...(CAN_VIEW_FINANCE ? { ecosystem: 'Ecosystem Map', monetize: 'Lead Monetization', invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
   leads: 'Leads & Outreach',
   clients: 'Projects & Clients',
   inquiries: 'Inquiries',
@@ -1838,7 +2467,8 @@ const VALID_TABS = {
   team: 'Partners & Team',
   services: 'Services',
   sites: 'Sites & SSL Registry',
-  ...(IS_ADMIN ? { vault: 'Secret Vault', settings: 'Company Settings' } : {}),
+  ...(CAN_VIEW_VAULT ? { vault: 'Secret Vault' } : {}),
+  ...(IS_ADMIN ? { settings: 'Company Settings' } : {}),
 };
 
 async function setPreviewRole(role) {
@@ -1947,12 +2577,16 @@ function navTo(name, el, ev) {
 }
 
 function showTab(name, btn, pushUrl = false) {
-  if (!IS_ADMIN && (name === 'vault' || name === 'settings')) {
-    toast('Access restricted: Secret Vault & Company Settings require Admin role.', false);
+  if (!CAN_VIEW_VAULT && name === 'vault') {
+    toast('Access restricted: Secret Vault requires Partner, Director, or Admin role.', false);
     name = 'overview';
   }
-  if (!CAN_VIEW_FINANCE && (name === 'ecosystem' || name === 'invoices' || name === 'ledger')) {
-    toast('Access restricted: Ecosystem Map, Invoices & Financial Ledger require Director or Admin role.', false);
+  if (!IS_ADMIN && name === 'settings') {
+    toast('Access restricted: Company Settings require Admin role.', false);
+    name = 'overview';
+  }
+  if (!CAN_VIEW_FINANCE && (name === 'ecosystem' || name === 'monetize' || name === 'invoices' || name === 'ledger')) {
+    toast('Access restricted: Ecosystem Map, Lead Monetization, Invoices & Financial Ledger require Director or Admin role.', false);
     name = 'overview';
   }
   if (!VALID_TABS[name]) name = 'overview';
@@ -1993,6 +2627,7 @@ function showTab(name, btn, pushUrl = false) {
   if (name === 'team') loadTeam();
   if (name === 'services') loadServices();
   if (name === 'leads') loadLeads();
+  if (name === 'monetize') loadMonetize();
   if (name === 'sites') loadSites();
   if (name === 'vault') loadVault();
   if (name === 'settings') loadSettings();
@@ -2044,23 +2679,379 @@ async function loadDashboard() {
   const yrLabel = year === 'all' ? 'All-Time' : year;
   document.getElementById('dash-heading').textContent = 'Executive Overview (' + yrLabel + ')';
   document.getElementById('dash-cat-heading').textContent = yrLabel + ' Expenses by Category';
-  document.getElementById('kpi-cards').innerHTML = [
-    { l: yrLabel + ' Revenue', v: fmt(k.revenue), s: k.revenueCount + ' deposits', c: 'green' },
-    { l: yrLabel + ' Expenses', v: fmt(k.expenses), s: 'Contractors: ' + fmt(k.contractorTotal), c: 'amber' },
-    { l: yrLabel + ' Net Profit', v: fmt(k.net), s: 'Margin: ' + k.marginPct + '%', c: 'blue' },
-    { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledPassThroughTotal), s: k.unbilledPassThroughCount + ' item(s) to invoice', c: k.unbilledPassThroughCount ? 'red' : 'green' },
-    { l: 'Open Invoices', v: fmt(k.unpaidTotal), s: k.unpaidCount + ' unpaid/closed/invoiced', c: 'amber' },
-    { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue' },
-  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+  lastDashKpis = [
+    { l: yrLabel + ' Revenue', v: fmt(k.revenue), s: k.revenueCount + ' deposits', c: 'green', fin: true },
+    { l: yrLabel + ' Expenses', v: fmt(k.expenses), s: 'Contractors: ' + fmt(k.contractorTotal), c: 'amber', fin: true },
+    { l: yrLabel + ' Net Profit', v: fmt(k.net), s: 'Margin: ' + k.marginPct + '%', c: 'blue', fin: true },
+    { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledPassThroughTotal), s: k.unbilledPassThroughCount + ' item(s) to invoice', c: k.unbilledPassThroughCount ? 'red' : 'green', fin: true },
+    { l: 'Open Invoices', v: fmt(k.unpaidTotal), s: k.unpaidCount + ' unpaid/closed/invoiced', c: 'amber', fin: true },
+    { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue', fin: false },
+  ];
+  renderDashKpis();
 
   document.getElementById('upcoming-body').innerHTML = (d.upcomingBilling || []).map(u =>
-    '<tr><td><strong>' + esc(u.name) + '</strong> <span class="badge b-' + esc(u.status) + '">' + esc(fmtLabel(u.status)) + '</span></td>' +
+    '<tr style="cursor:pointer" title="Open ' + esc(u.name) + ' in Projects &amp; Clients" onclick="goToClientFromOverview(' + Number(u.id || 0) + ', ' + JSON.stringify(String(u.name || '')).replace(/"/g, '&quot;') + ')">' +
+    '<td><strong style="color:var(--accent)">' + esc(u.name) + '</strong> <span class="badge b-' + esc(u.status) + '">' + esc(fmtLabel(u.status)) + '</span></td>' +
     '<td>' + esc(fmtLabel(u.billing_cadence)) + '</td><td>' + esc(u.next_billing_date) + '</td><td>' + fmt(u.recurring_amount) + '</td></tr>'
   ).join('');
 
   document.getElementById('cat-body').innerHTML = (d.expensesByCategory || []).map(c =>
     '<tr><td>' + esc(fmtLabel(c.category)) + '</td><td>' + c.cnt + '</td><td><strong>' + fmt(c.total) + '</strong></td></tr>'
   ).join('');
+}
+
+let lastDashKpis = [];
+function isDashHidden() {
+  try { return localStorage.getItem('bdg_hide_kpis') === '1'; } catch { return false; }
+}
+function updateDashPrivacyBtn() {
+  const btn = document.getElementById('dash-privacy-btn');
+  if (!btn) return;
+  const hidden = isDashHidden();
+  btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+  btn.setAttribute('title', hidden ? 'Show financial figures' : 'Hide financial figures');
+  btn.innerHTML = hidden
+    ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg><span>Show Figures</span>'
+    : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span>Hide Figures</span>';
+}
+function renderDashKpis() {
+  updateDashPrivacyBtn();
+  const el = document.getElementById('kpi-cards');
+  if (!el || !lastDashKpis.length) return;
+  const hidden = isDashHidden();
+  el.innerHTML = lastDashKpis.map(c => {
+    const val = (hidden && c.fin) ? '••••••' : c.v;
+    const sub = (hidden && c.fin) ? 'Hidden' : c.s;
+    return '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + val + '</div><div class="kpi-sub">' + sub + '</div></div>';
+  }).join('');
+}
+function toggleDashPrivacy() {
+  try { localStorage.setItem('bdg_hide_kpis', isDashHidden() ? '0' : '1'); } catch {}
+  renderDashKpis();
+}
+async function goToClientFromOverview(id, name) {
+  if (id) {
+    await openClientOverview(id);
+    return;
+  }
+  showTab('clients', null, true);
+  await loadClients();
+  const s = document.getElementById('clients-search');
+  if (s && name) {
+    s.value = name;
+    filterTable('clients-body', 'clients-search');
+  }
+}
+
+let activeClientOverviewId = null;
+
+function closeClientOverview() {
+  activeClientOverviewId = null;
+  if (window.location.search.includes('client=')) {
+    history.replaceState({ tab: 'clients' }, '', '/clients');
+  }
+  showTab('clients', null, true);
+}
+
+async function openClientOverview(id) {
+  activeClientOverviewId = Number(id);
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  const sec = document.getElementById('tab-client-detail');
+  if (sec) sec.classList.add('active');
+  const navBtn = document.querySelector('.nav-btn[data-tab="clients"]');
+  if (navBtn) navBtn.classList.add('active');
+  if (isStandaloneOrigin()) {
+    history.pushState({ tab: 'clients', clientId: activeClientOverviewId }, '', '/clients?client=' + activeClientOverviewId);
+  }
+  document.getElementById('cd-title').textContent = 'Loading...';
+  document.getElementById('cd-kpi-cards').innerHTML = '';
+  const res = await fetch('/api/clients/' + activeClientOverviewId + '/overview');
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok || !d.client) {
+    toast(d.error || 'Unable to load client overview', false);
+    closeClientOverview();
+    return;
+  }
+  const c = d.client;
+  const k = d.kpis || {};
+  clientsCache[c.id] = c;
+  document.title = c.name + ' — Client Overview — ' + APP_BIZ_NAME;
+  document.getElementById('cd-title').textContent = c.name;
+  document.getElementById('cd-status-badge').innerHTML = '<span class="badge b-' + esc(c.status) + '">' + esc(fmtLabel(c.status)) + '</span>';
+  const platChip = document.getElementById('cd-platform-chip');
+  if (c.platform) { platChip.textContent = c.platform; platChip.style.display = 'inline-block'; }
+  else platChip.style.display = 'none';
+  document.getElementById('cd-subtitle').textContent = [c.billing_email, fmtLabel(c.billing_cadence), c.next_billing_date ? ('Next due: ' + c.next_billing_date) : ''].filter(Boolean).join(' · ') || 'No billing email on file';
+
+  const acts = [];
+  if (d.canViewFinance) {
+    acts.push('<button type="button" class="btn btn-sm btn-green" onclick="openNewInvoiceModal(' + c.id + ')">+ New Invoice</button>');
+    acts.push('<button type="button" class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit Client</button>');
+  }
+  if (d.canViewVault) {
+    acts.push('<button type="button" class="btn btn-sm btn-ghost" onclick="openClientVault(' + c.id + ')">Open Vault</button>');
+  }
+  document.getElementById('cd-actions').innerHTML = acts.join('');
+
+  const kpis = [
+    { l: 'Recurring Retainer', v: d.canViewFinance ? (c.recurring_amount ? fmt(c.recurring_amount) : 'Ad-Hoc') : 'Restricted', s: fmtLabel(c.billing_cadence) + (c.next_billing_date ? ' · Due ' + c.next_billing_date : ''), c: 'blue' },
+    { l: 'Hosted Sites', v: (k.sitesUp || 0) + ' / ' + (k.sitesTotal || 0) + ' Up', s: (k.sitesCloudflare || 0) + ' on Cloudflare' + (k.sitesDown ? ' · ' + k.sitesDown + ' down' : ''), c: k.sitesDown ? 'red' : 'green' },
+    d.canViewFinance
+      ? { l: 'Total Collected', v: fmt(k.paidTotal || 0), s: (k.openCount || 0) + ' open (' + fmt(k.openTotal || 0) + ')', c: 'green' }
+      : { l: 'Project Notes', v: k.noteCount || 0, s: 'Updates & conversations', c: 'blue' },
+    d.canViewFinance
+      ? { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledTotal || 0), s: (k.unbilledCount || 0) + ' item(s) · ' + (k.vaultCount || 0) + ' Vault accts', c: k.unbilledCount ? 'amber' : 'green' }
+      : { l: 'Linked Vault Accounts', v: d.canViewVault ? (k.vaultCount || 0) : 'Restricted', s: 'Encrypted credentials', c: 'blue' },
+  ];
+  document.getElementById('cd-kpi-cards').innerHTML = kpis.map(x =>
+    '<div class="card"><div class="kpi-label">' + esc(x.l) + '</div><div class="kpi-val ' + x.c + '">' + esc(String(x.v)) + '</div><div class="kpi-sub">' + esc(x.s) + '</div></div>'
+  ).join('');
+
+  document.getElementById('cd-sites-body').innerHTML = (d.sites || []).map(s =>
+    '<tr>' +
+    '<td><a href="https://' + esc(s.domain) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:600;text-decoration:none">' + esc(s.domain) + '</a></td>' +
+    '<td><span class="badge b-' + esc(s.uptime_status === 'up' ? 'up' : s.uptime_status === 'down' ? 'unpaid' : 'none') + '">' + esc(fmtLabel(s.uptime_status || 'unknown')) + '</span></td>' +
+    '<td style="font-size:12px"><code>' + esc(s.ssl_expires_at || '—') + '</code></td>' +
+    '<td style="font-size:12px"><code>' + esc(s.domain_expires_at || '—') + '</code></td>' +
+    '<td style="font-size:12px;color:var(--muted)">' + esc(fmtLabel(s.host_provider || '')) + ' · ' + esc(fmtLabel(s.cdn_provider || '')) + '</td>' +
+    '</tr>'
+  ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">No sites linked to this client yet.</td></tr>';
+
+  const invCard = document.getElementById('cd-invoices-card');
+  if (d.canViewFinance) {
+    invCard.style.display = 'block';
+    document.getElementById('cd-all-inv-btn').onclick = () => viewClientInvoices(c.id);
+    document.getElementById('cd-new-inv-btn').onclick = () => openNewInvoiceModal(c.id);
+    document.getElementById('cd-invoices-body').innerHTML = (d.invoices || []).map(i =>
+      '<tr>' +
+      '<td><strong>' + esc(i.invoice_no) + '</strong></td>' +
+      '<td style="font-size:12px">' + esc(i.invoice_date || '—') + '</td>' +
+      '<td style="font-size:12px">' + esc(i.due_date || '—') + '</td>' +
+      '<td><strong>' + fmt(i.payable_amount) + '</strong></td>' +
+      '<td><span class="badge b-' + esc(i.status) + '">' + esc(fmtLabel(i.status)) + '</span></td>' +
+      '</tr>'
+    ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">No invoices yet.</td></tr>';
+  } else {
+    invCard.style.display = 'none';
+  }
+
+  const txCard = document.getElementById('cd-tx-card');
+  if (d.canViewFinance) {
+    txCard.style.display = 'block';
+    document.getElementById('cd-tx-body').innerHTML = (d.transactions || []).map(t =>
+      '<tr>' +
+      '<td style="font-size:12px;white-space:nowrap">' + esc(t.tx_date) + '</td>' +
+      '<td><span class="badge b-' + (t.type === 'revenue' ? 'paid' : 'closed') + '">' + esc(fmtLabel(t.type)) + '</span></td>' +
+      '<td style="font-size:12px">' + esc(t.description) + '</td>' +
+      '<td><strong>' + fmt(t.amount) + '</strong></td>' +
+      '<td style="font-size:11.5px">' + (t.is_billable ? (t.billed_invoice_id ? '<span class="badge b-paid">Billed</span>' : '<span class="badge b-invoiced">Unbilled</span>') : '—') + '</td>' +
+      '</tr>'
+    ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">No linked ledger entries yet.</td></tr>';
+  } else {
+    txCard.style.display = 'none';
+  }
+
+  document.getElementById('cd-profile-body').innerHTML =
+    '<div><strong>Billing Email:</strong> ' + esc(c.billing_email || '—') + '</div>' +
+    '<div><strong>Payment Method:</strong> ' + esc(fmtLabel(c.payment_method || 'other')) + '</div>' +
+    '<div><strong>Billing Cadence:</strong> ' + esc(fmtLabel(c.billing_cadence || 'ad_hoc')) + '</div>' +
+    '<div><strong>Next Due Date:</strong> ' + esc(c.next_billing_date || '—') + '</div>' +
+    '<div><strong>Platform / Stack:</strong> ' + esc(c.platform || '—') + '</div>' +
+    (c.notes ? '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);white-space:pre-wrap;font-size:12px;color:var(--muted)">' + esc(c.notes) + '</div>' : '');
+
+  const vaultCard = document.getElementById('cd-vault-card');
+  if (d.canViewVault) {
+    vaultCard.style.display = 'block';
+    document.getElementById('cd-open-vault-btn').onclick = () => openClientVault(c.id);
+    document.getElementById('cd-vault-body').innerHTML = (d.vault || []).map(v =>
+      '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px">' +
+      '<div><strong>' + esc(v.account_label) + '</strong><div style="font-size:11px;color:var(--muted)"><code>' + esc(v.username || v.domain) + '</code></div></div>' +
+      '<div style="display:flex;gap:4px;align-items:center">' +
+      '<span class="badge b-closed">' + esc(fmtLabel(v.category)) + '</span>' +
+      (v.has_totp ? '<span class="badge b-up">2FA</span>' : '') +
+      '</div></div>'
+    ).join('') || '<div style="color:var(--muted);padding:6px 0">No Vault accounts linked to this client yet.</div>';
+  } else {
+    vaultCard.style.display = 'none';
+  }
+
+  renderClientOverviewNotes(d.notes || []);
+  renderClientAccessAccounts(d.accountsWithAccess || []);
+  renderClientPaymentCards(d.paymentCards || [], Boolean(d.canViewFinance));
+}
+
+let clientCardsCache = {};
+
+function renderClientAccessAccounts(accounts) {
+  const el = document.getElementById('cd-access-body');
+  if (!el) return;
+  el.innerHTML = accounts.map(a =>
+    '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap">' +
+    '<div><strong>' + esc(a.name) + '</strong>' + (a.email ? '<div style="font-size:11px;color:var(--muted)"><code>' + esc(a.email) + '</code></div>' : '') + '</div>' +
+    '<div style="text-align:right"><span class="badge b-' + (a.role === 'admin' ? 'invoiced' : a.role === 'director' ? 'paid' : a.role === 'partner' ? 'sent' : 'closed') + '">' + esc(fmtLabel(a.role)) + '</span>' +
+    '<div style="font-size:10.5px;color:var(--muted);margin-top:2px">' + esc(a.access_scope || '') + '</div></div></div>'
+  ).join('') || '<div style="color:var(--muted)">No active Cakeboot accounts found.</div>';
+}
+
+function cardExpiryBadge(m, y) {
+  const now = new Date();
+  const exp = new Date(Number(y), Number(m), 0);
+  const days = Math.ceil((exp.getTime() - now.getTime()) / 86400000);
+  if (days < 0) return '<span class="badge b-unpaid">Expired</span>';
+  if (days <= 62) return '<span class="badge b-invoiced">Expiring (' + days + 'd)</span>';
+  return '<span class="badge b-up">Valid</span>';
+}
+
+function renderClientPaymentCards(cards, canViewFinance) {
+  const wrap = document.getElementById('cd-cards-card');
+  const el = document.getElementById('cd-cards-body');
+  if (!wrap || !el) return;
+  if (!canViewFinance) { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'block';
+  clientCardsCache = {};
+  el.innerHTML = cards.map(c => {
+    clientCardsCache[c.id] = c;
+    const mm = String(c.exp_month).padStart(2, '0');
+    const expStr = mm + '/' + c.exp_year;
+    return '<div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+      '<div><strong>' + esc(c.brand) + ' •••• ' + esc(c.last4) + '</strong> ' +
+      (c.is_default ? '<span class="badge b-paid">Default</span> ' : '') +
+      cardExpiryBadge(c.exp_month, c.exp_year) +
+      '<div style="font-size:11.5px;color:var(--muted);margin-top:2px">' +
+      esc([c.card_label, c.cardholder_name, 'Exp ' + expStr, c.billing_zip ? ('ZIP ' + c.billing_zip) : ''].filter(Boolean).join(' · ')) +
+      '</div></div>' +
+      '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
+      ((c.has_full_number || c.has_cvv) ? '<button type="button" class="btn btn-sm btn-ghost" onclick="revealClientCard(' + c.id + ')">Reveal</button>' : '') +
+      '<button type="button" class="btn btn-sm btn-ghost" onclick="openClientCardModal(' + c.id + ')">Edit</button>' +
+      '<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteClientCard(' + c.id + ')">Delete</button>' +
+      '</div></div>' +
+      '<div id="cc-reveal-' + c.id + '" style="display:none;margin-top:8px;padding-top:6px;border-top:1px dashed var(--border);font-size:12px"></div>' +
+      (c.notes ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">' + esc(c.notes) + '</div>' : '') +
+      '</div>';
+  }).join('') || '<div style="color:var(--muted);font-size:12.5px;padding:4px 0">No client payment cards saved yet. Click <strong>+ Add Card</strong> to store one securely.</div>';
+}
+
+function openClientCardModal(cardId) {
+  const c = cardId ? clientCardsCache[cardId] : null;
+  document.getElementById('cc-modal-title').textContent = c ? 'Edit Client Credit Card' : 'Add Client Credit Card';
+  document.getElementById('cc-id').value = c ? c.id : '';
+  document.getElementById('cc-label').value = c ? (c.card_label || '') : '';
+  document.getElementById('cc-brand').value = c ? (c.brand || 'Visa') : 'Visa';
+  document.getElementById('cc-holder').value = c ? (c.cardholder_name || '') : '';
+  document.getElementById('cc-last4').value = c ? (c.last4 || '') : '';
+  document.getElementById('cc-exp-m').value = c ? (c.exp_month || '') : '';
+  document.getElementById('cc-exp-y').value = c ? (c.exp_year || '') : '';
+  document.getElementById('cc-zip').value = c ? (c.billing_zip || '') : '';
+  document.getElementById('cc-pan').value = '';
+  document.getElementById('cc-cvv').value = '';
+  document.getElementById('cc-notes').value = c ? (c.notes || '') : '';
+  document.getElementById('cc-default').checked = Boolean(c && c.is_default);
+  document.getElementById('client-card-modal').classList.add('open');
+}
+
+async function saveClientCard() {
+  if (!activeClientOverviewId) return;
+  const cardId = document.getElementById('cc-id').value;
+  const payload = {
+    card_label: document.getElementById('cc-label').value.trim(),
+    brand: document.getElementById('cc-brand').value,
+    cardholder_name: document.getElementById('cc-holder').value.trim(),
+    last4: document.getElementById('cc-last4').value.trim(),
+    exp_month: Number(document.getElementById('cc-exp-m').value),
+    exp_year: Number(document.getElementById('cc-exp-y').value),
+    billing_zip: document.getElementById('cc-zip').value.trim(),
+    card_number: document.getElementById('cc-pan').value.trim(),
+    cvv: document.getElementById('cc-cvv').value.trim(),
+    notes: document.getElementById('cc-notes').value.trim(),
+    is_default: document.getElementById('cc-default').checked,
+  };
+  const url = '/api/clients/' + activeClientOverviewId + '/cards' + (cardId ? ('/' + cardId) : '');
+  const res = await fetch(url, {
+    method: cardId ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    closeModal('client-card-modal');
+    toast(cardId ? 'Client card updated!' : 'Client card saved securely!');
+    openClientOverview(activeClientOverviewId);
+  } else {
+    toast(d.error || 'Failed to save card', false);
+  }
+}
+
+async function revealClientCard(cardId) {
+  if (!activeClientOverviewId) return;
+  const box = document.getElementById('cc-reveal-' + cardId);
+  if (!box) return;
+  if (box.style.display === 'block') { box.style.display = 'none'; box.innerHTML = ''; return; }
+  const res = await fetch('/api/clients/' + activeClientOverviewId + '/cards/' + cardId + '/reveal', { method: 'POST' });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    box.style.display = 'block';
+    box.innerHTML = (d.card_number ? ('<strong>Card #:</strong> <code>' + esc(d.card_number) + '</code> &nbsp; ') : '') +
+      (d.cvv ? ('<strong>CVV:</strong> <code>' + esc(d.cvv) + '</code>') : '') +
+      '<div style="font-size:10.5px;color:var(--muted);margin-top:2px">Audit-logged · Click Reveal again to hide</div>';
+  } else {
+    toast(d.error || 'Unable to reveal card', false);
+  }
+}
+
+async function deleteClientCard(cardId) {
+  if (!activeClientOverviewId || !confirm('Remove this saved client payment card?')) return;
+  const res = await fetch('/api/clients/' + activeClientOverviewId + '/cards/' + cardId, { method: 'DELETE' });
+  if (res.ok) {
+    toast('Client card removed');
+    openClientOverview(activeClientOverviewId);
+  } else {
+    toast('Failed to delete card', false);
+  }
+}
+
+function renderClientOverviewNotes(notes) {
+  const el = document.getElementById('cd-notes-body');
+  if (!el) return;
+  el.innerHTML = notes.map(n =>
+    '<div style="background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:9px 11px;font-size:12.5px">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px">' +
+    '<span><span class="badge b-closed">' + esc(fmtLabel(n.author_role || 'note')) + '</span> <span style="font-size:11px;color:var(--muted);margin-left:4px">' + esc(String(n.created_at || '').slice(0, 16)) + (n.author ? ' · ' + esc(n.author) : '') + '</span></span>' +
+    '<button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);padding:2px 6px" onclick="deleteClientOverviewNote(' + Number(n.id) + ')">Delete</button>' +
+    '</div>' +
+    '<div style="white-space:pre-wrap;color:var(--text-soft)">' + esc(n.body || '') + '</div></div>'
+  ).join('') || '<div style="color:var(--muted);font-size:12.5px;padding:6px 0">No notes logged yet. Add one above!</div>';
+}
+
+async function addClientOverviewNote() {
+  if (!activeClientOverviewId) return;
+  const inp = document.getElementById('cd-note-input');
+  const body = (inp.value || '').trim();
+  if (!body) return;
+  const res = await fetch('/api/clients/' + activeClientOverviewId + '/notes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body }),
+  });
+  if (res.ok) {
+    inp.value = '';
+    const d = await fetch('/api/clients/' + activeClientOverviewId + '/notes').then(r => r.json());
+    renderClientOverviewNotes(d.notes || []);
+    toast('Note saved!');
+  } else {
+    toast('Failed to save note', false);
+  }
+}
+
+async function deleteClientOverviewNote(noteId) {
+  if (!activeClientOverviewId || !confirm('Delete this note?')) return;
+  const res = await fetch('/api/clients/' + activeClientOverviewId + '/notes/' + noteId, { method: 'DELETE' });
+  if (res.ok) {
+    const d = await fetch('/api/clients/' + activeClientOverviewId + '/notes').then(r => r.json());
+    renderClientOverviewNotes(d.notes || []);
+    toast('Note deleted');
+  }
 }
 
 let pendingInvClientId = null;
@@ -2578,13 +3569,15 @@ function renderClientsTable() {
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
   document.getElementById('clients-body').innerHTML = rows.map(c =>
-    '<tr><td><strong>' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform || '') + '</div></td>' +
+    '<tr style="cursor:pointer" title="Open ' + esc(c.name) + ' overview" onclick="openClientOverview(' + c.id + ')">' +
+      '<td><strong style="color:var(--accent)">' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform || '') + '</div></td>' +
       '<td><span class="badge b-' + esc(c.status) + '">' + esc(fmtLabel(c.status)) + '</span></td>' +
       '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(fmtLabel(c.payment_method)) + '</td><td>' + esc(fmtLabel(c.billing_cadence)) + '</td>' +
-      '<td>' + (CAN_VIEW_FINANCE && c.invoice_count ? ('<button class="btn btn-sm btn-ghost" onclick="viewClientInvoices(' + c.id + ')">' + c.invoice_count + ' inv</button>') : esc(String(c.invoice_count || 0))) + '</td>' +
+      '<td>' + (CAN_VIEW_FINANCE && c.invoice_count ? ('<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();viewClientInvoices(' + c.id + ')">' + c.invoice_count + ' inv</button>') : esc(String(c.invoice_count || 0))) + '</td>' +
       '<td>' + fmt(c.open_balance) + '</td>' +
-      '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" onclick="openClientVault(' + c.id + ')">' + (c.secret_count ? (c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
-      '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
+      '<td>' + (CAN_VIEW_VAULT ? (c.secret_count ? ('<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();openClientVault(' + c.id + ')">' + c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's') + '</button>') : (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();openClientVault(' + c.id + ')">+ Add</button>' : '<span style="color:var(--muted)">—</span>')) : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
+      '<td style="display:flex;gap:5px;flex-wrap:wrap" onclick="event.stopPropagation()">' +
+      '<button class="btn btn-sm" onclick="openClientOverview(' + c.id + ')" title="Open full Project / Client Overview page">Overview</button>' +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="viewClientInvoices(' + c.id + ')" title="View all historical invoices for this project">Invoices</button>' : '') +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-green" onclick="openNewInvoiceModal(' + c.id + ')" title="Create new invoice for this project">+ Invoice</button>' : '') +
       '<button class="btn btn-sm btn-ghost" onclick="openClientNotes(' + c.id + ')">Notes' + (c.note_count ? ' (' + c.note_count + ')' : '') + '</button>' +
@@ -2752,7 +3745,7 @@ function renderSitesTable() {
     '<td>' + esc(s.host_provider) + '</td><td>' + esc(s.registrar) + '</td>' +
     '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(fmtLabel(s.cdn_provider)) + '</span></td>' +
     '<td>' + esc(fmtLabel(s.ssl_provider)) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(fmtLabel(s.uptime_status)) + '</span></td>' +
-    '<td>' + (IS_ADMIN ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + (s.secret_count ? (s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's')) : '+ Add') + '</button>') : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
+    '<td>' + (CAN_VIEW_VAULT ? (s.secret_count ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's') + '</button>') : (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">+ Add</button>' : '<span style="color:var(--muted)">—</span>')) : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
     '<td style="display:flex;gap:6px;white-space:nowrap">' +
     (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openSiteModal(' + s.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteSite(' + s.id + ', this.dataset.domain)" data-domain="' + esc(s.domain) + '">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
     '</td></tr>'
@@ -2995,41 +3988,51 @@ function renderVaultGroups() {
       const userCell = it.username
         ? '<code style="font-size:12px">' + esc(it.username) + '</code> <button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-val="' + esc(it.username) + '" onclick="copyText(this.dataset.val, \\'Username\\')">Copy</button>'
         : '<span style="color:var(--muted)">—</span>';
+      const canRev = it.can_reveal !== false;
+      const lockTip = esc(it.access_denied_reason || 'Restricted: You are not assigned to this client. Ask Admin to add it under Clients Managed.');
       const pwCell = it.has_password
-        ? '<span id="vpw-' + it.id + '" style="font-family:ui-monospace,monospace;letter-spacing:.1em;color:var(--muted)">••••••••</span> ' +
-          '<button class="btn btn-sm btn-ghost" id="vrev-' + it.id + '" style="padding:2px 7px;font-size:11px" onclick="toggleReveal(' + it.id + ')">Reveal</button> ' +
-          '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="copyVaultPassword(' + it.id + ')">Copy</button>'
+        ? (canRev
+            ? '<span id="vpw-' + it.id + '" style="font-family:ui-monospace,monospace;letter-spacing:.1em;color:var(--muted)">••••••••</span> ' +
+              '<button class="btn btn-sm btn-ghost" id="vrev-' + it.id + '" style="padding:2px 7px;font-size:11px" onclick="toggleReveal(' + it.id + ')">Reveal</button> ' +
+              '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="copyVaultPassword(' + it.id + ')">Copy</button>'
+            : '<span class="badge b-unpaid tip tip-c" data-tip="' + lockTip + '" title="' + lockTip + '" style="cursor:not-allowed">Locked (Not Assigned)</span>')
         : '<span style="color:var(--muted)">—</span>';
       const secParts = [];
       if (it.has_totp) {
-        secParts.push('<span id="vtotp-' + it.id + '" style="display:inline-flex;align-items:center;gap:4px"><button class="btn btn-sm btn-green" style="padding:2px 8px;font-size:11px" onclick="showTotpCode(' + it.id + ')">2FA Code</button></span>');
+        secParts.push(canRev
+          ? '<span id="vtotp-' + it.id + '" style="display:inline-flex;align-items:center;gap:4px"><button class="btn btn-sm btn-green" style="padding:2px 8px;font-size:11px" onclick="showTotpCode(' + it.id + ')">2FA Code</button></span>'
+          : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">2FA Locked</span>');
       }
       if (it.has_backup_codes) {
-        secParts.push('<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="revealVaultBackup(' + it.id + ')">Backup Codes</button>');
+        secParts.push(canRev
+          ? '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="revealVaultBackup(' + it.id + ')">Backup Codes</button>'
+          : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">Codes Locked</span>');
       }
       const payHtml = formatPaymentHealthHtml(it);
       if (payHtml) secParts.push(payHtml);
       if (it.twofa_hint) secParts.push('<span class="badge b-invoiced">' + esc(it.twofa_hint) + '</span>');
-      if (it.has_notes) secParts.push('<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="revealVaultNotes(' + it.id + ')">Notes</button>');
+      if (it.has_notes) secParts.push(canRev
+        ? '<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="revealVaultNotes(' + it.id + ')">Notes</button>'
+        : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">Notes Locked</span>');
       return '<tr>' +
         '<td><strong>' + esc(it.account_label) + '</strong>' + linkHtml + domTag + '</td>' +
         '<td><span class="badge b-closed">' + esc(VAULT_CAT_LABELS[it.category] || it.category) + '</span></td>' +
         '<td>' + userCell + '</td>' +
         '<td style="white-space:nowrap">' + pwCell + '</td>' +
         '<td><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' + (secParts.join('') || '<span style="color:var(--muted)">—</span>') + '</div></td>' +
-        '<td style="white-space:nowrap;display:flex;gap:6px">' +
-          '<button class="btn btn-sm btn-ghost" onclick="openVaultModal(' + it.id + ')">Edit</button>' +
-          '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteVaultSecret(' + it.id + ')">Delete</button>' +
-        '</td></tr>';
+        (CAN_VIEW_VAULT ? '<td style="white-space:nowrap;display:flex;gap:6px">' +
+          (canRev ? '<button class="btn btn-sm btn-ghost" onclick="openVaultModal(' + it.id + ')">Edit</button>' : '<button class="btn btn-sm btn-ghost" disabled title="' + lockTip + '" style="opacity:.45;cursor:not-allowed">Edit</button>') +
+          (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteVaultSecret(' + it.id + ')">Delete</button>' : '') +
+        '</td>' : '') + '</tr>';
     }).join('');
     return '<div class="card" style="overflow-x:auto">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap">' +
         '<div><strong style="font-size:15px">' + esc(g.title) + '</strong>' +
           (g.sub ? ' <span style="font-size:12px;color:var(--muted)">· ' + esc(g.sub) + '</span>' : '') +
           ' <span class="badge b-archived" style="margin-left:6px">' + g.items.length + ' account' + (g.items.length === 1 ? '' : 's') + '</span></div>' +
-        '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' +
+        (CAN_VIEW_VAULT ? '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' : '') +
       '</div>' +
-      '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA, Billing &amp; Notes</th><th>Actions</th></tr></thead><tbody>' + trs + '</tbody></table>' +
+      '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th>' + (CAN_VIEW_VAULT ? '<th>Actions</th>' : '') + '</tr></thead><tbody>' + trs + '</tbody></table>' +
     '</div>';
   }).join('');
 }
@@ -3295,9 +4298,65 @@ function getFilteredLeadsRows() {
   const terms = q ? q.split(/\\s+/).filter(Boolean) : [];
   if (!terms.length) return leadsRowsCache;
   return leadsRowsCache.filter(l => {
-    const hay = [l.company_name, l.root_domain, l.city, l.state, l.category, l.contact_email, l.issues_json, l.status].join(' ').toLowerCase();
+    const hay = [l.company_name, l.root_domain, l.city, l.state, l.category, l.contact_email, l.issues_json, l.status, l.brevo_status, l.bounce_reason, l.brevo_message_id].join(' ').toLowerCase();
     return terms.every(w => hay.includes(w));
   });
+}
+
+function renderBrevoSignalHtml(l, compact) {
+  const st = String(l.brevo_status || '');
+  if (!st && !l.sent_at) return '';
+  const shortTs = (ts) => ts ? String(ts).slice(0, 16) : '';
+  let cls = 'b-unknown';
+  let label = st ? fmtLabel(st) : 'Sent';
+  let ts = shortTs(l.brevo_last_event_at || l.sent_at);
+
+  if (st === 'clicked') {
+    cls = 'b-paid';
+    label = 'Clicked' + (l.click_count > 1 ? ' ×' + l.click_count : '');
+    ts = shortTs(l.clicked_at || l.opened_at);
+  } else if (st === 'opened') {
+    cls = 'b-paid';
+    label = 'Opened' + (l.open_count > 1 ? ' ×' + l.open_count : '');
+    ts = shortTs(l.opened_at);
+  } else if (st === 'proxy_opened') {
+    cls = 'b-closed';
+    label = 'Opened (Proxy)' + (l.open_count > 1 ? ' ×' + l.open_count : '');
+    ts = shortTs(l.opened_at);
+  } else if (st === 'delivered') {
+    cls = 'b-closed';
+    label = 'Delivered';
+    ts = shortTs(l.delivered_at);
+  } else if (st === 'hard_bounce') {
+    cls = 'b-unpaid';
+    label = 'Hard Bounce';
+    ts = shortTs(l.bounced_at);
+  } else if (st === 'soft_bounce') {
+    cls = 'b-sent';
+    label = 'Soft Bounce';
+    ts = shortTs(l.bounced_at);
+  } else if (st === 'invalid' || st === 'blocked' || st === 'error') {
+    cls = 'b-unpaid';
+    label = fmtLabel(st);
+    ts = shortTs(l.bounced_at);
+  } else if (st === 'spam' || st === 'unsubscribed') {
+    cls = 'b-unpaid';
+    label = st === 'spam' ? 'Spam Complaint' : 'Unsubscribed';
+    ts = shortTs(l.unsubscribed_at);
+  } else if (st === 'deferred') {
+    cls = 'b-sent';
+    label = 'Deferred';
+    ts = shortTs(l.bounced_at);
+  }
+
+  let html = '<span class="badge ' + cls + '">' + esc(label) + '</span>';
+  if (compact) {
+    if (ts) html += '<div style="font-size:10.5px;color:var(--muted);margin-top:3px">' + esc(ts) + '</div>';
+    if (l.bounce_reason && (st === 'hard_bounce' || st === 'soft_bounce' || st === 'invalid' || st === 'blocked' || st === 'error')) {
+      html += '<div style="font-size:10.5px;color:var(--red);margin-top:2px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(l.bounce_reason) + '">' + esc(l.bounce_reason) + '</div>';
+    }
+  }
+  return html;
 }
 
 function renderLeadsTable() {
@@ -3333,12 +4392,17 @@ function renderLeadsTable() {
       '<td><strong>' + (l.revenue_score || 0) + '</strong>/100</td>' +
       '<td><div style="display:flex;gap:4px;flex-wrap:wrap">' + (chips.join('') || '<span class="badge b-closed">Clean</span>') + '</div>' +
       (detailTxt ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">' + detailTxt + '</div>' : '') + '</td>' +
-      '<td>' + contactHtml + '</td>' +
-      '<td><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' ? 'paid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(fmtLabel(l.status)) + '</span></td>' +
+      '<td>' + contactHtml + (Number(l.outreach_count || 0) > 0 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px;">' + Number(l.outreach_count) + ' attempt' + (Number(l.outreach_count) === 1 ? '' : 's') + ' sent</div>' : '') + '</td>' +
+      '<td><div><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' || l.status === 'replied' ? 'paid' : l.status === 'do_not_contact' ? 'unpaid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(fmtLabel(l.status)) + '</span></div>' +
+      (l.brevo_status || l.sent_at ? '<div style="margin-top:5px">' + renderBrevoSignalHtml(l, true) + '</div>' : '') +
+      (l.reply_snippet ? '<div style="font-size:10.5px;color:var(--green);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.reply_snippet) + '">Reply: ' + esc(l.reply_snippet) + '</div>' : '') +
+      (l.unsubscribe_reason && l.status === 'do_not_contact' ? '<div style="font-size:10.5px;color:var(--red);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.unsubscribe_reason) + '">Opt-out (' + esc(l.unsubscribe_source || 'DNC') + '): ' + esc(l.unsubscribe_reason) + '</div>' : '') +
+      '</td>' +
       '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
       '<button class="btn btn-sm btn-green" onclick="openLeadModal(' + l.id + ')">Review</button>' +
+      (l.status === 'sent' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'replied\\')" title="Mark prospect responded">Responded</button>' : '') +
       (l.status !== 'dismissed' && l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'dismissed\\')">Skip</button>' : '') +
-      (l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'do_not_contact\\')" title="Permanently blocklist domain">DNC</button>' : '') +
+      (l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'do_not_contact\\')" title="Add email &amp; domain to Do-Not-Contact guardrails">DNC</button>' : '') +
       (l.status === 'replied' || l.status === 'sent' ? '<button class="btn btn-sm" onclick="convertLead(' + l.id + ')">Won → Client</button>' : '') +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteLead(' + l.id + ')">Delete</button>' : '') +
       '</td></tr>';
@@ -3358,35 +4422,568 @@ function exportLeadsCsv() {
   if (!rows.length) { toast('No leads to export', false); return; }
   downloadCsv(
     'bdg-leads.csv',
-    ['Company', 'Domain', 'City', 'State', 'Category', 'Score', 'Contact Email', 'Contact Form', 'Status'],
-    rows.map(l => [l.company_name, l.root_domain, l.city, l.state, l.category, l.revenue_score || 0, l.contact_email || '', l.contact_form_url || '', l.status])
+    ['Company', 'Domain', 'City', 'State', 'Category', 'Score', 'Contact Email', 'Contact Form', 'Status', 'Sent At', 'Brevo Signal', 'Delivered At', 'Opened At', 'Open Count', 'Clicked At', 'Click Count', 'Bounce Type', 'Bounced At', 'Bounce Reason'],
+    rows.map(l => [
+      l.company_name,
+      l.root_domain,
+      l.city,
+      l.state,
+      l.category,
+      l.revenue_score || 0,
+      l.contact_email || '',
+      l.contact_form_url || '',
+      l.status,
+      l.sent_at || '',
+      l.brevo_status || '',
+      l.delivered_at || '',
+      l.opened_at || '',
+      l.open_count || 0,
+      l.clicked_at || '',
+      l.click_count || 0,
+      l.bounce_type || '',
+      l.bounced_at || '',
+      l.bounce_reason || '',
+    ])
   );
 }
 
+async function syncBrevoSignals() {
+  const btn = document.getElementById('btn-sync-brevo');
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing...'; }
+  try {
+    const res = await fetch('/api/leads/sync-brevo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days: 14, max_events: 200 }),
+    });
+    const d = await res.json();
+    if (res.ok) {
+      let msg = 'Synced ' + (d.fetched || 0) + ' Brevo events (' + (d.leadsUpdated || 0) + ' lead(s) updated)';
+      if (d.rateLimited) msg += ' — paused early due to Brevo rate limit; wait ~' + (d.retryAfterSeconds || 30) + 's before re-syncing';
+      toast(msg, !d.rateLimited);
+      await loadLeads();
+    } else {
+      toast('Brevo sync failed: ' + (d.error || 'Unknown error'), false);
+    }
+  } catch (err) {
+    toast('Brevo sync error: ' + err, false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Sync Brevo'; }
+  }
+}
+
+let leadsSubtab = 'queue';
+let currentLeadDncState = { blocked: false, source: '', reason: '', optedOutAt: '' };
+let leadHistoryTimer = null;
+
+function switchLeadsSubtab(mode) {
+  leadsSubtab = (mode === 'summary' || mode === 'campaigns') ? mode : 'queue';
+  const qv = document.getElementById('leads-queue-view');
+  const sv = document.getElementById('leads-summary-view');
+  const cv = document.getElementById('leads-campaigns-view');
+  const qb = document.getElementById('leads-subtab-queue-btn');
+  const sb = document.getElementById('leads-subtab-summary-btn');
+  const cb = document.getElementById('leads-subtab-campaigns-btn');
+  if (qv) qv.style.display = leadsSubtab === 'queue' ? 'block' : 'none';
+  if (sv) sv.style.display = leadsSubtab === 'summary' ? 'block' : 'none';
+  if (cv) cv.style.display = leadsSubtab === 'campaigns' ? 'block' : 'none';
+  if (qb) qb.className = leadsSubtab === 'queue' ? 'btn btn-sm' : 'btn btn-sm btn-ghost';
+  if (sb) sb.className = leadsSubtab === 'summary' ? 'btn btn-sm' : 'btn btn-sm btn-ghost';
+  if (cb) cb.className = leadsSubtab === 'campaigns' ? 'btn btn-sm' : 'btn btn-sm btn-ghost';
+  if (leadsSubtab === 'campaigns') loadCampaigns();
+}
+
+let campaignsCache = {};
+async function loadCampaigns() {
+  const d = await fetch('/api/campaigns').then(r => r.json()).catch(() => ({ campaigns: [] }));
+  const list = d.campaigns || [];
+  campaignsCache = {};
+  const tb = document.getElementById('campaigns-list-body');
+  if (tb) {
+    tb.innerHTML = list.map(cm => {
+      campaignsCache[cm.id] = cm;
+      const st = cm.stats || {};
+      const isSpam = cm.campaign_type === 'spam_to_buyer';
+      const openBtn = isSpam
+        ? (CAN_VIEW_FINANCE ? '<button type="button" class="btn btn-sm" onclick="showTab(&apos;monetize&apos;, null, true)">Open Exchange &rarr;</button>' : '')
+        : '<button type="button" class="btn btn-sm" onclick="filterLeadsByCampaign(&apos;' + esc(cm.slug) + '&apos;)">Open Queue &rarr;</button>';
+      return '<tr>' +
+        '<td><strong>' + esc(cm.name) + '</strong><div style="font-size:11px;color:var(--muted)"><code>' + esc(cm.slug) + '</code> · Cap ' + (cm.daily_cap || 25) + '/day</div></td>' +
+        '<td><span class="badge b-' + (isSpam ? 'invoiced' : 'closed') + '">' + (isSpam ? 'Spam → Buyer Packs' : 'Outbound Leads') + '</span></td>' +
+        '<td style="font-size:11.5px;max-width:250px;color:var(--text-soft)">' + esc(cm.target_audience || '—') + (cm.offer_summary ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">Offer: ' + esc(cm.offer_summary) + '</div>' : '') + '</td>' +
+        '<td>' + (st.total || 0) + '</td>' +
+        '<td><strong>' + (st.qualified || 0) + '</strong></td>' +
+        '<td>' + (st.contacted || 0) + '</td>' +
+        '<td>' + (st.replied || 0) + '</td>' +
+        '<td><strong>' + (st.won || 0) + '</strong>' + (Number(st.revenue_earned || 0) > 0 ? '<div style="font-size:10.5px;color:var(--green)">' + fmt(st.revenue_earned) + '</div>' : '') + '</td>' +
+        '<td><span class="badge b-' + (cm.status === 'active' ? 'up' : cm.status === 'paused' ? 'invoiced' : 'none') + '">' + esc(fmtLabel(cm.status)) + '</span></td>' +
+        '<td style="display:flex;gap:5px;flex-wrap:wrap">' + openBtn + (CAN_VIEW_FINANCE ? '<button type="button" class="btn btn-sm btn-ghost" onclick="openCampaignModal(' + cm.id + ')">Edit</button>' : '') + '</td>' +
+        '</tr>';
+    }).join('') || '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:18px">No campaigns created yet.</td></tr>';
+  }
+  const sel = document.getElementById('lead-campaign-filter');
+  if (sel && list.length) {
+    const prev = sel.value || 'all';
+    const outList = list.filter(x => x.campaign_type === 'outbound_leads');
+    sel.innerHTML = '<option value="all">All Campaigns</option>' +
+      outList.map(x => '<option value="' + esc(x.slug) + '">' + esc(x.name) + '</option>').join('');
+    if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  }
+}
+
+function filterLeadsByCampaign(slug) {
+  const sel = document.getElementById('lead-campaign-filter');
+  if (sel) sel.value = slug;
+  switchLeadsSubtab('queue');
+  loadLeads();
+}
+
+function openCampaignModal(id) {
+  const cm = id ? campaignsCache[id] : null;
+  document.getElementById('camp-modal-title').textContent = cm ? 'Edit Campaign' : 'New Campaign';
+  document.getElementById('camp-id').value = cm ? cm.id : '';
+  document.getElementById('camp-name').value = cm ? (cm.name || '') : '';
+  const slugEl = document.getElementById('camp-slug');
+  slugEl.value = cm ? (cm.slug || '') : '';
+  slugEl.disabled = Boolean(cm);
+  document.getElementById('camp-type').value = cm ? (cm.campaign_type || 'outbound_leads') : 'outbound_leads';
+  document.getElementById('camp-status').value = cm ? (cm.status || 'active') : 'active';
+  document.getElementById('camp-cap').value = cm ? (cm.daily_cap || 25) : 25;
+  document.getElementById('camp-target').value = cm ? (cm.target_audience || '') : '';
+  document.getElementById('camp-offer').value = cm ? (cm.offer_summary || '') : '';
+  document.getElementById('camp-notes').value = cm ? (cm.notes || '') : '';
+  document.getElementById('campaign-modal').classList.add('open');
+}
+
+async function saveCampaign() {
+  const id = document.getElementById('camp-id').value;
+  const payload = {
+    name: document.getElementById('camp-name').value.trim(),
+    slug: document.getElementById('camp-slug').value.trim(),
+    campaign_type: document.getElementById('camp-type').value,
+    status: document.getElementById('camp-status').value,
+    daily_cap: Number(document.getElementById('camp-cap').value || 25),
+    target_audience: document.getElementById('camp-target').value.trim(),
+    offer_summary: document.getElementById('camp-offer').value.trim(),
+    notes: document.getElementById('camp-notes').value.trim(),
+  };
+  const res = await fetch('/api/campaigns' + (id ? ('/' + id) : ''), {
+    method: id ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    closeModal('campaign-modal');
+    toast(id ? 'Campaign updated!' : 'Campaign created!');
+    loadCampaigns();
+  } else {
+    toast(d.error || 'Failed to save campaign', false);
+  }
+}
+
+function drillIntoLeads(statusVal, brevoVal) {
+  const stEl = document.getElementById('lead-status-filter');
+  const brEl = document.getElementById('lead-brevo-filter');
+  if (stEl) stEl.value = statusVal || 'all';
+  if (brEl) brEl.value = brevoVal || 'all';
+  switchLeadsSubtab('queue');
+  loadLeads();
+}
+
+function pctStr(num, den) {
+  const n = Number(num || 0);
+  const d = Number(den || 0);
+  if (!d || d <= 0) return '0.0%';
+  return ((n / d) * 100).toFixed(1) + '%';
+}
+
+function renderLeadsSummarySubtab(sumRes) {
+  const s = (sumRes && sumRes.summary) || {};
+  const byCamp = (sumRes && sumRes.byCampaign) || [];
+  const recent = (sumRes && sumRes.recentActivity) || [];
+  const contacted = Number(s.prospects_contacted || s.sent || 0);
+  const msgsSent = Number(s.total_messages_sent || contacted);
+  const delivered = Number(s.delivered || 0);
+  const opened = Number(s.opened || 0);
+  const clicked = Number(s.clicked || 0);
+  const responded = Number(s.responded || s.replied || 0);
+  const bounced = Number(s.bounced_total || (Number(s.hard_bounced || 0) + Number(s.soft_bounced || 0)));
+  const dnc = Number(s.dnc_total || 0);
+
+  const row1 = [
+    {
+      l: 'Messages Sent',
+      v: msgsSent,
+      s: contacted + ' unique prospects · ' + (s.followups_sent || 0) + ' follow-ups · Today: ' + (s.sent_today || 0) + '/' + (s.daily_cap || 25),
+      c: 'blue',
+      st: 'sent',
+      br: 'all',
+    },
+    {
+      l: 'Delivered',
+      v: delivered,
+      s: pctStr(delivered, contacted) + ' delivery rate (' + delivered + '/' + contacted + ')',
+      c: 'green',
+      st: 'all',
+      br: 'delivered_unopened',
+    },
+    {
+      l: 'Opened & Engaged',
+      v: opened,
+      s: pctStr(opened, delivered || contacted) + ' open rate · ' + (s.direct_opened || 0) + ' direct · ' + (s.total_open_events || 0) + ' total opens',
+      c: 'amber',
+      st: 'all',
+      br: 'opened',
+    },
+    {
+      l: 'Link Clicks',
+      v: clicked,
+      s: pctStr(clicked, delivered || contacted) + ' CTR · ' + (s.total_click_events || 0) + ' total click events',
+      c: 'blue',
+      st: 'all',
+      br: 'clicked',
+    },
+  ];
+
+  const row2 = [
+    {
+      l: 'Responded',
+      v: responded,
+      s: pctStr(responded, contacted) + ' response rate · ' + (s.replied || 0) + ' active replies · ' + (s.won || 0) + ' won',
+      c: 'green',
+      st: 'all',
+      br: 'responded',
+    },
+    {
+      l: 'Bounced / Failed',
+      v: bounced,
+      s: pctStr(bounced, contacted) + ' bounce rate · ' + (s.hard_bounced || 0) + ' hard · ' + (s.soft_bounced || 0) + ' soft/deferred',
+      c: bounced > 0 ? 'red' : 'green',
+      st: 'all',
+      br: 'bounced',
+    },
+    {
+      l: 'Request No Contact',
+      v: dnc,
+      s: (s.unsub_via_link || 0) + ' unsub link · ' + (s.unsub_via_reply || 0) + ' reply opt-out · ' + (s.unsub_via_brevo || 0) + ' Brevo · ' + (s.unsub_manual || 0) + ' manual',
+      c: dnc > 0 ? 'amber' : 'green',
+      st: 'do_not_contact',
+      br: 'all',
+    },
+    {
+      l: 'Qualified Queue & Won',
+      v: s.qualified || 0,
+      s: (s.ready_email || 0) + ' email-ready · ' + (s.form_only || 0) + ' form-only · ' + (s.won || 0) + ' Won Clients',
+      c: 'green',
+      st: 'qualified',
+      br: 'all',
+    },
+  ];
+
+  const renderCard = (c) =>
+    '<div class="card" style="cursor:pointer;" onclick="drillIntoLeads(\\'' + c.st + '\\', \\'' + c.br + '\\')" title="Click to view matching leads">' +
+    '<div class="kpi-label">' + esc(c.l) + '</div>' +
+    '<div class="kpi-val ' + c.c + '">' + esc(String(c.v)) + '</div>' +
+    '<div class="kpi-sub">' + esc(c.s) + '</div></div>';
+
+  const k1 = document.getElementById('lead-summary-kpis-1');
+  const k2 = document.getElementById('lead-summary-kpis-2');
+  if (k1) k1.innerHTML = row1.map(renderCard).join('');
+  if (k2) k2.innerHTML = row2.map(renderCard).join('');
+
+  const bars = [
+    { label: 'Delivery Rate', num: delivered, den: contacted, color: '#10b981' },
+    { label: 'Open Rate (of Delivered)', num: opened, den: delivered || contacted, color: '#3b82f6' },
+    { label: 'Click Rate (of Delivered)', num: clicked, den: delivered || contacted, color: '#8b5cf6' },
+    { label: 'Response Rate (of Contacted)', num: responded, den: contacted, color: '#10b981' },
+    { label: 'Bounce Rate (Target < 5%)', num: bounced, den: contacted, color: '#ef4444' },
+    { label: 'No-Contact / Unsub Rate', num: dnc, den: Math.max(contacted, dnc), color: '#f59e0b' },
+  ];
+  const fc = document.getElementById('lead-summary-funnel-card');
+  if (fc) {
+    fc.innerHTML = '<h3 style="font-size:15px;margin:0 0 12px;">Email Campaign Health &amp; Conversion Rates</h3>' +
+      bars.map(b => {
+        const pct = b.den > 0 ? Math.min(100, Math.round((b.num / b.den) * 1000) / 10) : 0;
+        return '<div style="margin-bottom:10px;">' +
+          '<div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;"><span>' + esc(b.label) + '</span><strong>' + pct.toFixed(1) + '% <span style="color:var(--muted);font-weight:400;">(' + b.num + '/' + (b.den || 0) + ')</span></strong></div>' +
+          '<div style="height:7px;border-radius:999px;background:var(--bg);border:1px solid var(--border);overflow:hidden;">' +
+          '<div style="height:100%;width:' + pct + '%;background:' + b.color + ';border-radius:999px;"></div></div></div>';
+      }).join('');
+  }
+
+  const gc = document.getElementById('lead-summary-guardrail-card');
+  if (gc) {
+    gc.innerHTML =
+      '<h3 style="font-size:15px;margin:0 0 10px;">Unsubscribe &amp; Do-Not-Contact Guardrails</h3>' +
+      '<div style="font-size:13px;color:var(--text-soft);line-height:1.6;margin-bottom:12px;">' +
+      'Every outreach email automatically includes a 1-click <code>/unsubscribe/&lt;token&gt;</code> link, RFC 8058 <code>List-Unsubscribe</code> header, and reply opt-out handling. Opted-out emails &amp; domains are permanently blocked across all campaigns.</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;">' +
+      '<div style="padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;">Protected DNC Entries</div><div style="font-size:20px;font-weight:700;margin-top:2px;">' + (s.dnc_registry_count || dnc) + '</div></div>' +
+      '<div style="padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;">Repeat Attempts Blocked</div><div style="font-size:20px;font-weight:700;color:' + ((s.guardrail_blocks || 0) > 0 ? 'var(--amber)' : 'var(--green)') + ';margin-top:2px;">' + (s.guardrail_blocks || 0) + '</div></div>' +
+      '<div style="padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;">Via Unsubscribe Link</div><div style="font-size:18px;font-weight:700;margin-top:2px;">' + (s.unsub_via_link || 0) + '</div></div>' +
+      '<div style="padding:10px 12px;border-radius:9px;background:var(--bg);border:1px solid var(--border);"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;">Via Email Reply Opt-Out</div><div style="font-size:18px;font-weight:700;margin-top:2px;">' + (s.unsub_via_reply || 0) + '</div></div>' +
+      '</div>';
+  }
+
+  const cbBody = document.getElementById('lead-summary-campaigns-body');
+  if (cbBody) {
+    cbBody.innerHTML = byCamp.map(r =>
+      '<tr>' +
+      '<td><strong>' + esc(r.campaign) + '</strong></td>' +
+      '<td>' + (r.total || 0) + '</td>' +
+      '<td>' + (r.qualified || 0) + '</td>' +
+      '<td>' + (r.contacted || 0) + '</td>' +
+      '<td><strong>' + (r.messages_sent || 0) + '</strong></td>' +
+      '<td>' + (r.delivered || 0) + '</td>' +
+      '<td>' + (r.opened || 0) + '</td>' +
+      '<td>' + (r.clicked || 0) + '</td>' +
+      '<td><span class="badge b-paid">' + (r.responded || 0) + '</span></td>' +
+      '<td><span class="badge b-' + ((r.bounced || 0) > 0 ? 'unpaid' : 'none') + '">' + (r.bounced || 0) + '</span></td>' +
+      '<td><span class="badge b-' + ((r.dnc || 0) > 0 ? 'sent' : 'none') + '">' + (r.dnc || 0) + '</span></td>' +
+      '<td><strong>' + (r.won || 0) + '</strong></td>' +
+      '</tr>'
+    ).join('') || '<tr><td colspan="12" style="text-align:center;color:var(--muted);padding:18px;">No campaign data yet.</td></tr>';
+  }
+
+  const recBody = document.getElementById('lead-summary-recent-body');
+  if (recBody) {
+    recBody.innerHTML = recent.map(l => {
+      currentLeadsCache[l.id] = Object.assign({}, currentLeadsCache[l.id] || {}, l);
+      const lastTs = l.replied_at || l.unsubscribed_at || l.bounced_at || l.clicked_at || l.opened_at || l.delivered_at || l.sent_at || l.updated_at || '';
+      const detail = l.reply_snippet
+        ? ('Reply: ' + l.reply_snippet)
+        : (l.unsubscribe_reason ? ('Opt-out (' + (l.unsubscribe_source || 'DNC') + '): ' + l.unsubscribe_reason) : (l.bounce_reason || '—'));
+      return '<tr>' +
+        '<td style="white-space:nowrap;font-size:12px;"><code>' + esc(String(lastTs).slice(0, 16)) + '</code></td>' +
+        '<td><strong>' + esc(l.company_name || l.root_domain) + '</strong><div style="font-size:11px;color:var(--muted);">' + esc(l.root_domain) + ' · ' + esc(l.campaign) + '</div></td>' +
+        '<td style="font-size:12px;"><code>' + esc(l.contact_email || '—') + '</code></td>' +
+        '<td>' + (Number(l.outreach_count || (l.sent_at ? 1 : 0))) + '</td>' +
+        '<td><span class="badge b-' + (l.status === 'do_not_contact' ? 'unpaid' : l.status === 'replied' || l.status === 'won' ? 'paid' : 'closed') + '">' + esc(fmtLabel(l.status)) + '</span> ' + (l.brevo_status ? renderBrevoSignalHtml(l, false) : '') + '</td>' +
+        '<td style="font-size:12px;color:var(--text-soft);max-width:280px;">' + esc(String(detail).slice(0, 140)) + '</td>' +
+        '<td><button class="btn btn-sm btn-ghost" onclick="openLeadModal(' + l.id + ')">Inspect</button></td>' +
+        '</tr>';
+    }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:18px;">No outreach activity recorded yet.</td></tr>';
+  }
+}
+
+let autoSendState = { enabled: true, dailyCap: 10, campaign: 'bdg-local', sentToday: 0, remainingToday: 10, readyCount: 0, stagingMode: false };
+
+async function loadAutoSendStatus() {
+  const badge = document.getElementById('auto-send-status-badge');
+  const meta = document.getElementById('auto-send-meta');
+  const capEl = document.getElementById('auto-send-daily-cap');
+  const togBtn = document.getElementById('btn-auto-send-toggle');
+  if (!badge) return;
+  try {
+    const d = await fetch('/api/leads/auto-send').then(r => r.json());
+    autoSendState = d;
+    if (d.stagingMode) {
+      badge.className = 'badge b-closed';
+      badge.textContent = 'STAGING (Off)';
+    } else if (d.enabled) {
+      badge.className = 'badge b-paid';
+      badge.textContent = 'AUTO-SEND ON';
+    } else {
+      badge.className = 'badge b-unpaid';
+      badge.textContent = 'PAUSED';
+    }
+    if (meta) {
+      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 10) + ' sent today · ' + (d.readyCount || 0) + ' ready (' + (d.campaign || 'bdg-local') + ') · paced every 15 min';
+    }
+    if (capEl && document.activeElement !== capEl) capEl.value = String(d.dailyCap || 10);
+    if (togBtn) {
+      togBtn.textContent = d.enabled ? 'Pause' : 'Resume';
+      togBtn.className = d.enabled ? 'btn btn-sm btn-ghost' : 'btn btn-sm';
+    }
+  } catch (err) {
+    if (meta) meta.textContent = 'Unable to load auto-send status';
+  }
+}
+
+async function saveAutoSendConfig() {
+  const capEl = document.getElementById('auto-send-daily-cap');
+  const dailyCap = Math.max(1, Math.min(300, Math.round(Number(capEl?.value || 10))));
+  try {
+    const res = await fetch('/api/leads/auto-send', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyCap }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not update auto-send cap', false);
+    toast('Auto-send max updated to ' + d.dailyCap + '/day');
+    await loadAutoSendStatus();
+  } catch (err) {
+    toast('Error updating auto-send cap: ' + err, false);
+  }
+}
+
+async function toggleAutoSend() {
+  const next = !autoSendState.enabled;
+  try {
+    const res = await fetch('/api/leads/auto-send', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not toggle auto-send', false);
+    toast('Auto-send ' + (d.enabled ? 'enabled (' + d.dailyCap + '/day)' : 'paused'));
+    await loadAutoSendStatus();
+  } catch (err) {
+    toast('Error toggling auto-send: ' + err, false);
+  }
+}
+
+async function runAutoSendNow() {
+  const btn = document.getElementById('btn-auto-send-run');
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+  try {
+    const res = await fetch('/api/leads/auto-send/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxToSend: 1 }),
+    });
+    const d = await res.json();
+    if (d.skipped) {
+      toast('Skipped: ' + d.reason + ' (' + (d.sentTodayBefore || 0) + '/' + (d.dailyCap || 10) + ' today)', false);
+    } else if (d.sentNow > 0) {
+      const lead = d.sentLeads && d.sentLeads[0];
+      toast('Auto-sent to ' + (lead ? lead.email + ' (' + lead.root_domain + ')' : d.sentNow + ' lead(s)'));
+      await loadLeads();
+    } else {
+      const errMsg = d.errors && d.errors[0] ? d.errors[0].error : 'No eligible leads ready';
+      toast('Auto-send did not send: ' + errMsg, false);
+    }
+    await loadAutoSendStatus();
+  } catch (err) {
+    toast('Auto-send error: ' + err, false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send 1 Now'; }
+  }
+}
+
 async function loadLeads() {
+  loadAutoSendStatus();
   const camp = document.getElementById('lead-campaign-filter').value;
   const st = document.getElementById('lead-status-filter').value;
   const ct = document.getElementById('lead-contact-filter').value;
+  const brEl = document.getElementById('lead-brevo-filter');
+  const br = brEl ? brEl.value : 'all';
   const [sumRes, listRes] = await Promise.all([
     fetch('/api/leads/summary?campaign=' + encodeURIComponent(camp)).then(r => r.json()),
-    fetch('/api/leads?campaign=' + encodeURIComponent(camp) + '&status=' + encodeURIComponent(st) + '&contact=' + encodeURIComponent(ct)).then(r => r.json()),
+    fetch('/api/leads?campaign=' + encodeURIComponent(camp) + '&status=' + encodeURIComponent(st) + '&contact=' + encodeURIComponent(ct) + '&brevo=' + encodeURIComponent(br)).then(r => r.json()),
   ]);
   const s = sumRes.summary || {};
   document.getElementById('lead-kpi-cards').innerHTML = [
     { l: 'Audited Domains', v: s.total || 0, s: 'Zero duplicates (UNIQUE domain)', c: 'blue' },
     { l: 'Qualified Leads', v: s.qualified || 0, s: (s.ready_email || 0) + ' MX-verified email · ' + (s.form_only || 0) + ' form-only', c: 'green' },
-    { l: 'Outreach Sent', v: s.sent || 0, s: (s.replied || 0) + ' replied', c: 'amber' },
-    { l: 'Won Customers', v: s.won || 0, s: 'Converted to BDG Clients', c: 'green' },
+    { l: 'Messages Sent', v: s.total_messages_sent || s.sent || 0, s: (s.delivered || 0) + ' delivered · ' + (s.opened || 0) + ' opened · ' + (s.bounced_total || s.hard_bounced || 0) + ' bounced · ' + (s.responded || s.replied || 0) + ' responded', c: 'amber' },
+    { l: 'No Contact / Won', v: (s.won || 0) + ' Won', s: (s.dnc_total || 0) + ' request no contact · View Campaign Summary tab for full analytics', c: 'green' },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
   currentLeadsCache = {};
   leadsRowsCache = listRes.leads || [];
   leadsRowsCache.forEach(l => { currentLeadsCache[l.id] = l; });
+  renderLeadsSummarySubtab(sumRes);
   leadsPage = 1;
   renderLeadsTable();
 }
 
-function openLeadModal(id) {
+function formatAttemptBadge(status) {
+  const st = String(status || 'sent').toLowerCase();
+  if (st === 'replied' || st === 'won') return '<span class="badge b-paid">' + esc(fmtLabel(st)) + '</span>';
+  if (st === 'opened' || st === 'clicked') return '<span class="badge b-paid">' + esc(fmtLabel(st)) + '</span>';
+  if (st === 'delivered' || st === 'proxy_opened') return '<span class="badge b-up">' + esc(st === 'proxy_opened' ? 'Opened (Proxy)' : 'Delivered') + '</span>';
+  if (st === 'hard_bounce' || st === 'invalid' || st === 'blocked' || st === 'unsubscribed' || st === 'spam') {
+    return '<span class="badge b-unpaid">' + esc(fmtLabel(st)) + '</span>';
+  }
+  if (st === 'soft_bounce' || st === 'deferred' || st === 'error') return '<span class="badge b-sent">' + esc(fmtLabel(st)) + '</span>';
+  return '<span class="badge b-closed">' + esc(fmtLabel(st)) + '</span>';
+}
+
+function refreshLeadSendGuardrailState() {
+  const btn = document.getElementById('lead-send-btn');
+  const testChk = document.getElementById('lead-test-mode');
+  const banner = document.getElementById('lead-dnc-guardrail');
+  if (!btn || !banner) return;
+  if (currentLeadDncState && currentLeadDncState.blocked) {
+    const srcMap = { link: 'Unsubscribe Link Click', reply: 'Email Reply Opt-Out', brevo: 'Brevo Unsubscribe/Spam', manual: 'Manual Do-Not-Contact' };
+    const srcLabel = srcMap[currentLeadDncState.source] || fmtLabel(currentLeadDncState.source || 'do_not_contact');
+    banner.style.display = 'block';
+    banner.innerHTML =
+      '<strong>&#9940; DO NOT CONTACT GUARDRAIL ACTIVE:</strong> This prospect requested no further contact via <strong>' + esc(srcLabel) + '</strong>' +
+      (currentLeadDncState.optedOutAt ? ' on <code>' + esc(String(currentLeadDncState.optedOutAt).slice(0, 16)) + ' UTC</code>' : '') +
+      (currentLeadDncState.reason ? ' (<em>&ldquo;' + esc(currentLeadDncState.reason) + '&rdquo;</em>)' : '') +
+      '. Live outreach is blocked to honor their opt-out.';
+    const isTest = Boolean(testChk && testChk.checked);
+    btn.disabled = !isTest;
+    btn.title = isTest ? 'Test Mode only (sends to your staging test inbox)' : 'Blocked by Do-Not-Contact Guardrail';
+  } else {
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+    btn.disabled = false;
+    btn.title = '';
+  }
+}
+
+function scheduleLeadHistoryRefresh() {
+  if (leadHistoryTimer) clearTimeout(leadHistoryTimer);
+  leadHistoryTimer = setTimeout(() => {
+    const id = Number(document.getElementById('lead-id').value || 0);
+    const email = document.getElementById('lead-to').value.trim();
+    if (id > 0) loadLeadOutreachHistory(id, email);
+  }, 280);
+}
+
+async function loadLeadOutreachHistory(id, emailOverride) {
+  const box = document.getElementById('lead-attempts-box');
+  if (!box) return;
+  const targetEmail = (emailOverride !== undefined ? emailOverride : document.getElementById('lead-to').value).trim();
+  box.innerHTML = '<span style="color:var(--muted);">Loading outreach history...</span>';
+  try {
+    const res = await fetch('/api/leads/' + encodeURIComponent(id) + '/outreach-history?email=' + encodeURIComponent(targetEmail));
+    const d = await res.json();
+    if (document.getElementById('lead-id').value !== String(id)) return;
+
+    currentLeadDncState = d.dncGuardrail || { blocked: false };
+    refreshLeadSendGuardrailState();
+
+    const cnt = Number(d.totalAttempts || 0);
+    const list = d.recentAttempts || [];
+    const emailLabel = targetEmail ? (' to <code>' + esc(targetEmail) + '</code>') : '';
+    if (cnt === 0) {
+      box.innerHTML =
+        '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<span class="badge b-up">0 Previous Attempts</span>' +
+        '<span style="color:var(--muted);">First outreach' + emailLabel + '</span>' +
+        '</div>';
+      return;
+    }
+
+    const headerNote = cnt > 5 ? ' (showing last 5)' : '';
+    const rowsHtml = list.map((a, idx) =>
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;' + (idx > 0 ? 'border-top:1px dashed var(--border);' : '') + '">' +
+      '<div style="display:flex;align-items:center;gap:6px;min-width:0;">' +
+      formatAttemptBadge(a.delivery_status) +
+      '<span style="color:var(--text-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px;" title="' + esc(a.subject || '') + '">' + esc(a.subject || a.campaign || 'Outreach') + '</span>' +
+      '</div>' +
+      '<code style="font-size:11px;color:var(--muted);white-space:nowrap;">' + esc(String(a.sent_at || '').slice(0, 16)) + ' UTC</code>' +
+      '</div>'
+    ).join('');
+
+    box.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
+      '<div><span class="badge b-sent">' + cnt + ' Previous Attempt' + (cnt === 1 ? '' : 's') + '</span><span style="color:var(--muted);margin-left:6px;">' + emailLabel + esc(headerNote) + '</span></div>' +
+      '</div>' +
+      '<div>' + rowsHtml + '</div>';
+  } catch {
+    box.innerHTML = '<span style="color:var(--muted);">Unable to load previous attempt history.</span>';
+  }
+}
+
+async function openLeadModal(id) {
   const l = currentLeadsCache[id];
   if (!l) return;
   let issues = [];
@@ -3395,13 +4992,101 @@ function openLeadModal(id) {
   document.getElementById('lead-modal-title').textContent = (l.company_name || l.root_domain) + ' — ' + l.root_domain;
   document.getElementById('lead-modal-bugs').innerHTML = '<strong>Verified Findings:</strong> ' + (issues.map(x => esc(typeof x === 'string' ? x : (x.detail || x.code))).join(' | ') || 'None');
   document.getElementById('lead-to').value = l.contact_email || '';
+  document.getElementById('lead-status-input').value = l.status || 'qualified';
+  const poolEl = document.getElementById('lead-pool-input');
+  if (poolEl) poolEl.value = l.pool_status || ((l.status === 'sent' || l.status === 'replied' || l.status === 'won' || l.status === 'do_not_contact') ? 'bdg_protected' : (Number(l.issue_count || 0) > 0 ? 'bdg_first_look' : 'partner_pool'));
   document.getElementById('lead-subject').value = l.draft_subject || '';
   document.getElementById('lead-body').value = l.draft_body || '';
+
+  document.getElementById('lead-brevo-status').value = l.brevo_status || '';
+  document.getElementById('lead-delivered-at').value = l.delivered_at || '';
+  document.getElementById('lead-opened-at').value = l.opened_at || '';
+  document.getElementById('lead-clicked-at').value = l.clicked_at || '';
+  document.getElementById('lead-bounce-type').value = l.bounce_type || '';
+  document.getElementById('lead-bounced-at').value = l.bounced_at || l.unsubscribed_at || '';
+  document.getElementById('lead-bounce-reason').value = l.bounce_reason || '';
+
+  const statsParts = [];
+  if (l.open_count) statsParts.push(l.open_count + ' open(s)');
+  if (l.click_count) statsParts.push(l.click_count + ' click(s)');
+  document.getElementById('lead-open-stats-hint').textContent = statsParts.length ? '(' + statsParts.join(', ') + ')' : '';
+
+  document.getElementById('lead-brevo-badge-wrap').innerHTML = renderBrevoSignalHtml(l, false) || '<span class="badge b-none">Not Sent Yet</span>';
+  const metaParts = [];
+  if (l.sent_at) metaParts.push('Sent: <strong>' + esc(l.sent_at) + '</strong>' + (l.sent_from ? ' from <code>' + esc(l.sent_from) + '</code>' : ''));
+  if (l.brevo_message_id) metaParts.push('Msg ID: <code>' + esc(l.brevo_message_id) + '</code>');
+  if (l.brevo_synced_at) metaParts.push('Synced: ' + esc(l.brevo_synced_at));
+  document.getElementById('lead-brevo-meta').innerHTML = metaParts.length ? metaParts.join(' &middot; ') : 'No live Brevo email sent for this lead yet.';
+
+  const evListEl = document.getElementById('lead-brevo-events-list');
+  evListEl.innerHTML = l.brevo_message_id || l.brevo_status ? 'Loading Brevo event history...' : '';
+
   const fl = document.getElementById('lead-form-link');
   const safeFormUrl = safeUrl(l.contact_form_url);
   if (safeFormUrl) { fl.href = safeFormUrl; fl.style.display = 'inline-flex'; }
   else { fl.style.display = 'none'; }
+  currentLeadDncState = {
+    blocked: l.status === 'do_not_contact' || Boolean(l.unsubscribed_at),
+    source: l.unsubscribe_source || 'manual',
+    reason: l.unsubscribe_reason || '',
+    optedOutAt: l.unsubscribed_at || '',
+  };
+  refreshLeadSendGuardrailState();
   document.getElementById('lead-modal').classList.add('open');
+  loadLeadOutreachHistory(id, l.contact_email || '');
+
+  if (l.brevo_message_id || l.brevo_status || l.sent_at) {
+    try {
+      const evRes = await fetch('/api/leads/' + id + '/events').then(r => r.json());
+      const evs = evRes.events || [];
+      if (document.getElementById('lead-id').value === String(id)) {
+        if (evs.length) {
+          evListEl.innerHTML = '<div style="border-top:1px solid var(--border);padding-top:6px;margin-top:4px;"><strong>Brevo Event Log (' + evs.length + '):</strong> ' +
+            evs.map(e => '<span style="display:inline-block;margin-right:10px;"><code>' + esc(String(e.event_at || '').slice(0, 16)) + '</code> <strong>' + esc(fmtLabel(e.event_type)) + '</strong>' +
+              (e.reason ? ' (' + esc(e.reason) + ')' : '') + '</span>').join('') + '</div>';
+        } else {
+          evListEl.innerHTML = '';
+        }
+      }
+    } catch {
+      evListEl.innerHTML = '';
+    }
+  }
+}
+
+async function saveLeadDetails() {
+  const id = document.getElementById('lead-id').value;
+  const bounceType = document.getElementById('lead-bounce-type').value;
+  const brevoStatus = document.getElementById('lead-brevo-status').value;
+  const bouncedOrUnsubAt = document.getElementById('lead-bounced-at').value.trim();
+  const isUnsub = brevoStatus === 'spam' || brevoStatus === 'unsubscribed';
+  const res = await fetch('/api/leads/' + id, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status: document.getElementById('lead-status-input').value,
+      pool_status: document.getElementById('lead-pool-input') ? document.getElementById('lead-pool-input').value : undefined,
+      contact_email: document.getElementById('lead-to').value.trim(),
+      draft_subject: document.getElementById('lead-subject').value,
+      draft_body: document.getElementById('lead-body').value,
+      brevo_status: brevoStatus,
+      delivered_at: document.getElementById('lead-delivered-at').value.trim(),
+      opened_at: document.getElementById('lead-opened-at').value.trim(),
+      clicked_at: document.getElementById('lead-clicked-at').value.trim(),
+      bounce_type: bounceType,
+      bounced_at: isUnsub ? '' : bouncedOrUnsubAt,
+      unsubscribed_at: isUnsub ? bouncedOrUnsubAt : '',
+      bounce_reason: document.getElementById('lead-bounce-reason').value.trim(),
+    }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    closeModal('lead-modal');
+    toast('Lead details & Brevo signals saved!');
+    loadLeads();
+  } else {
+    toast('Save failed: ' + (d.error || 'Unknown error'), false);
+  }
 }
 
 function copyLeadPitch() {
@@ -3411,22 +5096,34 @@ function copyLeadPitch() {
 
 async function submitSendLead() {
   const id = document.getElementById('lead-id').value;
+  const isTest = document.getElementById('lead-test-mode').checked;
+  if (currentLeadDncState && currentLeadDncState.blocked && !isTest) {
+    toast('BLOCKED BY GUARDRAIL: This prospect requested no contact. Live outreach cannot be sent.', false);
+    return;
+  }
   const res = await fetch('/api/leads/' + id + '/send', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       to_email: document.getElementById('lead-to').value,
       subject: document.getElementById('lead-subject').value,
       message: document.getElementById('lead-body').value,
-      test_mode: document.getElementById('lead-test-mode').checked,
+      test_mode: isTest,
     })
   });
-  const d = await res.json();
+  const d = await res.json().catch(() => ({}));
+  if (res.status === 409 || d.guardrailBlocked) {
+    currentLeadDncState = d.dnc || { blocked: true, source: 'guardrail', reason: d.error };
+    refreshLeadSendGuardrailState();
+    toast(d.error || 'Guardrail blocked live send to unsubscribed contact!', false);
+    return;
+  }
   closeModal('lead-modal');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
   if (res.ok) {
     if (d.testMode) {
-      toast('TEST email sent to ' + d.sentTo + ' — lead stays in Qualified queue until sent live.');
+      toast('TEST email sent to ' + d.sentTo + ' (includes unsubscribe link: ' + (d.unsubscribeUrl || 'yes') + ')');
     } else {
-      toast('LIVE email sent (' + d.fromEmail + ' → ' + d.sentTo + ') — moved to SENT and removed from Qualified queue!');
+      toast('LIVE email sent (' + d.fromEmail + ' → ' + d.sentTo + ') — attempt logged & moved to SENT!');
     }
     loadLeads();
   }
@@ -3460,6 +5157,432 @@ async function setLeadStatus(id, status) {
 async function convertLead(id) {
   const d = await fetch('/api/leads/' + id + '/convert', { method: 'POST' }).then(r => r.json());
   if (d.ok) { toast('Lead converted to active Client #' + d.client_id + '!'); loadLeads(); }
+}
+
+let spamBuyersCache = {};
+let lastMonetizeTeaserText = '';
+
+function fmtPitchCatBadge(cat) {
+  const map = {
+    seo_backlinks: { label: 'SEO / Backlinks', cls: 'b-sent' },
+    web_bugs_redesign: { label: 'Website Bugs / Redesign', cls: 'b-invoiced' },
+    white_label_dev: { label: 'White-Label Dev', cls: 'b-closed' },
+    social_ppc_ads: { label: 'Paid Ads / Social', cls: 'b-sent' },
+    lead_gen_lists: { label: 'Lead-Gen Vendor', cls: 'b-up' },
+    ai_saas_tools: { label: 'AI / SaaS', cls: 'b-closed' },
+    scam_phishing: { label: 'Scam / Phishing', cls: 'b-unpaid' },
+    other_b2b: { label: 'Other B2B', cls: 'b-none' },
+  };
+  const m = map[cat] || map.other_b2b;
+  return '<span class="badge ' + m.cls + '">' + esc(m.label) + '</span>';
+}
+
+function fmtBuyerStatusBadge(st) {
+  const map = {
+    qualified_buyer: 'b-up',
+    captured: 'b-closed',
+    counter_offered: 'b-sent',
+    replied: 'b-paid',
+    customer: 'b-paid',
+    ignored_scam: 'b-unpaid',
+    do_not_contact: 'b-unpaid',
+  };
+  return '<span class="badge ' + (map[st] || 'b-none') + '">' + esc(fmtLabel(st || 'captured')) + '</span>';
+}
+
+let spamAutoSendState = { enabled: true, dailyCap: 3, sentToday: 0, remainingToday: 3, readyCount: 0, stagingMode: false };
+
+async function loadSpamAutoSendStatus() {
+  const badge = document.getElementById('spam-auto-send-badge');
+  const meta = document.getElementById('spam-auto-send-meta');
+  const capEl = document.getElementById('spam-auto-send-daily-cap');
+  const togBtn = document.getElementById('btn-spam-auto-send-toggle');
+  if (!badge) return;
+  try {
+    const d = await fetch('/api/spam-buyers/auto-send').then(r => r.json());
+    spamAutoSendState = d;
+    if (d.stagingMode) {
+      badge.className = 'badge b-closed';
+      badge.textContent = 'STAGING (Off)';
+    } else if (d.enabled) {
+      badge.className = 'badge b-paid';
+      badge.textContent = 'AUTO-SEND ON';
+    } else {
+      badge.className = 'badge b-unpaid';
+      badge.textContent = 'PAUSED';
+    }
+    if (meta) {
+      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 3) + ' sent today · ' + (d.readyCount || 0) + ' ready · paced every 15 min';
+    }
+    if (capEl && document.activeElement !== capEl) capEl.value = String(d.dailyCap || 3);
+    if (togBtn) {
+      togBtn.textContent = d.enabled ? 'Pause' : 'Resume';
+      togBtn.className = d.enabled ? 'btn btn-sm btn-ghost' : 'btn btn-sm';
+    }
+  } catch (err) {
+    if (meta) meta.textContent = 'Unable to load spam buyer auto-send status';
+  }
+}
+
+async function saveSpamAutoSendConfig() {
+  const capEl = document.getElementById('spam-auto-send-daily-cap');
+  const dailyCap = Math.max(1, Math.min(200, Math.round(Number(capEl?.value || 3))));
+  try {
+    const res = await fetch('/api/spam-buyers/auto-send', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyCap }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not update cap', false);
+    toast('Spam-Agency auto-send max updated to ' + d.dailyCap + '/day');
+    await loadSpamAutoSendStatus();
+  } catch (err) {
+    toast('Error updating cap: ' + err, false);
+  }
+}
+
+async function toggleSpamAutoSend() {
+  const next = !spamAutoSendState.enabled;
+  try {
+    const res = await fetch('/api/spam-buyers/auto-send', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not toggle auto-send', false);
+    toast('Spam-Agency auto-send ' + (d.enabled ? 'enabled (' + d.dailyCap + '/day)' : 'paused'));
+    await loadSpamAutoSendStatus();
+  } catch (err) {
+    toast('Error toggling auto-send: ' + err, false);
+  }
+}
+
+async function runSpamAutoSendNow() {
+  const btn = document.getElementById('btn-spam-auto-send-run');
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+  try {
+    const res = await fetch('/api/spam-buyers/auto-send/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxToSend: 1 }),
+    });
+    const d = await res.json();
+    if (d.skipped) {
+      toast('Skipped: ' + d.reason + ' (' + (d.sentTodayBefore || 0) + '/' + (d.dailyCap || 3) + ' today)', false);
+    } else if (d.sentNow > 0) {
+      const b = d.sentBuyers && d.sentBuyers[0];
+      toast('Auto-sent buyer offer to ' + (b ? b.email : d.sentNow + ' buyer(s)'));
+      await loadMonetize();
+    } else {
+      const errMsg = d.errors && d.errors[0] ? d.errors[0].error : 'No eligible buyers ready';
+      toast('Auto-send did not send: ' + errMsg, false);
+    }
+    await loadSpamAutoSendStatus();
+  } catch (err) {
+    toast('Auto-send error: ' + err, false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send 1 Now'; }
+  }
+}
+
+async function loadMonetize() {
+  if (!CAN_VIEW_FINANCE) return;
+  loadSpamAutoSendStatus();
+  const [ov, _] = await Promise.all([
+    fetch('/api/monetize/overview').then(r => r.json()),
+    loadSpamBuyers(),
+  ]);
+  const inv = ov.inventory || {};
+  const val = ov.valuation || {};
+  const sb = ov.spamBuyers || {};
+
+  const kpis = [
+    {
+      l: 'BDG Exclusive First-Look',
+      v: (inv.bdg_first_look_mx || 0) + ' MX Leads',
+      s: (inv.bdg_first_look_total || 0) + ' total bug sites reserved 21d for BDG · ' + (inv.bdg_protected_total || 0) + ' permanently protected',
+      c: 'green',
+    },
+    {
+      l: 'Partner-Ready SMB Pool',
+      v: (val.totalPartnerReady || 0) + ' MX Contacts',
+      s: (inv.partner_clean_mx || 0) + ' clean non-competing SMBs · ' + (inv.role_desk_emails || 0) + ' CCPA-safe role-desk emails',
+      c: 'blue',
+    },
+    {
+      l: 'Inventory Pack Valuation',
+      v: fmt(val.fiveBuyerNonExclusiveValue || 0),
+      s: '5-buyer non-excl. (' + fmt(val.singlePackValue || 0) + ' 1x pack vs ' + fmt(val.rawBulkBenchmark || 0) + ' bulk) · ' + fmt(val.projectedMonthlyMrr10Buyers || 1490) + '/mo @ 10 subs',
+      c: 'amber',
+    },
+    {
+      l: 'Tagged Spam-Agency Buyers',
+      v: (sb.qualified_buyers || 0) + ' Qualified',
+      s: 'SEO: ' + (sb.cat_seo || 0) + ' · Web-Bug: ' + (sb.cat_web_bugs || 0) + ' · White-Label: ' + (sb.cat_white_label || 0) + ' · Repeat: ' + (sb.repeat_spammers || 0) + (Number(sb.revenue_earned || 0) > 0 ? ' · Earned: ' + fmt(sb.revenue_earned) : ''),
+      c: 'green',
+    },
+  ];
+  const kpiEl = document.getElementById('monetize-kpi-cards');
+  if (kpiEl) {
+    kpiEl.innerHTML = kpis.map(c =>
+      '<div class="card"><div class="kpi-label">' + esc(c.l) + '</div><div class="kpi-val ' + c.c + '">' + esc(String(c.v)) + '</div><div class="kpi-sub">' + esc(c.s) + '</div></div>'
+    ).join('');
+  }
+
+  const vb = document.getElementById('mon-vertical-body');
+  if (vb) {
+    vb.innerHTML = (ov.byVertical || []).map(r =>
+      '<tr>' +
+      '<td><strong>' + esc(r.vertical_group) + '</strong></td>' +
+      '<td>' + (r.total_domains || 0) + '</td>' +
+      '<td>' + (r.mx_emails || 0) + '</td>' +
+      '<td><span class="badge b-up">' + (r.bdg_first_look_mx || 0) + '</span></td>' +
+      '<td><strong>' + (r.partner_ready_mx || 0) + '</strong></td>' +
+      '<td>' + (r.partner_role_desk_mx || 0) + '</td>' +
+      '</tr>'
+    ).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">No audited verticals yet.</td></tr>';
+  }
+
+  const flb = document.getElementById('mon-firstlook-body');
+  if (flb) {
+    flb.innerHTML = (ov.bdgFirstLookTop || []).map(l => {
+      currentLeadsCache[l.id] = Object.assign({}, currentLeadsCache[l.id] || {}, l);
+      return '<tr>' +
+        '<td><strong>' + esc(l.company_name || l.root_domain) + '</strong><div style="font-size:11px;color:var(--muted)"><code>' + esc(l.root_domain) + '</code></div></td>' +
+        '<td style="font-size:12px">' + esc([l.city, l.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(fmtLabel(l.category || 'smb')) + '</div></td>' +
+        '<td style="font-size:12px"><code>' + esc(l.contact_email) + '</code><div style="font-size:10.5px;color:var(--muted)">' + esc(fmtLabel(l.email_kind || 'corp')) + '</div></td>' +
+        '<td><span class="badge b-invoiced">' + (l.issue_count || 0) + ' bug(s)</span></td>' +
+        '<td><strong>' + (l.revenue_score || 0) + '</strong></td>' +
+        '<td style="font-size:12px;white-space:nowrap"><code>' + esc(String(l.bdg_first_look_until || '').slice(0, 10) || '+21d') + '</code></td>' +
+        '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" class="btn btn-sm" onclick="inspectFirstLookLead(' + l.id + ')">Pitch as BDG</button>' +
+        '<button type="button" class="btn btn-sm btn-ghost" onclick="releaseFirstLookLead(' + l.id + ')">Release to Pool</button>' +
+        '</td></tr>';
+    }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:16px">No BDG First-Look leads pending right now.</td></tr>';
+  }
+}
+
+async function inspectFirstLookLead(id) {
+  if (!currentLeadsCache[id] || !currentLeadsCache[id].draft_body) {
+    const d = await fetch('/api/leads?status=qualified').then(r => r.json()).catch(() => ({ leads: [] }));
+    (d.leads || []).forEach(l => { currentLeadsCache[l.id] = l; });
+  }
+  openLeadModal(id);
+}
+
+async function releaseFirstLookLead(id) {
+  if (!confirm('Release this lead early from BDG First-Look into the Partner Pool? (Active/Sent BDG leads remain protected.)')) return;
+  const res = await fetch('/api/monetize/release-matured', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'lead_ids', lead_ids: [id] }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    toast('Released ' + (d.released || 0) + ' lead(s) to Partner Pool');
+    loadMonetize();
+  } else {
+    toast(d.error || 'Release failed', false);
+  }
+}
+
+async function releaseMaturedFirstLook() {
+  const res = await fetch('/api/monetize/release-matured', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'matured_only' }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    toast(d.released ? ('Released ' + d.released + ' matured (21d+) lead(s) into Partner Pool!') : '0 leads past 21-day BDG First-Look window yet.');
+    loadMonetize();
+  } else {
+    toast(d.error || 'Failed to check matured leads', false);
+  }
+}
+
+async function loadSpamBuyers() {
+  const cat = document.getElementById('mon-buyer-cat')?.value || 'all';
+  const st = document.getElementById('mon-buyer-status')?.value || 'actionable';
+  const d = await fetch('/api/spam-buyers?category=' + encodeURIComponent(cat) + '&status=' + encodeURIComponent(st)).then(r => r.json());
+  spamBuyersCache = {};
+  const tb = document.getElementById('mon-buyers-body');
+  if (!tb) return;
+  tb.innerHTML = (d.buyers || []).map(b => {
+    spamBuyersCache[b.id] = b;
+    let tags = [];
+    try { tags = JSON.parse(b.tags_json || '[]'); } catch {}
+    const tagChips = tags.slice(0, 4).map(t => '<span style="display:inline-block;font-size:10px;padding:1px 6px;border-radius:6px;background:var(--bg);border:1px solid var(--border);margin:2px 3px 0 0;color:var(--muted)">#' + esc(t) + '</span>').join('');
+    return '<tr>' +
+      '<td><strong>' + esc(b.company_name || b.sender_name || b.sender_domain) + '</strong>' +
+      '<div style="font-size:11px;color:var(--muted)"><code>' + esc(b.sender_email) + '</code></div>' +
+      '<div style="font-size:10.5px;color:var(--muted)">via ' + esc(b.source_channel || 'imap') + ' · ' + esc(String(b.last_seen_at || '').slice(0, 10)) + '</div></td>' +
+      '<td>' + fmtPitchCatBadge(b.pitch_category) + '<div>' + tagChips + '</div></td>' +
+      '<td><strong>' + (b.pitch_count || 1) + 'x</strong></td>' +
+      '<td style="max-width:270px;font-size:11.5px;color:var(--text-soft)">' + esc(String(b.pitch_snippet || b.last_subject || '—').slice(0, 150)) + (String(b.pitch_snippet || '').length > 150 ? '…' : '') + '</td>' +
+      '<td style="font-size:11.5px;max-width:210px">' + esc(b.recommended_offer || '—') + (Number(b.revenue_earned || 0) > 0 ? '<div style="color:var(--green);font-weight:700;margin-top:2px">Earned: ' + fmt(b.revenue_earned) + '</div>' : '') + '</td>' +
+      '<td><strong>' + (b.buyer_fit_score || 0) + '</strong></td>' +
+      '<td>' + fmtBuyerStatusBadge(b.status) + '</td>' +
+      '<td><button type="button" class="btn btn-sm" onclick="openSpamBuyerModal(' + b.id + ')">Counter-Offer</button></td>' +
+      '</tr>';
+  }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px">No spam buyers match these filters yet. Click "Import WP Spam Inquiries" or run bootpie harvester.</td></tr>';
+}
+
+async function importInquirySpamBuyers() {
+  const res = await fetch('/api/spam-buyers/import-inquiries', { method: 'POST' });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    toast('Scanned ' + (d.scanned || 0) + ' spam inquiries: ' + (d.inserted || 0) + ' new buyer(s), ' + (d.updated || 0) + ' updated!');
+    loadMonetize();
+  } else {
+    toast(d.error || 'Import failed', false);
+  }
+}
+
+async function previewSamplePack(copyToClipboard) {
+  const pool = document.getElementById('mon-pool').value;
+  const vertical = document.getElementById('mon-vertical').value;
+  const compliance = document.getElementById('mon-compliance').value;
+  const d = await fetch('/api/monetize/export-pack?mode=sample5&pool=' + encodeURIComponent(pool) + '&vertical=' + encodeURIComponent(vertical) + '&compliance=' + encodeURIComponent(compliance)).then(r => r.json());
+  const rows = d.records || [];
+  const box = document.getElementById('mon-sample-preview');
+  if (!rows.length) {
+    box.style.display = 'block';
+    box.innerHTML = '<span style="color:var(--muted)">No matching Partner Pool leads for this filter combination.</span>';
+    return '';
+  }
+  const lines = rows.map((r, i) =>
+    (i + 1) + '. ' + r.company_name + ' (' + r.domain + ') | ' + [r.city, r.state].filter(Boolean).join(', ') + ' | ' + r.vertical + ' | Email: ' + r.business_email + ' [MX Verified] | Audit: ' + r.technical_signals
+  );
+  lastMonetizeTeaserText = 'Watermarked 5-Lead Live Sample (MX-Verified SMB Telemetry):\\n' + lines.join('\\n');
+  box.style.display = 'block';
+  box.innerHTML =
+    '<div style="font-weight:700;margin-bottom:6px;color:var(--heading-accent)">Watermarked 5-Lead Sample Preview (' + rows.length + ' rows — safe to paste in counter-offers):</div>' +
+    '<pre style="white-space:pre-wrap;margin:0;font-size:11px;color:var(--text-soft)">' + esc(lines.join('\\n')) + '</pre>';
+  if (copyToClipboard && navigator.clipboard) {
+    navigator.clipboard.writeText(lastMonetizeTeaserText).then(() => toast('Copied 5-lead watermarked teaser to clipboard!'));
+  }
+  return lastMonetizeTeaserText;
+}
+
+async function exportPartnerPackCsv() {
+  const pool = document.getElementById('mon-pool').value;
+  const vertical = document.getElementById('mon-vertical').value;
+  const compliance = document.getElementById('mon-compliance').value;
+  const d = await fetch('/api/monetize/export-pack?mode=full&pool=' + encodeURIComponent(pool) + '&vertical=' + encodeURIComponent(vertical) + '&compliance=' + encodeURIComponent(compliance)).then(r => r.json());
+  const rows = d.records || [];
+  if (!rows.length) {
+    toast('No partner-pool records match this filter', false);
+    return;
+  }
+  const fname = 'bdg-partner-pack-' + vertical + '-' + compliance + '-' + new Date().toISOString().slice(0, 10) + '.csv';
+  downloadCsv(
+    fname,
+    ['Company Name', 'Domain', 'Business Email', 'Email Type', 'MX Verified', 'City', 'State', 'Vertical', 'TTFB (ms)', 'Issue Count', 'Technical Audit Signals', 'Audited Date'],
+    rows.map(r => [
+      r.company_name,
+      r.domain,
+      r.business_email,
+      r.email_type,
+      r.mx_verified,
+      r.city,
+      r.state,
+      r.vertical,
+      r.ttfb_ms,
+      r.issue_count,
+      r.technical_signals,
+      r.audited_at,
+    ])
+  );
+}
+
+function openSpamBuyerModal(id) {
+  const b = spamBuyersCache[id];
+  if (!b) return;
+  let tags = [];
+  try { tags = JSON.parse(b.tags_json || '[]'); } catch {}
+  document.getElementById('sb-id').value = b.id;
+  document.getElementById('sb-modal-title').textContent = (b.company_name || b.sender_name || b.sender_domain) + ' — Counter-Offer';
+  document.getElementById('sb-modal-meta').innerHTML =
+    'From: <code>' + esc(b.sender_email) + '</code> · Pitched BDG <strong>' + (b.pitch_count || 1) + 'x</strong> · Fit Score: <strong>' + (b.buyer_fit_score || 0) + '/99</strong> · Tags: ' +
+    (tags.map(t => '<code>#' + esc(t) + '</code>').join(' ') || 'none') +
+    (b.offer_sent_at ? ' · Last Offer Sent: <code>' + esc(b.offer_sent_at) + ' UTC</code>' : '');
+  document.getElementById('sb-pitch-box').innerHTML =
+    '<strong>What they pitched BDG (' + esc(b.source_channel || 'inbox') + '):</strong><br />' + esc(b.pitch_snippet || b.last_subject || '(No snippet)');
+  document.getElementById('sb-to').value = b.sender_email || '';
+  document.getElementById('sb-status').value = b.status || 'qualified_buyer';
+  document.getElementById('sb-category').value = b.pitch_category || 'other_b2b';
+  document.getElementById('sb-revenue').value = Number(b.revenue_earned || 0) || '';
+  document.getElementById('sb-subject').value = b.draft_subject || '';
+  document.getElementById('sb-body').value = b.draft_body || '';
+  document.getElementById('sb-notes').value = b.notes || '';
+  document.getElementById('spam-buyer-modal').classList.add('open');
+}
+
+async function insertTeaserIntoBuyerOffer() {
+  const teaser = lastMonetizeTeaserText || await previewSamplePack(false);
+  if (!teaser) {
+    toast('No partner pool leads matched current exporter filters', false);
+    return;
+  }
+  const ta = document.getElementById('sb-body');
+  ta.value = ta.value.trim() + '\\n\\n' + teaser;
+  toast('Inserted 5-lead watermarked teaser into counter-offer!');
+}
+
+async function saveSpamBuyerDetails() {
+  const id = document.getElementById('sb-id').value;
+  const res = await fetch('/api/spam-buyers/' + id, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status: document.getElementById('sb-status').value,
+      pitch_category: document.getElementById('sb-category').value,
+      revenue_earned: Number(document.getElementById('sb-revenue').value || 0),
+      draft_subject: document.getElementById('sb-subject').value,
+      draft_body: document.getElementById('sb-body').value,
+      notes: document.getElementById('sb-notes').value,
+    }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    closeModal('spam-buyer-modal');
+    toast('Spam buyer record saved!');
+    loadMonetize();
+  } else {
+    toast(d.error || 'Save failed', false);
+  }
+}
+
+async function submitSendSpamBuyerOffer() {
+  const id = document.getElementById('sb-id').value;
+  const isTest = document.getElementById('sb-test-mode').checked;
+  const btn = document.getElementById('sb-send-btn');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/spam-buyers/' + id + '/send-offer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to_email: document.getElementById('sb-to').value.trim(),
+        subject: document.getElementById('sb-subject').value.trim(),
+        message: document.getElementById('sb-body').value.trim(),
+        test_mode: isTest,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.ok) {
+      closeModal('spam-buyer-modal');
+      toast(d.testMode ? ('TEST counter-offer sent to ' + d.sentTo) : ('LIVE counter-offer sent to ' + d.sentTo + '!'));
+      loadMonetize();
+    } else {
+      toast(d.error || 'Failed to send counter-offer', false);
+    }
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 let lastEcoData = null;
@@ -3736,7 +5859,11 @@ async function deleteTeamMember(id) {
   }
 }
 
-function openTeamModal(id) {
+function toggleTmClientsAll(checked) {
+  document.querySelectorAll('.tm-client-cb').forEach(cb => { cb.disabled = checked; if (checked) cb.checked = false; });
+}
+
+async function openTeamModal(id) {
   const m = id ? teamCache[id] : null;
   const errEl = document.getElementById('tm-err');
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
@@ -3749,6 +5876,26 @@ function openTeamModal(id) {
   document.getElementById('tm-city').value = m ? (m.city || '') : '';
   document.getElementById('tm-state').value = m ? (m.state || '') : '';
   document.getElementById('tm-status').value = m ? (m.status || 'active') : 'active';
+  if (!clientsList || !clientsList.length) {
+    const cd = await fetch('/api/clients').then(r => r.json()).catch(() => ({ clients: [] }));
+    clientsList = cd.clients || [];
+  }
+  let assigned = [];
+  if (m && m.managed_client_ids) {
+    try { assigned = JSON.parse(m.managed_client_ids); } catch { assigned = []; }
+  }
+  const hasAll = Array.isArray(assigned) && assigned.includes('all');
+  const allCb = document.getElementById('tm-clients-all');
+  if (allCb) allCb.checked = hasAll;
+  const listEl = document.getElementById('tm-clients-list');
+  if (listEl) {
+    listEl.innerHTML = (clientsList || []).map(c => {
+      const checked = !hasAll && (assigned.includes(c.id) || assigned.includes(String(c.id)));
+      return '<label style="display:flex;gap:6px;align-items:center;cursor:pointer;margin:0">' +
+        '<input type="checkbox" class="tm-client-cb" value="' + c.id + '" style="width:auto"' + (checked ? ' checked' : '') + (hasAll ? ' disabled' : '') + ' />' +
+        '<span>' + esc(c.name) + '</span></label>';
+    }).join('') || '<span style="color:var(--muted)">No clients found.</span>';
+  }
   document.getElementById('team-modal').classList.add('open');
 }
 
@@ -3756,14 +5903,25 @@ async function submitTeam() {
   const id = document.getElementById('tm-id').value;
   const errEl = document.getElementById('tm-err');
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+  const allChecked = Boolean(document.getElementById('tm-clients-all')?.checked);
+  const selectedIds = [...document.querySelectorAll('.tm-client-cb:checked')].map(cb => Number(cb.value)).filter(Boolean);
+  const managed_client_ids = allChecked ? ['all'] : selectedIds;
+  const roleVal = document.getElementById('tm-role').value;
+  if (roleVal !== 'candidate' && managed_client_ids.length === 0) {
+    const msg = 'Clients managed is required — select All Clients or at least one client.';
+    if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+    toast(msg, false);
+    return;
+  }
   const payload = {
     name: document.getElementById('tm-name').value.trim(),
-    role: document.getElementById('tm-role').value,
+    role: roleVal,
     email: document.getElementById('tm-email').value.trim(),
     mobile: document.getElementById('tm-mobile').value.trim(),
     city: document.getElementById('tm-city').value.trim(),
     state: document.getElementById('tm-state').value.trim(),
     status: document.getElementById('tm-status').value,
+    managed_client_ids,
   };
   const res = await fetch(id ? ('/api/team/' + id) : '/api/team', {
     method: id ? 'PATCH' : 'POST',
@@ -3880,7 +6038,7 @@ async function loadSettings() {
   document.getElementById('set-pay-terms').value = s.payment_terms || 'Net 30';
   document.getElementById('set-tax-rate').value = s.default_tax_rate ?? 0;
   document.getElementById('set-pay-methods').value = s.payment_methods || '';
-  document.getElementById('set-outreach-cap').value = s.outreach_daily_cap ?? 25;
+  document.getElementById('set-outreach-cap').value = s.outreach_daily_cap ?? 0;
   document.getElementById('set-inv-footer').value = s.invoice_footer || '';
   document.getElementById('set-admin-name').value = s.admin_display_name || 'admin';
   document.getElementById('set-admin-avatar').value = s.admin_avatar_url || '';
@@ -4020,7 +6178,7 @@ async function saveSettings() {
     payment_terms: document.getElementById('set-pay-terms').value,
     default_tax_rate: Number(document.getElementById('set-tax-rate').value || 0),
     payment_methods: document.getElementById('set-pay-methods').value.trim(),
-    outreach_daily_cap: Number(document.getElementById('set-outreach-cap').value || 25),
+    outreach_daily_cap: Number(document.getElementById('set-outreach-cap').value || 0),
     invoice_footer: document.getElementById('set-inv-footer').value.trim(),
     admin_display_name: document.getElementById('set-admin-name').value.trim(),
     admin_avatar_url: document.getElementById('set-admin-avatar').value.trim(),
@@ -4057,17 +6215,65 @@ async function saveSettings() {
 
 let inquiriesCache = {};
 let applicantsCache = {};
+let deepLinkHandled = false;
 
-function openDetailModal(title, meta, body) {
+function openDetailModal(title, meta, body, inquiryForReply) {
   document.getElementById('det-title').textContent = title || 'Details';
   document.getElementById('det-meta').textContent = meta || '';
   document.getElementById('det-body').textContent = body || '(No message)';
+  const rw = document.getElementById('det-reply-wrap');
+  const rb = document.getElementById('det-reply-btn');
+  if (rw && rb) {
+    if (inquiryForReply && CAN_VIEW_FINANCE && inquiryForReply.email) {
+      document.getElementById('det-reply-inq-id').value = inquiryForReply.id;
+      document.getElementById('det-reply-subject').value = 'Re: Your inquiry with ' + APP_BIZ_NAME;
+      document.getElementById('det-reply-body').value = 'Hi ' + (inquiryForReply.name || 'there') + ',\\n\\nThank you for reaching out to ' + APP_BIZ_NAME + '!\\n\\n';
+      rw.style.display = 'block';
+      rb.style.display = 'inline-flex';
+    } else {
+      rw.style.display = 'none';
+      rb.style.display = 'none';
+    }
+  }
   document.getElementById('detail-modal').classList.add('open');
 }
 
+async function sendInquiryReply() {
+  const id = document.getElementById('det-reply-inq-id').value;
+  const subject = document.getElementById('det-reply-subject').value.trim();
+  const message = document.getElementById('det-reply-body').value.trim();
+  if (!id || !message) { toast('Please write a reply message first', false); return; }
+  const btn = document.getElementById('det-reply-btn');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/inquiries/' + encodeURIComponent(id) + '/reply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subject, message }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.ok) {
+      toast(d.isStaging ? ('Staging reply sent to ' + d.sentTo) : ('Reply sent to ' + d.sentTo));
+      closeModal('detail-modal');
+      loadInquiries();
+    } else {
+      toast(d.error || 'Failed to send reply', false);
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function loadInquiries() {
+  const deepId = !deepLinkHandled ? Number(new URLSearchParams(window.location.search).get('id') || 0) : 0;
+  if (deepId > 0) {
+    const yf = document.getElementById('inq-year-filter');
+    if (yf) yf.value = 'all';
+    const sf = document.getElementById('inq-filter');
+    if (sf) sf.value = 'all';
+  }
   const st = document.getElementById('inq-filter').value;
-  const year = document.getElementById('inq-year-filter')?.value || CURRENT_YEAR;
+  const year = deepId > 0 ? 'all' : (document.getElementById('inq-year-filter')?.value || CURRENT_YEAR);
   const month = document.getElementById('inq-month-filter')?.value || 'all';
   const d = await fetch('/api/inquiries?status=' + encodeURIComponent(st) + '&year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month)).then(r => r.json());
   if (d.availableYears) populateYearSelect('inq-year-filter', d.availableYears, year);
@@ -4088,12 +6294,16 @@ async function loadInquiries() {
     (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteInquiry(' + q.id + ')">Delete</button>' : '') +
     '</td></tr>';
   }).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">No inquiries match this filter.</td></tr>';
+  if (deepId > 0 && inquiriesCache[deepId]) {
+    deepLinkHandled = true;
+    viewInquiry(deepId);
+  }
 }
 
 function viewInquiry(id) {
   const q = inquiriesCache[id];
   if (!q) return;
-  openDetailModal(q.name, [q.email, q.phone, (q.created_at || '').slice(0, 10), 'Status: ' + fmtLabel(q.status)].filter(Boolean).join(' · '), q.requirement || '');
+  openDetailModal(q.name, [q.email, q.phone, (q.created_at || '').slice(0, 10), 'Status: ' + fmtLabel(q.status)].filter(Boolean).join(' · '), q.requirement || '', q);
 }
 
 async function deleteInquiry(id) {
@@ -4110,8 +6320,15 @@ async function setInqStatus(id, status) {
 }
 
 async function loadApplicants() {
+  const deepId = !deepLinkHandled ? Number(new URLSearchParams(window.location.search).get('id') || 0) : 0;
+  if (deepId > 0) {
+    const yf = document.getElementById('app-year-filter');
+    if (yf) yf.value = 'all';
+    const sf = document.getElementById('app-filter');
+    if (sf) sf.value = 'all';
+  }
   const st = document.getElementById('app-filter').value;
-  const year = document.getElementById('app-year-filter')?.value || CURRENT_YEAR;
+  const year = deepId > 0 ? 'all' : (document.getElementById('app-year-filter')?.value || CURRENT_YEAR);
   const month = document.getElementById('app-month-filter')?.value || 'all';
   const d = await fetch('/api/applicants?status=' + encodeURIComponent(st) + '&year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month)).then(r => r.json());
   if (d.availableYears) populateYearSelect('app-year-filter', d.availableYears, year);
@@ -4134,6 +6351,10 @@ async function loadApplicants() {
     (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteApplicant(' + a.id + ')">Delete</button>' : '') +
     '</td></tr>';
   }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No applicants match this filter.</td></tr>';
+  if (deepId > 0 && applicantsCache[deepId]) {
+    deepLinkHandled = true;
+    viewApplicant(deepId);
+  }
 }
 
 function viewApplicant(id) {
@@ -4267,6 +6488,10 @@ if (isStandaloneOrigin() && window.location.pathname === '/') {
   history.replaceState({ tab: _initTab }, '', '/' + _initTab);
 }
 showTab(_initTab, null, false);
+const _initClientParam = Number(new URLSearchParams(window.location.search).get('client') || 0);
+if (_initTab === 'clients' && _initClientParam > 0) {
+  openClientOverview(_initClientParam);
+}
 initNavSectionsForViewport(_initTab);
 const _denied = new URLSearchParams(window.location.search).get('denied');
 if (_denied === 'finance') {

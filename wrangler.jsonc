@@ -26,7 +26,8 @@
   //   }
   // ],
   "vars": {
-    "STAGING_MODE": "false"
+    "STAGING_MODE": "false",
+    "APP_BASE_URL": "https://cakeboot.bootstrapdigitalgroup.com"
   },
   "workers_dev": false,
   "preview_urls": false,
@@ -36,6 +37,9 @@
       "custom_domain": true
     }
   ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
   "env": {
     "staging": {
       "name": "bdg-hub-staging",
@@ -50,7 +54,8 @@
         }
       ],
       "vars": {
-        "STAGING_MODE": "true"
+        "STAGING_MODE": "true",
+        "APP_BASE_URL": "https://cakeboot-staging.bootstrapdigitalgroup.com"
       },
       "routes": [
         {

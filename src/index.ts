@@ -1,6 +1,24 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import {
+  formatOutreachEmailWithUnsubscribe,
+  renderCakebootTransactionalEmail,
+  renderUnsubscribePageHtml,
+  type BrandedEmailKvRow,
+} from './emails';
+import {
+  createFormChallenge,
+  getAppBaseUrl,
+  isLikelyFormSpam,
+  renderEmbeddedCareersFormHtml,
+  renderEmbeddedContactFormHtml,
+  renderEmbeddedTicketFormHtml,
+  sendFormNotificationsViaBrevo,
+  verifyFormChallenge,
+  type PublicServiceItem,
+} from './forms';
 import { generateInvoicePdf, type PdfInvoiceItem, type PdfInvoiceRecord } from './pdf';
+import { classifyInboundSpamPitch, classifyLeadEmailKind, maskSampleValue } from './monetize';
 import { renderDashboardHtml } from './ui';
 
 type AppEnv = Env & {
@@ -12,6 +30,7 @@ type AppEnv = Env & {
   USER_AVATAR_URL?: string;
   OUTREACH_SENDER_EMAIL?: string;
   N8N_SHEET_SYNC_WEBHOOK_URL?: string;
+  BREVO_WEBHOOK_SECRET?: string;
 };
 
 type AppVariables = {
@@ -20,8 +39,26 @@ type AppVariables = {
 
 const app = new Hono<{ Bindings: AppEnv; Variables: AppVariables }>();
 
-// Restrict CORS strictly to public health check; authenticated APIs are same-origin or server-to-server Bearer
+// Restrict CORS strictly to public health check and BDG public form intake; authenticated APIs are same-origin or server-to-server Bearer
 app.use('/api/health', cors());
+app.use(
+  '/api/public/*',
+  cors({
+    origin: (origin) => {
+      if (!origin) return '';
+      if (
+        /^https:\/\/([a-z0-9-]+\.)?bootstrapdigitalgroup\.com$/i.test(origin) ||
+        /^https:\/\/([a-z0-9-]+\.)?cakeboot\.com$/i.test(origin) ||
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+      ) {
+        return origin;
+      }
+      return '';
+    },
+    allowMethods: ['GET', 'POST', 'OPTIONS'],
+    allowHeaders: ['Content-Type'],
+  })
+);
 
 // Global security headers + per-request CSP nonce + no-store on sensitive responses
 app.use('*', async (c, next) => {
@@ -29,13 +66,19 @@ app.use('*', async (c, next) => {
   c.set('cspNonce', nonce);
   await next();
   const p = c.req.path;
+  const isEmbedPage = p.startsWith('/embed/');
   c.res.headers.set('X-Content-Type-Options', 'nosniff');
-  c.res.headers.set('X-Frame-Options', 'DENY');
+  if (!isEmbedPage) {
+    c.res.headers.set('X-Frame-Options', 'DENY');
+  }
   c.res.headers.set('Referrer-Policy', 'no-referrer');
   c.res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   c.res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   if (p !== '/favicon.svg' && p !== '/favicon.ico') {
     const isAuthPage =
+      isEmbedPage ||
+      p.startsWith('/unsubscribe/') ||
+      p.startsWith('/unsubscribe-buyer/') ||
       p === '/login' ||
       p === '/login/2fa' ||
       p === '/logout' ||
@@ -44,9 +87,12 @@ app.use('*', async (c, next) => {
     const scriptPolicy = isAuthPage
       ? `script-src 'self' 'nonce-${nonce}'`
       : `script-src 'self' 'unsafe-inline'; script-src-elem 'self' 'nonce-${nonce}'`;
+    const frameAncestors = isEmbedPage
+      ? "frame-ancestors 'self' https://bootstrapdigitalgroup.com https://*.bootstrapdigitalgroup.com https://cakeboot.com https://*.cakeboot.com"
+      : "frame-ancestors 'none'";
     c.res.headers.set(
       'Content-Security-Policy',
-      `default-src 'self'; ${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
+      `default-src 'self'; ${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; ${frameAncestors}; base-uri 'self'; form-action 'self'`
     );
     if (!c.res.headers.has('Cache-Control')) {
       c.res.headers.set('Cache-Control', 'no-store');
@@ -66,6 +112,7 @@ const APP_ROUTES = [
   'overview',
   'ecosystem',
   'leads',
+  'monetize',
   'invoices',
   'ledger',
   'clients',
@@ -96,6 +143,11 @@ interface CompanySettings {
   default_tax_rate: number;
   invoice_footer: string;
   outreach_daily_cap: number;
+  outreach_auto_send_enabled: boolean;
+  outreach_auto_send_daily_cap: number;
+  outreach_auto_send_campaign: string;
+  spam_auto_send_enabled: boolean;
+  spam_auto_send_daily_cap: number;
   admin_display_name: string;
   admin_avatar_url: string;
   session_ttl_days: number;
@@ -123,7 +175,12 @@ async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanyS
     payment_methods: String(row?.payment_methods || 'ACH, Zelle, Check, Square'),
     default_tax_rate: Number(row?.default_tax_rate ?? 0),
     invoice_footer: String(row?.invoice_footer || 'Thank you for your business.'),
-    outreach_daily_cap: Number(row?.outreach_daily_cap ?? 25),
+    outreach_daily_cap: Number(row?.outreach_daily_cap ?? 0),
+    outreach_auto_send_enabled: Boolean(Number(row?.outreach_auto_send_enabled ?? 1)),
+    outreach_auto_send_daily_cap: Math.max(1, Math.min(300, Math.round(Number(row?.outreach_auto_send_daily_cap ?? 10)))),
+    outreach_auto_send_campaign: String(row?.outreach_auto_send_campaign || 'bdg-local'),
+    spam_auto_send_enabled: Boolean(Number(row?.spam_auto_send_enabled ?? 1)),
+    spam_auto_send_daily_cap: Math.max(1, Math.min(200, Math.round(Number(row?.spam_auto_send_daily_cap ?? 3)))),
     admin_display_name: String(row?.admin_display_name || 'admin'),
     admin_avatar_url: String(row?.admin_avatar_url || env.USER_AVATAR_URL || ''),
     session_ttl_days: ttlDays,
@@ -663,11 +720,16 @@ app.post('/auth/request-link', async (c) => {
       .bind(tokenHash, purpose, target.email, target.username, target.role, expiresAt, now)
       .run();
 
-    const origin = new URL(c.req.url).origin;
+    const origin = getAppBaseUrl(c.env, c.req.url);
     const cs = await getCompanySettings(c.env.DB, c.env);
     const isStagingNonAdmin = c.env.STAGING_MODE === 'true' && !target.deliverDirectInStaging && Boolean(c.env.STAGING_TEST_EMAIL);
     const deliverTo = isStagingNonAdmin ? String(c.env.STAGING_TEST_EMAIL) : target.email;
     const stagingPrefix = isStagingNonAdmin ? `[STAGING for ${target.email}] ` : '';
+
+    const isStagingEnv = c.env.STAGING_MODE === 'true';
+    const authStagingBanner = isStagingNonAdmin
+      ? `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:10px 14px;border-radius:9px;font-size:12.5px;margin-bottom:16px;"><strong>STAGING REDIRECT</strong> &mdash; Intended recipient: <code>${escapeHtml(target.email)}</code></div>`
+      : '';
 
     if (purpose === 'magic_login') {
       const link = `${origin}/auth/verify?token=${encodeURIComponent(rawToken)}${nextPath !== '/' ? `&next=${encodeURIComponent(nextPath)}` : ''}`;
@@ -675,12 +737,22 @@ app.post('/auth/request-link', async (c) => {
         toEmail: deliverTo,
         subject: `${stagingPrefix}Your one-time sign-in link — ${cs.company_name}`,
         textContent: `Click to sign in to ${cs.company_name} (${cs.tagline}):\n\n${link}\n\nThis single-use link expires in 15 minutes. If you did not request it, you can safely ignore this email.`,
-        htmlContent: `<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#0f172a">
-          <h2 style="margin:0 0 8px">${escapeHtml(cs.company_name)}</h2>
-          <p style="color:#475569;font-size:14px;margin:0 0 18px">Sign in to ${escapeHtml(cs.tagline)} as <strong>${escapeHtml(target.username)}</strong> (${escapeHtml(target.role)}):</p>
-          <p style="margin:0 0 20px"><a href="${link}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px">Sign In Now</a></p>
-          <p style="color:#64748b;font-size:12px;line-height:1.5">This single-use link expires in <strong>15 minutes</strong>. If you did not request it, you can safely ignore this email.</p>
-        </div>`,
+        htmlContent: renderCakebootTransactionalEmail({
+          companyName: cs.company_name,
+          categoryBadge: 'SIGN-IN LINK',
+          headline: `One-time sign-in to ${cs.tagline}`,
+          subheadline: 'Passwordless encrypted session authentication.',
+          stagingBannerHtml: authStagingBanner,
+          kvRows: [
+            { label: 'Account', valueHtml: `<strong>${escapeHtml(target.username)}</strong>` },
+            { label: 'Role', valueHtml: `<span style="text-transform:capitalize;font-weight:600;">${escapeHtml(target.role)}</span>` },
+            { label: 'Expires In', valueHtml: '15 minutes (single-use)' },
+          ],
+          actions: [{ label: 'Sign In to Cakeboot v2.0', url: link, variant: 'primary' }],
+          directLinkUrl: link,
+          footerNoteHtml: 'If you did not request this sign-in link, you can safely ignore this email — your account remains protected.',
+          isStaging: isStagingEnv,
+        }),
       });
       await logAudit(c.env.DB, c.req.raw, c.env, { actor: target.username, role: target.role, action: 'auth.magic_link_sent', target: target.email });
     } else {
@@ -689,12 +761,18 @@ app.post('/auth/request-link', async (c) => {
         toEmail: deliverTo,
         subject: `${stagingPrefix}Reset your admin password — ${cs.company_name}`,
         textContent: `Reset your ${cs.company_name} admin password:\n\n${link}\n\nThis single-use link expires in 15 minutes. If you did not request a password reset, ignore this email.`,
-        htmlContent: `<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#0f172a">
-          <h2 style="margin:0 0 8px">${escapeHtml(cs.company_name)}</h2>
-          <p style="color:#475569;font-size:14px;margin:0 0 18px">A password reset was requested for your admin account. Click below to choose a new password:</p>
-          <p style="margin:0 0 20px"><a href="${link}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px">Reset Password</a></p>
-          <p style="color:#64748b;font-size:12px;line-height:1.5">This single-use link expires in <strong>15 minutes</strong> and will sign out all other active sessions once completed.</p>
-        </div>`,
+        htmlContent: renderCakebootTransactionalEmail({
+          companyName: cs.company_name,
+          categoryBadge: 'SECURITY',
+          headline: 'Reset your Cakeboot v2.0 password',
+          subheadline: `A password reset was requested for ${target.email}.`,
+          stagingBannerHtml: authStagingBanner,
+          introHtml: '<p style="margin:0;">Click below to choose a new password. Completing this reset automatically signs out all other active sessions.</p>',
+          actions: [{ label: 'Reset Password', url: link, variant: 'primary' }],
+          directLinkUrl: link,
+          footerNoteHtml: 'This single-use link expires in <strong>15 minutes</strong>. If you did not request a password reset, no action is needed.',
+          isStaging: isStagingEnv,
+        }),
       });
       await logAudit(c.env.DB, c.req.raw, c.env, { actor: 'admin', role: 'admin', action: 'auth.password_reset_sent', target: target.email });
     }
@@ -1090,6 +1168,13 @@ app.get('/logout', async (c) => {
 app.use('*', async (c, next) => {
   if (
     c.req.path === '/api/health' ||
+    c.req.path === '/api/webhooks/brevo' ||
+    c.req.path === '/api/public/form-config' ||
+    c.req.path === '/api/public/inquiries' ||
+    c.req.path === '/api/public/applicants' ||
+    c.req.path === '/embed/contact' ||
+    c.req.path === '/embed/careers' ||
+    c.req.path === '/embed/ticket' ||
     c.req.path === '/login' ||
     c.req.path === '/login/2fa' ||
     c.req.path === '/logout' ||
@@ -1098,7 +1183,9 @@ app.use('*', async (c, next) => {
     c.req.path === '/auth/reset' ||
     c.req.path === '/favicon.svg' ||
     c.req.path === '/favicon.ico' ||
-    /^\/i\/[A-Za-z0-9_-]{24,64}$/.test(c.req.path)
+    /^\/i\/[A-Za-z0-9_-]{24,64}$/.test(c.req.path) ||
+    /^\/unsubscribe\/[A-Za-z0-9_-]{16,80}$/.test(c.req.path) ||
+    /^\/unsubscribe-buyer\/[A-Za-z0-9_-]{16,80}$/.test(c.req.path)
   ) {
     return next();
   }
@@ -1143,33 +1230,46 @@ app.use('*', async (c, next) => {
   if (c.req.path.startsWith('/api/')) {
     return c.json({ error: 'Authentication required' }, 401);
   }
-  const target = safeNextPath(c.req.path);
+  const reqUrl = new URL(c.req.url);
+  const target = safeNextPath(reqUrl.pathname + reqUrl.search);
   return c.redirect(target !== '/' ? `/login?next=${encodeURIComponent(target)}` : '/login');
 });
 
-// Enforce Role-Based Access Control across Finance (Director+), Admin (Vault, Settings, Team writes), and Operations writes (Director+)
+// Enforce Role-Based Access Control across Finance (Director+), Vault Read (Partner+), Admin (Vault writes, Settings, Team writes), and Operations writes (Director+)
 app.use('*', async (c, next) => {
   const p = c.req.path;
   const m = c.req.method;
 
-  const isAdminPage = p === '/vault' || p === '/settings';
+  const isVaultPage = p === '/vault';
+  const isVaultReadApi =
+    (p === '/api/vault' && m === 'GET') ||
+    (m === 'POST' && /^\/api\/vault\/\d+\/(reveal|totp)$/.test(p));
+  const isVaultWriteApi =
+    (p === '/api/vault' && m === 'POST') ||
+    (m === 'PATCH' && /^\/api\/vault\/\d+$/.test(p));
+
+  const isAdminPage = p === '/settings';
   const isAdminApi =
-    p === '/api/vault' ||
-    p.startsWith('/api/vault/') ||
+    (p === '/api/vault' && m !== 'GET' && !isVaultWriteApi) ||
+    (p.startsWith('/api/vault/') && !isVaultReadApi && !isVaultWriteApi) ||
     p === '/api/settings' ||
     p === '/api/audit-logs' ||
     p.startsWith('/api/auth/totp/') ||
     (m === 'POST' && p.startsWith('/api/applicants/') && p.endsWith('/hire')) ||
     ((p === '/api/team' || p.startsWith('/api/team/')) && m !== 'GET');
 
-  const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem';
+  const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem' || p === '/monetize';
+  const isSpamBuyerUpsertWebhook = m === 'POST' && p === '/api/spam-buyers/upsert';
   const isFinanceApi =
     p === '/api/invoices' ||
     p.startsWith('/api/invoices/') ||
     p === '/api/transactions' ||
     p.startsWith('/api/transactions/') ||
     p === '/api/ecosystem' ||
-    p.startsWith('/api/ecosystem/');
+    p.startsWith('/api/ecosystem/') ||
+    p === '/api/monetize' ||
+    p.startsWith('/api/monetize/') ||
+    ((p === '/api/spam-buyers' || p.startsWith('/api/spam-buyers/')) && !isSpamBuyerUpsertWebhook);
 
   const isClientNotePost = m === 'POST' && /^\/api\/clients\/\d+\/notes$/.test(p);
   const isSiteHealthWebhook = m === 'PATCH' && p.startsWith('/api/sites/') && p.endsWith('/health');
@@ -1178,11 +1278,22 @@ app.use('*', async (c, next) => {
     ((p === '/api/sites' || p.startsWith('/api/sites/')) && m !== 'GET' && !isSiteHealthWebhook) ||
     ((p === '/api/services' || p.startsWith('/api/services/')) && m !== 'GET') ||
     (m === 'DELETE' && (p.startsWith('/api/leads/') || p.startsWith('/api/inquiries/') || p.startsWith('/api/applicants/'))) ||
-    (m === 'POST' && (p.endsWith('/send') || p.endsWith('/convert')) && p.startsWith('/api/leads/'));
+    (m === 'POST' && p.endsWith('/reply') && (p.startsWith('/api/inquiries/') || p.startsWith('/api/applicants/'))) ||
+    (m === 'POST' && (p.endsWith('/send') || p.endsWith('/convert')) && p.startsWith('/api/leads/')) ||
+    (p.startsWith('/api/leads/auto-send') && m !== 'GET');
 
-  if (!isAdminPage && !isAdminApi && !isFinancePage && !isFinanceApi && !isDirectorWriteApi) return next();
+  if (!isVaultPage && !isVaultReadApi && !isAdminPage && !isAdminApi && !isFinancePage && !isFinanceApi && !isDirectorWriteApi) return next();
 
   const ctx = await resolveRequestRole(c.req.raw, c.env);
+
+  if (isVaultPage || isVaultReadApi) {
+    if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.partner) {
+      if (isVaultReadApi) {
+        return c.json({ error: 'Access denied: Partner, Director, or Admin role required.' }, 403);
+      }
+      return c.redirect('/overview?denied=vault');
+    }
+  }
 
   if (isAdminPage || isAdminApi) {
     if (ctx.effectiveRole !== 'admin') {
@@ -1471,6 +1582,37 @@ async function checkWebhookAuth(req: Request, env: AppEnv): Promise<boolean> {
   return timingSafeMatch(token, expected);
 }
 
+// Verify Brevo Outbound Webhook requests (supports Authorization: Bearer <token>, Authorization: Basic <user:token>, or X-Brevo-Secret)
+function checkBrevoWebhookAuth(req: Request, env: AppEnv): boolean {
+  const secrets = [env.BREVO_WEBHOOK_SECRET?.trim(), env.API_TOKEN?.trim()].filter((s): s is string => Boolean(s));
+  if (secrets.length === 0) return true; // local dev without token configured
+
+  const matchesAny = (candidate: string): boolean => {
+    const clean = candidate.trim();
+    if (!clean) return false;
+    return secrets.some((sec) => timingSafeMatch(clean, sec));
+  };
+
+  const auth = req.headers.get('Authorization') || '';
+  if (auth.startsWith('Bearer ')) {
+    if (matchesAny(auth.slice(7))) return true;
+  } else if (auth.startsWith('Basic ')) {
+    try {
+      const decoded = atob(auth.slice(6).trim());
+      const idx = decoded.indexOf(':');
+      const user = idx >= 0 ? decoded.slice(0, idx) : decoded;
+      const pass = idx >= 0 ? decoded.slice(idx + 1) : '';
+      if (matchesAny(pass) || matchesAny(user)) return true;
+    } catch {
+      // ignore invalid base64
+    }
+  }
+
+  const headerSecret = req.headers.get('X-Brevo-Secret') || req.headers.get('X-Webhook-Secret') || '';
+  if (headerSecret && matchesAny(headerSecret)) return true;
+  return false;
+}
+
 // === UI (SPA routes for every tab) ===
 function getSessionUsername(cookieHeader: string): string {
   const m = cookieHeader.match(/(?:^|;\s*)bdg_session=([^;]+)/);
@@ -1593,6 +1735,280 @@ app.get('/api/clients', async (c) => {
     ...(isAdmin ? {} : { secret_count: 0 }),
   }));
   return c.json({ clients, canViewFinance, isAdmin });
+});
+
+app.get('/api/clients/:id/overview', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Invalid client id' }, 400);
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const canViewFinance = ROLE_RANK[ctx.effectiveRole] >= ROLE_RANK.director;
+  const canViewVault = ROLE_RANK[ctx.effectiveRole] >= ROLE_RANK.partner;
+
+  const client = await c.env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!client) return c.json({ error: 'Client not found' }, 404);
+
+  const [sitesRes, notesRes, invRes, txRes, vaultRes, teamRes, cardsRes] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT id, domain, host_provider, registrar, cdn_provider, ssl_provider, ssl_expires_at, domain_expires_at, uptime_status, last_checked_at, admin_url, notes FROM sites WHERE client_id = ? ORDER BY domain ASC'
+    ).bind(id).all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      'SELECT id, client_id, author, author_role, body, created_at FROM client_notes WHERE client_id = ? ORDER BY created_at DESC, id DESC LIMIT 100'
+    ).bind(id).all<Record<string, unknown>>(),
+    canViewFinance
+      ? c.env.DB.prepare(
+          'SELECT id, invoice_no, invoice_date, due_date, payable_amount, status, sent_at, paid_at, payment_ref, share_token FROM invoices WHERE client_id = ? AND is_deleted = 0 ORDER BY invoice_date DESC, id DESC LIMIT 25'
+        ).bind(id).all<Record<string, unknown>>()
+      : Promise.resolve({ results: [] as Record<string, unknown>[] }),
+    canViewFinance
+      ? c.env.DB.prepare(
+          'SELECT id, tx_date, type, category, description, amount, payment_source, is_billable, billed_invoice_id FROM transactions WHERE client_id = ? ORDER BY tx_date DESC, id DESC LIMIT 25'
+        ).bind(id).all<Record<string, unknown>>()
+      : Promise.resolve({ results: [] as Record<string, unknown>[] }),
+    canViewVault
+      ? c.env.DB.prepare(
+          'SELECT id, domain, account_label, category, login_url, username, has_password, has_totp, payment_verified_at FROM domain_secrets WHERE client_id = ? ORDER BY category ASC, account_label ASC'
+        ).bind(id).all<Record<string, unknown>>()
+      : Promise.resolve({ results: [] as Record<string, unknown>[] }),
+    c.env.DB.prepare(
+      `SELECT id, name, email, role, status, managed_client_ids FROM team_members
+       WHERE status = 'active' AND role IN ('admin', 'director', 'partner', 'associate')
+       ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'director' THEN 1 WHEN 'partner' THEN 2 WHEN 'associate' THEN 3 ELSE 4 END, name ASC`
+    ).all<Record<string, unknown>>(),
+    canViewFinance
+      ? c.env.DB.prepare(
+          `SELECT id, client_id, card_label, brand, cardholder_name, last4, exp_month, exp_year, billing_zip,
+                  is_default, has_full_number, has_cvv, notes, created_at, updated_at
+           FROM client_payment_cards WHERE client_id = ? ORDER BY is_default DESC, id DESC`
+        ).bind(id).all<Record<string, unknown>>()
+      : Promise.resolve({ results: [] as Record<string, unknown>[] }),
+  ]);
+
+  const sites = sitesRes.results || [];
+  const invoices = invRes.results || [];
+  const transactions = txRes.results || [];
+  const vault = vaultRes.results || [];
+  const notes = notesRes.results || [];
+  const paymentCards = cardsRes.results || [];
+  const accessScopeByRole: Record<string, string> = {
+    admin: 'Full Access (Finance + Cards + Vault + Ops + Settings)',
+    director: 'Finance + Cards + Vault + Ops',
+    partner: 'Vault + Ops (No Finance / No Cards)',
+    associate: 'Ops Only (No Finance / No Vault)',
+  };
+  const accountsWithAccess = (teamRes.results || [])
+    .filter((m) => {
+      if (String(m.role || '') === 'admin') return true;
+      try {
+        const arr = JSON.parse(String(m.managed_client_ids || '[]'));
+        if (Array.isArray(arr) && (arr.includes('all') || arr.includes(id) || arr.includes(String(id)))) return true;
+      } catch {
+        // ignore
+      }
+      return false;
+    })
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      email: m.email || '',
+      role: String(m.role || 'associate'),
+      access_scope: accessScopeByRole[String(m.role || 'associate')] || 'Ops Only',
+    }));
+
+  const paidTotal = canViewFinance
+    ? invoices.filter((i) => i.status === 'paid').reduce((a, i) => a + Number(i.payable_amount || 0), 0)
+    : 0;
+  const openInvoices = canViewFinance
+    ? invoices.filter((i) => ['unpaid', 'closed', 'invoiced', 'sent'].includes(String(i.status || '')))
+    : [];
+  const openTotal = openInvoices.reduce((a, i) => a + Number(i.payable_amount || 0), 0);
+  const unbilledTx = canViewFinance
+    ? transactions.filter((t) => Number(t.is_billable || 0) === 1 && !t.billed_invoice_id)
+    : [];
+  const unbilledTotal = unbilledTx.reduce((a, t) => a + Number(t.amount || 0), 0);
+
+  const safeClient = {
+    ...client,
+    ...(canViewFinance ? {} : { recurring_amount: 0 }),
+  };
+
+  return c.json({
+    ok: true,
+    client: safeClient,
+    canViewFinance,
+    canViewVault,
+    kpis: {
+      sitesTotal: sites.length,
+      sitesUp: sites.filter((s) => s.uptime_status === 'up').length,
+      sitesDown: sites.filter((s) => s.uptime_status === 'down').length,
+      sitesCloudflare: sites.filter((s) => String(s.cdn_provider || '').toLowerCase().includes('cloudflare')).length,
+      paidTotal: Math.round(paidTotal * 100) / 100,
+      openTotal: Math.round(openTotal * 100) / 100,
+      openCount: openInvoices.length,
+      invoiceCount: invoices.length,
+      unbilledCount: unbilledTx.length,
+      unbilledTotal: Math.round(unbilledTotal * 100) / 100,
+      vaultCount: vault.length,
+      noteCount: notes.length,
+      cardCount: paymentCards.length,
+      accessCount: accountsWithAccess.length,
+    },
+    sites,
+    invoices,
+    transactions,
+    vault,
+    notes,
+    accountsWithAccess,
+    paymentCards,
+  });
+});
+
+// Client Payment Credit Cards (Director/Admin Only, AES-256-GCM Encrypted Optional PAN/CVV)
+app.post('/api/clients/:id/cards', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) return c.json({ error: 'Director or Admin access required' }, 403);
+  const clientId = Number(c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>();
+  const brand = String(b.brand || 'Visa').trim().slice(0, 32);
+  const expMonth = Number(b.exp_month);
+  let expYear = Number(b.exp_year);
+  if (expYear > 0 && expYear < 100) expYear += 2000;
+  if (!Number.isInteger(expMonth) || expMonth < 1 || expMonth > 12) return c.json({ error: 'Expiration month must be 1–12' }, 400);
+  if (!Number.isInteger(expYear) || expYear < 2000 || expYear > 2099) return c.json({ error: 'Expiration year must be 2000–2099' }, 400);
+
+  const rawPan = String(b.card_number || '').replace(/\D+/g, '');
+  let last4 = String(b.last4 || '').replace(/\D+/g, '').slice(-4);
+  if (rawPan.length >= 12) last4 = rawPan.slice(-4);
+  if (!/^\d{4}$/.test(last4)) return c.json({ error: 'Enter the last 4 digits (or a valid card number)' }, 400);
+
+  const rawCvv = String(b.cvv || '').replace(/\D+/g, '').slice(0, 4);
+  const panEnc = rawPan.length >= 12 ? await encryptVaultText(rawPan, c.env) : '';
+  const cvvEnc = rawCvv.length >= 3 ? await encryptVaultText(rawCvv, c.env) : '';
+  const isDefault = b.is_default ? 1 : 0;
+
+  if (isDefault) {
+    await c.env.DB.prepare('UPDATE client_payment_cards SET is_default = 0 WHERE client_id = ?').bind(clientId).run();
+  }
+
+  const res = await c.env.DB.prepare(
+    `INSERT INTO client_payment_cards (
+      client_id, card_label, brand, cardholder_name, last4, exp_month, exp_year, billing_zip,
+      is_default, card_number_enc, cvv_enc, has_full_number, has_cvv, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    clientId,
+    String(b.card_label || '').trim().slice(0, 80),
+    brand,
+    String(b.cardholder_name || '').trim().slice(0, 120),
+    last4,
+    expMonth,
+    expYear,
+    String(b.billing_zip || '').trim().slice(0, 20),
+    isDefault,
+    panEnc,
+    cvvEnc,
+    panEnc ? 1 : 0,
+    cvvEnc ? 1 : 0,
+    String(b.notes || '').trim().slice(0, 500)
+  ).run();
+
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'client_card.create', target: `client:${clientId} ${brand} *${last4}` });
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.patch('/api/clients/:id/cards/:cardId', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) return c.json({ error: 'Director or Admin access required' }, 403);
+  const clientId = Number(c.req.param('id'));
+  const cardId = Number(c.req.param('cardId'));
+  const existing = await c.env.DB.prepare('SELECT * FROM client_payment_cards WHERE id = ? AND client_id = ?').bind(cardId, clientId).first<Record<string, unknown>>();
+  if (!existing) return c.json({ error: 'Card not found' }, 404);
+
+  const b = await c.req.json<Record<string, unknown>>();
+  const brand = b.brand !== undefined ? String(b.brand).trim().slice(0, 32) : String(existing.brand || 'Visa');
+  const expMonth = b.exp_month !== undefined ? Number(b.exp_month) : Number(existing.exp_month);
+  let expYear = b.exp_year !== undefined ? Number(b.exp_year) : Number(existing.exp_year);
+  if (expYear > 0 && expYear < 100) expYear += 2000;
+  if (!Number.isInteger(expMonth) || expMonth < 1 || expMonth > 12) return c.json({ error: 'Invalid expiration month' }, 400);
+  if (!Number.isInteger(expYear) || expYear < 2000 || expYear > 2099) return c.json({ error: 'Invalid expiration year' }, 400);
+
+  let last4 = b.last4 !== undefined ? String(b.last4).replace(/\D+/g, '').slice(-4) : String(existing.last4);
+  let panEnc = String(existing.card_number_enc || '');
+  let hasPan = Number(existing.has_full_number || 0);
+  if (b.clear_sensitive === true) {
+    panEnc = '';
+    hasPan = 0;
+  } else if (typeof b.card_number === 'string' && b.card_number.replace(/\D+/g, '').length >= 12) {
+    const clean = b.card_number.replace(/\D+/g, '');
+    last4 = clean.slice(-4);
+    panEnc = await encryptVaultText(clean, c.env);
+    hasPan = 1;
+  }
+  if (!/^\d{4}$/.test(last4)) return c.json({ error: 'Last 4 digits required' }, 400);
+
+  let cvvEnc = String(existing.cvv_enc || '');
+  let hasCvv = Number(existing.has_cvv || 0);
+  if (b.clear_sensitive === true) {
+    cvvEnc = '';
+    hasCvv = 0;
+  } else if (typeof b.cvv === 'string' && b.cvv.replace(/\D+/g, '').length >= 3) {
+    cvvEnc = await encryptVaultText(b.cvv.replace(/\D+/g, '').slice(0, 4), c.env);
+    hasCvv = 1;
+  }
+
+  const isDefault = b.is_default !== undefined ? (b.is_default ? 1 : 0) : Number(existing.is_default || 0);
+  if (isDefault) {
+    await c.env.DB.prepare('UPDATE client_payment_cards SET is_default = 0 WHERE client_id = ?').bind(clientId).run();
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE client_payment_cards SET
+      card_label = ?, brand = ?, cardholder_name = ?, last4 = ?, exp_month = ?, exp_year = ?, billing_zip = ?,
+      is_default = ?, card_number_enc = ?, cvv_enc = ?, has_full_number = ?, has_cvv = ?, notes = ?, updated_at = datetime('now')
+     WHERE id = ? AND client_id = ?`
+  ).bind(
+    b.card_label !== undefined ? String(b.card_label).trim().slice(0, 80) : String(existing.card_label || ''),
+    brand,
+    b.cardholder_name !== undefined ? String(b.cardholder_name).trim().slice(0, 120) : String(existing.cardholder_name || ''),
+    last4,
+    expMonth,
+    expYear,
+    b.billing_zip !== undefined ? String(b.billing_zip).trim().slice(0, 20) : String(existing.billing_zip || ''),
+    isDefault,
+    panEnc,
+    cvvEnc,
+    hasPan,
+    hasCvv,
+    b.notes !== undefined ? String(b.notes).trim().slice(0, 500) : String(existing.notes || ''),
+    cardId,
+    clientId
+  ).run();
+
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'client_card.update', target: `client:${clientId} card:${cardId} *${last4}` });
+  return c.json({ ok: true, id: cardId });
+});
+
+app.post('/api/clients/:id/cards/:cardId/reveal', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) return c.json({ error: 'Director or Admin access required' }, 403);
+  const clientId = Number(c.req.param('id'));
+  const cardId = Number(c.req.param('cardId'));
+  const row = await c.env.DB.prepare('SELECT brand, last4, card_number_enc, cvv_enc FROM client_payment_cards WHERE id = ? AND client_id = ?').bind(cardId, clientId).first<Record<string, unknown>>();
+  if (!row) return c.json({ error: 'Card not found' }, 404);
+
+  const cardNumber = row.card_number_enc ? await decryptVaultText(String(row.card_number_enc), c.env) : '';
+  const cvv = row.cvv_enc ? await decryptVaultText(String(row.cvv_enc), c.env) : '';
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'client_card.reveal', target: `client:${clientId} ${row.brand} *${row.last4}` });
+  return c.json({ ok: true, card_number: cardNumber, cvv });
+});
+
+app.delete('/api/clients/:id/cards/:cardId', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) return c.json({ error: 'Director or Admin access required' }, 403);
+  const clientId = Number(c.req.param('id'));
+  const cardId = Number(c.req.param('cardId'));
+  await c.env.DB.prepare('DELETE FROM client_payment_cards WHERE id = ? AND client_id = ?').bind(cardId, clientId).run();
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'client_card.delete', target: `client:${clientId} card:${cardId}` });
+  return c.json({ ok: true, id: cardId });
 });
 
 app.post('/api/clients', async (c) => {
@@ -2117,7 +2533,7 @@ app.post('/api/invoices/:id/send', async (c) => {
 
   const cs = await getCompanySettings(c.env.DB, c.env);
   const shareToken = await ensureInvoiceShareToken(c.env.DB, id);
-  const shareOrigin = new URL(c.req.url).origin;
+  const shareOrigin = getAppBaseUrl(c.env, c.req.url);
   const shareUrl = `${shareOrigin}/i/${shareToken}`;
   const downloadUrl = `${shareUrl}?download=1`;
 
@@ -2130,19 +2546,40 @@ app.post('/api/invoices/:id/send', async (c) => {
     ? plainBody
     : `${plainBody}\n\nView Invoice Online: ${shareUrl}\nDownload PDF: ${downloadUrl}`;
 
-  const shareCardHtml = `<div style="margin-top:20px;padding:16px 18px;border:1px solid #dbe3ed;border-radius:10px;background:#f8fafc;">
-    <div style="font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#64748b;margin-bottom:8px;">Invoice #${escapeHtml(invoice.invoice_no)} · $${Number(invoice.payable_amount).toFixed(2)}</div>
-    <div style="margin-bottom:10px;">
-      <a href="${escapeHtml(shareUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:13.5px;padding:10px 18px;border-radius:8px;margin-right:10px;">View Invoice Online</a>
-      <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#ffffff;color:#1e293b;text-decoration:none;font-weight:600;font-size:13px;padding:9px 14px;border-radius:8px;border:1px solid #cbd5e1;">Download PDF</a>
-    </div>
-    <div style="font-size:11.5px;color:#64748b;word-break:break-all;">Direct link: <a href="${escapeHtml(shareUrl)}" style="color:#2563eb;">${escapeHtml(shareUrl)}</a></div>
-  </div>`;
+  const invStagingBanner = isTestMode
+    ? `<div style="background:#fef3c7;border:1px solid #f59e0b;padding:10px 14px;border-radius:9px;color:#92400e;font-size:12.5px;margin-bottom:16px;line-height:1.45;"><strong>${isStaging ? 'STAGING' : 'TEST'} MODE</strong> &mdash; Intended To: <code>${escapeHtml(body.to_emails || invoice.billing_email || '(none)')}</code></div>`
+    : '';
 
-  let htmlContent = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.55;color:#1e293b;max-width:600px;">${escapeHtml(plainBody).replace(/\n/g, '<br>')}${shareCardHtml}</div>`;
-  if (isTestMode) {
-    htmlContent = `<p style="background:#fef3c7;border:1px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:12px;"><strong>STAGING TEST MODE</strong> — Intended To: ${escapeHtml(body.to_emails || invoice.billing_email || '(none)')}</p>${htmlContent}`;
+  const invKvRows: BrandedEmailKvRow[] = [
+    { label: 'Client / Project', valueHtml: `<strong>${escapeHtml(invoice.client_name)}</strong>` },
+    { label: 'Invoice Number', valueHtml: `<code>#${escapeHtml(invoice.invoice_no)}</code>` },
+    { label: 'Invoice Date', valueHtml: escapeHtml(invoice.invoice_date) },
+    {
+      label: 'Amount Due',
+      valueHtml: `<span style="font-size:15px;font-weight:800;color:#0f172a;">$${Number(invoice.payable_amount).toFixed(2)}</span>`,
+    },
+    { label: 'Attached PDF', valueHtml: `<code>invoice-${escapeHtml(invoice.invoice_no)}.pdf</code>` },
+  ];
+  if (cs.payment_methods) {
+    invKvRows.push({ label: 'Payment Methods', valueHtml: escapeHtml(cs.payment_methods) });
   }
+
+  const htmlContent = renderCakebootTransactionalEmail({
+    companyName: cs.company_name,
+    categoryBadge: 'INVOICE',
+    headline: `Invoice #${invoice.invoice_no} — $${Number(invoice.payable_amount).toFixed(2)}`,
+    subheadline: `${cs.payment_terms || 'Net 30'} · PDF attached & available online below.`,
+    stagingBannerHtml: invStagingBanner,
+    introHtml: escapeHtml(plainBody).replace(/\n/g, '<br />'),
+    kvRows: invKvRows,
+    actions: [
+      { label: 'View Invoice Online', url: shareUrl, variant: 'primary' },
+      { label: 'Download PDF', url: downloadUrl, variant: 'secondary' },
+    ],
+    directLinkUrl: shareUrl,
+    footerNoteHtml: cs.invoice_footer ? escapeHtml(cs.invoice_footer) : undefined,
+    isStaging,
+  });
 
   const pdfBytes = await generateInvoicePdf(invoice, items, cs);
   await archiveInvoicePdf(c.env.DB, c.env, id, invoice.invoice_no, pdfBytes);
@@ -2527,31 +2964,1055 @@ app.patch('/api/sites/:domain/health', async (c) => {
   return c.json({ ok: true, domain });
 });
 
-// === Lead Discovery, Audit & Outreach Engine (Multi-Campaign, Zero Duplicates) ===
+// === Lead Discovery, Audit & Outreach Engine (Multi-Campaign, Zero Duplicates, DNC Guardrails) ===
+interface DncGuardrailStatus {
+  blocked: boolean;
+  source: string;
+  reason: string;
+  optedOutAt: string;
+  blockedAttempts: number;
+  matchedBy: 'email' | 'domain' | 'lead' | '';
+}
+
+async function lookupDncGuardrail(
+  db: D1Database,
+  emailRaw: string,
+  domainRaw: string,
+  leadId?: number
+): Promise<DncGuardrailStatus> {
+  const email = String(emailRaw || '').trim().toLowerCase();
+  const domain = String(domainRaw || '').trim().toLowerCase().replace(/^www\./, '');
+
+  try {
+    if (email) {
+      const byEmail = await db
+        .prepare(
+          'SELECT source, reason, created_at, blocked_attempts FROM lead_do_not_contact WHERE LOWER(TRIM(email)) = ? ORDER BY id DESC LIMIT 1'
+        )
+        .bind(email)
+        .first<{ source: string; reason: string; created_at: string; blocked_attempts: number }>();
+      if (byEmail) {
+        return {
+          blocked: true,
+          source: byEmail.source || 'manual',
+          reason: byEmail.reason || 'Unsubscribed / Do Not Contact',
+          optedOutAt: byEmail.created_at || '',
+          blockedAttempts: Number(byEmail.blocked_attempts || 0),
+          matchedBy: 'email',
+        };
+      }
+    }
+    if (domain) {
+      const byDomain = await db
+        .prepare(
+          'SELECT source, reason, created_at, blocked_attempts FROM lead_do_not_contact WHERE LOWER(TRIM(root_domain)) = ? ORDER BY id DESC LIMIT 1'
+        )
+        .bind(domain)
+        .first<{ source: string; reason: string; created_at: string; blocked_attempts: number }>();
+      if (byDomain) {
+        return {
+          blocked: true,
+          source: byDomain.source || 'manual',
+          reason: byDomain.reason || 'Domain on Do Not Contact list',
+          optedOutAt: byDomain.created_at || '',
+          blockedAttempts: Number(byDomain.blocked_attempts || 0),
+          matchedBy: 'domain',
+        };
+      }
+    }
+  } catch {
+    // Fallback gracefully if migration 0019 not yet applied
+  }
+
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+  if (leadId) {
+    clauses.push('id = ?');
+    binds.push(leadId);
+  }
+  if (email) {
+    clauses.push('LOWER(TRIM(contact_email)) = ?');
+    binds.push(email);
+  }
+  if (domain) {
+    clauses.push('LOWER(TRIM(root_domain)) = ?');
+    binds.push(domain);
+  }
+  if (clauses.length > 0) {
+    const leadDnc = await db
+      .prepare(
+        `SELECT status, unsubscribe_source, unsubscribe_reason, unsubscribed_at, updated_at
+         FROM leads
+         WHERE (${clauses.join(' OR ')})
+           AND (status = 'do_not_contact' OR unsubscribed_at IS NOT NULL OR brevo_status IN ('unsubscribed', 'spam'))
+         ORDER BY unsubscribed_at DESC, updated_at DESC LIMIT 1`
+      )
+      .bind(...binds)
+      .first<{
+        status: string;
+        unsubscribe_source?: string;
+        unsubscribe_reason?: string;
+        unsubscribed_at?: string;
+        updated_at?: string;
+      }>();
+    if (leadDnc) {
+      return {
+        blocked: true,
+        source: leadDnc.unsubscribe_source || 'manual',
+        reason: leadDnc.unsubscribe_reason || 'Requested no contact / unsubscribed',
+        optedOutAt: leadDnc.unsubscribed_at || leadDnc.updated_at || '',
+        blockedAttempts: 0,
+        matchedBy: 'lead',
+      };
+    }
+  }
+
+  return { blocked: false, source: '', reason: '', optedOutAt: '', blockedAttempts: 0, matchedBy: '' };
+}
+
+async function recordLeadOptOut(
+  db: D1Database,
+  opts: {
+    leadId?: number | null;
+    email?: string;
+    rootDomain?: string;
+    source: 'link' | 'reply' | 'brevo' | 'manual';
+    reason?: string;
+    eventAt?: string;
+  }
+): Promise<void> {
+  const email = String(opts.email || '').trim().toLowerCase();
+  const domain = String(opts.rootDomain || '').trim().toLowerCase().replace(/^www\./, '');
+  const reason = String(opts.reason || 'Requested no contact').trim().slice(0, 400);
+  const ts = opts.eventAt || new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+  const matchClauses: string[] = [];
+  const matchBinds: unknown[] = [];
+  if (opts.leadId) {
+    matchClauses.push('id = ?');
+    matchBinds.push(opts.leadId);
+  }
+  if (email) {
+    matchClauses.push('LOWER(TRIM(contact_email)) = ?');
+    matchBinds.push(email);
+  }
+  if (domain) {
+    matchClauses.push('LOWER(TRIM(root_domain)) = ?');
+    matchBinds.push(domain);
+  }
+
+  if (matchClauses.length > 0) {
+    await db
+      .prepare(
+        `UPDATE leads SET
+          status = 'do_not_contact',
+          pool_status = 'bdg_protected',
+          unsubscribed_at = COALESCE(unsubscribed_at, ?),
+          unsubscribe_source = CASE WHEN unsubscribe_source = '' THEN ? ELSE unsubscribe_source END,
+          unsubscribe_reason = CASE WHEN ? != '' THEN ? ELSE unsubscribe_reason END,
+          brevo_status = CASE WHEN ? IN ('link', 'brevo') THEN 'unsubscribed' ELSE brevo_status END,
+          updated_at = datetime('now')
+         WHERE ${matchClauses.join(' OR ')}`
+      )
+      .bind(ts, opts.source, reason, reason, opts.source, ...matchBinds)
+      .run();
+  }
+
+  const existingDnc = await db
+    .prepare(
+      `SELECT id FROM lead_do_not_contact
+       WHERE (? != '' AND LOWER(TRIM(email)) = ?) OR (? != '' AND LOWER(TRIM(root_domain)) = ?)
+       LIMIT 1`
+    )
+    .bind(email, email, domain, domain)
+    .first<{ id: number }>();
+
+  if (existingDnc) {
+    await db
+      .prepare('UPDATE lead_do_not_contact SET source = ?, reason = CASE WHEN ? != \'\' THEN ? ELSE reason END WHERE id = ?')
+      .bind(opts.source, reason, reason, existingDnc.id)
+      .run();
+  } else if (email || domain) {
+    await db
+      .prepare('INSERT INTO lead_do_not_contact (email, root_domain, lead_id, source, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(email, domain, opts.leadId || null, opts.source, reason, ts)
+      .run();
+  }
+
+  if (domain) {
+    await db
+      .prepare('INSERT OR IGNORE INTO lead_blocklist (root_domain, reason) VALUES (?, ?)')
+      .bind(domain, `do_not_contact_${opts.source}`)
+      .run();
+  }
+
+  if (email || opts.leadId) {
+    await db
+      .prepare(
+        `UPDATE lead_outreach_attempts
+         SET delivery_status = 'unsubscribed', status_detail = ?, status_updated_at = datetime('now')
+         WHERE id = (
+           SELECT id FROM lead_outreach_attempts
+           WHERE is_test_mode = 0 AND ((? != '' AND LOWER(TRIM(to_email)) = ?) OR (? IS NOT NULL AND lead_id = ?))
+           ORDER BY sent_at DESC, id DESC LIMIT 1
+         )`
+      )
+      .bind(reason, email, email, opts.leadId || null, opts.leadId || null)
+      .run();
+  }
+}
+
+async function recordBlockedContactAttemptAndNotify(
+  env: AppEnv,
+  req: Request,
+  opts: {
+    leadId: number;
+    companyName: string;
+    targetEmail: string;
+    rootDomain: string;
+    actor: string;
+    role: string;
+    dnc: DncGuardrailStatus;
+  }
+): Promise<void> {
+  const email = opts.targetEmail.trim().toLowerCase();
+  const domain = opts.rootDomain.trim().toLowerCase();
+  await env.DB.prepare("UPDATE leads SET last_blocked_attempt_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+    .bind(opts.leadId)
+    .run();
+  await env.DB.prepare(
+    `UPDATE lead_do_not_contact
+     SET blocked_attempts = blocked_attempts + 1, last_blocked_at = datetime('now')
+     WHERE (? != '' AND LOWER(TRIM(email)) = ?) OR (? != '' AND LOWER(TRIM(root_domain)) = ?)`
+  )
+    .bind(email, email, domain, domain)
+    .run();
+
+  await logAudit(env.DB, req, env, {
+    actor: opts.actor,
+    role: opts.role,
+    action: 'lead.guardrail_blocked_send',
+    target: `${email || domain} (#${opts.leadId})`,
+    details: `Blocked live outreach to opted-out contact (source=${opts.dnc.source}, optedOutAt=${opts.dnc.optedOutAt})`,
+  });
+
+  // Notify admin inbox via Brevo so repeat contact attempts never go unnoticed
+  const apiKey = env.BREVO_API_KEY?.trim();
+  if (!apiKey) return;
+  const cs = await getCompanySettings(env.DB, env);
+  const isStaging = env.STAGING_MODE === 'true';
+  const baseUrl = getAppBaseUrl(env, req.url);
+  const adminTo = isStaging ? (env.STAGING_TEST_EMAIL || 'info@bootstrapdigitalgroup.com') : (env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com');
+  const fromEmail = env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = env.SENDER_NAME || cs.company_name;
+  const leadsUrl = `${baseUrl}/leads`;
+
+  const html = renderCakebootTransactionalEmail({
+    companyName: cs.company_name,
+    categoryBadge: 'DNC GUARDRAIL',
+    headline: `Blocked outreach to opted-out contact (${opts.companyName || domain})`,
+    subheadline: 'Cakeboot v2.0 intercepted an attempt to email a Do-Not-Contact prospect.',
+    kvRows: [
+      { label: 'Prospect', valueHtml: `<strong>${escapeHtml(opts.companyName || domain)}</strong> (<code>${escapeHtml(domain)}</code>)` },
+      { label: 'Blocked Recipient', valueHtml: `<code>${escapeHtml(email || '(none)')}</code>` },
+      { label: 'Opt-Out Source', valueHtml: escapeHtml(opts.dnc.source || 'do_not_contact') },
+      { label: 'Opt-Out Timestamp', valueHtml: escapeHtml(opts.dnc.optedOutAt || 'Recorded') },
+      { label: 'Reason / Note', valueHtml: escapeHtml(opts.dnc.reason || 'Requested no contact') },
+      { label: 'Triggered By', valueHtml: `${escapeHtml(opts.actor)} (${escapeHtml(opts.role)})` },
+    ],
+    actions: [{ label: 'Review Leads & Guardrails', url: leadsUrl, variant: 'primary' }],
+    directLinkUrl: leadsUrl,
+    isStaging,
+  });
+
+  await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { name: fromName, email: fromEmail },
+      to: [{ email: adminTo }],
+      subject: `${isStaging ? '[STAGING] ' : ''}Guardrail Alert: Blocked outreach to unsubscribed contact (${email || domain})`,
+      htmlContent: html,
+      textContent: `Cakeboot v2.0 DNC Guardrail blocked an attempt by ${opts.actor} to email ${email} (${domain}). Opt-out source: ${opts.dnc.source} (${opts.dnc.optedOutAt}). Reason: ${opts.dnc.reason}. Review at ${leadsUrl}`,
+      tags: isStaging ? ['bdg-guardrail', 'staging-test'] : ['bdg-guardrail'],
+    }),
+  }).catch(() => {});
+}
+
+app.get('/unsubscribe/:token', async (c) => {
+  const token = String(c.req.param('token') || '').trim();
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const lead = await c.env.DB.prepare(
+    'SELECT id, company_name, root_domain, contact_email, status, unsubscribed_at FROM leads WHERE unsubscribe_token = ? LIMIT 1'
+  )
+    .bind(token)
+    .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; unsubscribed_at: string | null }>();
+
+  if (!lead) {
+    return c.html(
+      renderUnsubscribePageHtml({
+        companyName: cs.company_name,
+        token: '',
+        email: 'Unknown or expired link',
+        rootDomain: '',
+        alreadyUnsubscribed: true,
+        justConfirmed: false,
+        isStaging: c.env.STAGING_MODE === 'true',
+      }),
+      200
+    );
+  }
+
+  const dnc = await lookupDncGuardrail(c.env.DB, lead.contact_email, lead.root_domain, lead.id);
+  return c.html(
+    renderUnsubscribePageHtml({
+      companyName: cs.company_name,
+      token,
+      email: lead.contact_email,
+      rootDomain: lead.root_domain,
+      alreadyUnsubscribed: dnc.blocked || lead.status === 'do_not_contact' || Boolean(lead.unsubscribed_at),
+      justConfirmed: false,
+      isStaging: c.env.STAGING_MODE === 'true',
+    })
+  );
+});
+
+app.post('/unsubscribe/:token', async (c) => {
+  const token = String(c.req.param('token') || '').trim();
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const lead = await c.env.DB.prepare(
+    'SELECT id, company_name, root_domain, contact_email, status, unsubscribed_at FROM leads WHERE unsubscribe_token = ? LIMIT 1'
+  )
+    .bind(token)
+    .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; unsubscribed_at: string | null }>();
+
+  if (!lead) {
+    return c.text('Unsubscribe link not found.', 404);
+  }
+
+  const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+  const isOneClick = String(form['List-Unsubscribe'] || '') === 'One-Click';
+  const reason = isOneClick
+    ? 'One-click List-Unsubscribe header opt-out'
+    : String(form.reason || '').trim().slice(0, 240) || 'Clicked email unsubscribe link';
+
+  await recordLeadOptOut(c.env.DB, {
+    leadId: lead.id,
+    email: lead.contact_email,
+    rootDomain: lead.root_domain,
+    source: 'link',
+    reason,
+  });
+
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: lead.contact_email || lead.root_domain,
+    role: 'public',
+    action: 'lead.unsubscribed_link',
+    target: `${lead.contact_email} (${lead.root_domain})`,
+    details: reason,
+  });
+
+  if (isOneClick) {
+    return c.json({ ok: true, unsubscribed: true });
+  }
+
+  return c.html(
+    renderUnsubscribePageHtml({
+      companyName: cs.company_name,
+      token,
+      email: lead.contact_email,
+      rootDomain: lead.root_domain,
+      alreadyUnsubscribed: true,
+      justConfirmed: true,
+      isStaging: c.env.STAGING_MODE === 'true',
+    })
+  );
+});
+
+function classifyReplyIntent(text: string): {
+  intent: 'pricing_quote' | 'automation_inquiry' | 'schedule_call' | 'more_info' | 'general_reply';
+  label: string;
+} {
+  const t = text.toLowerCase();
+  if (/\b(call|phone|zoom|meet|meeting|chat|schedule|calendar|tomorrow|next week|this week)\b/.test(t)) {
+    return { intent: 'schedule_call', label: 'Wants a Quick Call' };
+  }
+  if (/\b(how much|cost|price|pricing|quote|rate|rates|estimate|fee|charge|budget|ballpark)\b/.test(t)) {
+    return { intent: 'pricing_quote', label: 'Asking for Pricing / Quote' };
+  }
+  if (/\b(quickbooks|automat|workflow|n8n|zapier|spam|contact form|captcha)\b/.test(t)) {
+    return { intent: 'automation_inquiry', label: 'Asking About Automation / Spam' };
+  }
+  if (/\b(interested|tell me more|more info|details|breakdown|what did you find|send it|send over|sure|yes|sounds good|go ahead)\b/.test(t)) {
+    return { intent: 'more_info', label: 'Interested / Wants Breakdown' };
+  }
+  return { intent: 'general_reply', label: 'General Reply' };
+}
+
+function buildLeadReplyDraft(info: {
+  companyName: string;
+  rootDomain: string;
+  issuesJson: string;
+  replyText: string;
+}): { intentLabel: string; draftText: string } {
+  const { intent, label } = classifyReplyIntent(info.replyText);
+  let issueLines: string[] = [];
+  try {
+    const parsed = JSON.parse(info.issuesJson || '[]');
+    if (Array.isArray(parsed)) {
+      issueLines = parsed
+        .map((it) => (it && typeof it === 'object' ? String((it as { detail?: unknown }).detail || '').trim() : ''))
+        .filter(Boolean)
+        .slice(0, 4);
+    }
+  } catch {
+    issueLines = [];
+  }
+
+  const issueBullets = issueLines.length
+    ? issueLines.map((d) => `• ${d}`).join('\n')
+    : `• The technical issue(s) we flagged on ${info.rootDomain}`;
+
+  const greeting = info.companyName && !info.companyName.includes('—') && info.companyName.length < 40
+    ? `Hi ${info.companyName} team,`
+    : 'Hi there,';
+
+  const sig = `\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
+
+  if (intent === 'pricing_quote') {
+    return {
+      intentLabel: label,
+      draftText:
+        `${greeting}\n\nThanks for getting back to me! Here's straightforward pricing for ${info.rootDomain}:\n\n` +
+        `• Quick-Fix Package (flat fee): $150–$250 total to resolve:\n${issueBullets}\n` +
+        `• Small Website Changes / Ad-Hoc: $95/hr standard (we can offer our $60/hr intro rate for your first 5 hours)\n` +
+        `• Ongoing AI Monitoring & Auto-Fix Care Plan (optional): $79/mo starter or $149/mo standard (weekly automated checks + fixes as issues come up)\n` +
+        `• Office Automations (QuickBooks syncing, form/spam tightening, n8n): $450–$950 setup depending on workflow\n\n` +
+        `No redesign required and no long-term lock-in. Want me to knock out the quick fix first so you can see how we work?${sig}`,
+    };
+  }
+
+  if (intent === 'automation_inquiry') {
+    return {
+      intentLabel: label,
+      draftText:
+        `${greeting}\n\nThanks for replying! Yes—we set up practical office automations for local businesses using n8n (either hosted by us or on a spare machine in your office so you own it):\n\n` +
+        `• QuickBooks / invoicing & receipt syncing\n` +
+        `• Contact form hardening & spam filtering\n` +
+        `• Lead notifications, follow-ups, and spreadsheet syncing\n\n` +
+        `Most single-workflow setups run $450–$950 flat (optional $99–$199/mo care plan), and we can bundle the website fix on ${info.rootDomain} for $150–$250.\n\n` +
+        `What's the one repetitive task eating the most time for your team right now?${sig}`,
+    };
+  }
+
+  if (intent === 'schedule_call') {
+    return {
+      intentLabel: label,
+      draftText:
+        `${greeting}\n\nHappy to hop on a quick 10–15 minute call to walk through ${info.rootDomain} and answer any questions.\n\n` +
+        `What day/time works best for you this week (Pacific Time), and what's the best phone number or email for a quick calendar invite?\n\n` +
+        `For reference, we'll cover:\n${issueBullets}\n` +
+        `(Usually a quick $150–$250 flat fix, with no redesign needed.)${sig}`,
+    };
+  }
+
+  if (intent === 'more_info') {
+    return {
+      intentLabel: label,
+      draftText:
+        `${greeting}\n\nGlad to hear from you! Here's what we spotted on ${info.rootDomain}:\n\n${issueBullets}\n\n` +
+        `We typically knock these out same-day as a flat $150–$250 quick fix (no redesign needed). If you ever need small site updates afterward, our standard rate is $95/hr (with a $60/hr intro rate for first-time clients), and we also offer automated weekly monitoring/auto-fix plans starting at $79/mo.\n\n` +
+        `If you'd like us to take a closer look, just reply and let me know who handles your website/hosting logins (or I can send a quick checklist to your web guy).${sig}`,
+    };
+  }
+
+  return {
+    intentLabel: label,
+    draftText:
+      `${greeting}\n\nThanks for getting back to me about ${info.rootDomain}! Happy to help however is easiest.\n\n` +
+      `Quick recap of what we spotted:\n${issueBullets}\n\n` +
+      `Our quick-fix flat fee is usually $150–$250 (no redesign required), or $95/hr standard ($60/hr intro rate for your first project). Let me know if you'd like a quick breakdown or want us to take care of it.${sig}`,
+  };
+}
+
+async function pullRotatingSample5Pack(db: D1Database): Promise<
+  Array<{ id: number; company_name: string; root_domain: string; city: string; category: string; contact_email: string; exported_count: number }>
+> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, company_name, root_domain, city, category, contact_email, COALESCE(exported_count, 0) AS exported_count
+       FROM leads
+       WHERE pool_status = 'partner_pool'
+         AND COALESCE(mx_valid, 0) = 1
+         AND COALESCE(TRIM(contact_email), '') != ''
+         AND unsubscribed_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM lead_do_not_contact d
+           WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+              OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+         )
+       ORDER BY COALESCE(exported_count, 0) ASC, revenue_score DESC, RANDOM()
+       LIMIT 5`
+    )
+    .all<{ id: number; company_name: string; root_domain: string; city: string; category: string; contact_email: string; exported_count: number }>();
+
+  const rows = results || [];
+  if (rows.length > 0) {
+    const ids = rows.map((r) => r.id);
+    await db
+      .prepare(`UPDATE leads SET exported_count = COALESCE(exported_count, 0) + 1 WHERE id IN (${ids.map(() => '?').join(',')})`)
+      .bind(...ids)
+      .run();
+  }
+  return rows;
+}
+
+async function sendBuyerReplyAlertEmail(
+  env: AppEnv,
+  reqUrl: string,
+  info: {
+    buyerId: number;
+    companyName: string;
+    senderEmail: string;
+    pitchCategory: string;
+    subject: string;
+    replyText: string;
+    receivedAt: string;
+  }
+): Promise<void> {
+  if (env.STAGING_MODE === 'true') return;
+  const apiKey = env.BREVO_API_KEY?.trim();
+  if (!apiKey) return;
+  const cs = await getCompanySettings(env.DB, env);
+  const senderEmail = env.OUTREACH_SENDER_EMAIL || env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const senderName = env.SENDER_NAME || cs.company_name || 'Bootstrap Digital Group';
+  const notifyTo = 'christhompson0531@gmail.com';
+  const baseUrl = getAppBaseUrl(env, reqUrl);
+  const monetizeUrl = `${baseUrl}/monetize`;
+
+  const wantsSample = /\b(sample|5[\s-]*pack|test\s*(pack|list|leads)|preview|example|show\s*me)\b/i.test(
+    `${info.subject}\n${info.replyText}`
+  );
+  const sampleRows = wantsSample ? await pullRotatingSample5Pack(env.DB) : [];
+  const sampleLines = sampleRows.length
+    ? sampleRows
+        .map(
+          (r, idx) =>
+            `${idx + 1}. ${r.company_name || r.root_domain} (${r.city || 'Bay Area'}) — ${r.category || 'Local SMB'} — ${r.contact_email}`
+        )
+        .join('\n')
+    : '';
+
+  const draftText = wantsSample && sampleRows.length
+    ? `Hi there,\n\nGlad to connect! Here's a fresh rotated 5-lead sample pack from our MX-verified California SMB pool (never recycled from our last sample):\n\n${sampleLines}\n\nFull packs:\n• 50 verified SMB contacts: $125 one-time\n• Ongoing fresh feed: $149/mo\n\nWant me to send over an invoice for your first 50-pack?\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`
+    : `Hi there,\n\nThanks for getting back to me! Happy to share a fresh 5-lead sample pack from our MX-verified Bay Area / California SMB pool so you can verify quality first.\n\nPricing:\n• 50 verified SMB contacts: $125 one-time\n• Monthly fresh feed: $149/mo\n\nJust reply "send sample" and I'll shoot over 5 fresh leads right away.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`;
+
+  const cleanText = (info.replyText || '(empty body)').slice(0, 4000);
+  const badge = wantsSample ? 'Sample 5-Pack Requested' : 'Buyer Reply';
+  const htmlContent = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:640px;margin:0 auto;color:#0f172a;line-height:1.5;">
+      <div style="background:#0f172a;color:#fff;padding:14px 18px;border-radius:10px 10px 0 0;">
+        <strong style="font-size:15px;">Spam-Agency Buyer Reply — ${escapeHtml(info.companyName)}</strong>
+      </div>
+      <div style="border:1px solid #cbd5e1;border-top:none;border-radius:0 0 10px 10px;padding:18px;background:#fff;">
+        <p style="margin:0 0 8px;font-size:13px;color:#475569;">
+          <strong>Tag:</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;font-weight:600;font-size:12px;">${escapeHtml(badge)}</span><br/>
+          <strong>From:</strong> ${escapeHtml(info.senderEmail)} (Buyer #${info.buyerId} · ${escapeHtml(info.pitchCategory)})<br/>
+          <strong>Subject:</strong> ${escapeHtml(info.subject || '(no subject)')}<br/>
+          <strong>Received:</strong> ${escapeHtml(info.receivedAt)} UTC
+        </p>
+        <div style="margin:12px 0 16px;padding:12px 14px;background:#f8fafc;border-left:3px solid #f59e0b;border-radius:6px;white-space:pre-wrap;font-size:14px;">${escapeHtml(cleanText)}</div>
+        <div style="margin:16px 0;padding:14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">
+          <div style="font-size:12px;font-weight:700;color:#166534;text-transform:uppercase;margin-bottom:8px;">Suggested Reply Draft${wantsSample && sampleRows.length ? ' (Includes Fresh Rotated 5-Pack)' : ''}</div>
+          <div style="white-space:pre-wrap;font-size:13.5px;">${escapeHtml(draftText)}</div>
+        </div>
+        <p style="margin:14px 0 0;font-size:13px;color:#475569;">
+          Hit <strong>Reply</strong> in Gmail to respond directly to <strong>${escapeHtml(info.senderEmail)}</strong>, or open <a href="${escapeHtml(monetizeUrl)}" style="color:#2563eb;">Lead Monetization</a> (includes 1-click <strong>Send 5-Pack</strong> button).
+        </p>
+      </div>
+    </div>`;
+
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: senderEmail, name: senderName },
+      replyTo: { email: info.senderEmail },
+      to: [{ email: notifyTo }],
+      subject: `Lead Buyer [${badge}]: ${info.companyName}${info.subject ? ` — ${info.subject}` : ''}`,
+      htmlContent,
+      textContent: `Buyer Reply [${badge}] — ${info.companyName}\nFrom: ${info.senderEmail}\n\n${cleanText}\n\n--- SUGGESTED REPLY DRAFT ---\n${draftText}\n\n${monetizeUrl}`,
+      tags: ['bdg-spam-buyer-reply-alert'],
+    }),
+  });
+  if (!resp.ok) {
+    console.error(JSON.stringify({ event: 'buyer_reply_alert_failed', status: resp.status, buyerId: info.buyerId }));
+  }
+}
+
+async function sendLeadReplyAlertEmail(
+  env: AppEnv,
+  reqUrl: string,
+  info: {
+    leadId: number;
+    companyName: string;
+    rootDomain: string;
+    issuesJson: string;
+    fromEmail: string;
+    subject: string;
+    replyText: string;
+    receivedAt: string;
+  }
+): Promise<void> {
+  if (env.STAGING_MODE === 'true') return;
+  const apiKey = env.BREVO_API_KEY?.trim();
+  if (!apiKey) return;
+  const cs = await getCompanySettings(env.DB, env);
+  const senderEmail = env.OUTREACH_SENDER_EMAIL || env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const senderName = env.SENDER_NAME || cs.company_name || 'Bootstrap Digital Group';
+  const notifyTo = 'christhompson0531@gmail.com';
+  const baseUrl = getAppBaseUrl(env, reqUrl);
+  const leadsUrl = `${baseUrl}/leads`;
+
+  const draft = buildLeadReplyDraft({
+    companyName: info.companyName,
+    rootDomain: info.rootDomain,
+    issuesJson: info.issuesJson,
+    replyText: info.replyText,
+  });
+
+  const cleanText = (info.replyText || '(empty body)').slice(0, 4000);
+  const emailSubject = `Lead Reply [${draft.intentLabel}]: ${info.rootDomain}${info.subject ? ` — ${info.subject}` : ''}`;
+  const htmlContent = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:640px;margin:0 auto;color:#0f172a;line-height:1.5;">
+      <div style="background:#0f172a;color:#fff;padding:14px 18px;border-radius:10px 10px 0 0;display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:15px;">New Prospect Reply — ${escapeHtml(info.rootDomain)}</strong>
+      </div>
+      <div style="border:1px solid #cbd5e1;border-top:none;border-radius:0 0 10px 10px;padding:18px;background:#ffffff;">
+        <p style="margin:0 0 8px;font-size:13px;color:#475569;">
+          <strong>Intent:</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-weight:600;font-size:12px;">${escapeHtml(draft.intentLabel)}</span><br/>
+          <strong>From:</strong> ${escapeHtml(info.fromEmail)}<br/>
+          <strong>Domain:</strong> ${escapeHtml(info.rootDomain)} (Lead #${info.leadId})<br/>
+          <strong>Subject:</strong> ${escapeHtml(info.subject || '(no subject)')}<br/>
+          <strong>Received:</strong> ${escapeHtml(info.receivedAt)} UTC
+        </p>
+        <div style="margin:12px 0 16px;padding:12px 14px;background:#f8fafc;border-left:3px solid #2563eb;border-radius:6px;white-space:pre-wrap;font-size:14px;color:#0f172a;">${escapeHtml(cleanText)}</div>
+        <div style="margin:16px 0;padding:14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">
+          <div style="font-size:12px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:.03em;margin-bottom:8px;">Suggested Reply Draft (Review, Edit &amp; Copy-Paste)</div>
+          <div style="white-space:pre-wrap;font-size:13.5px;color:#0f172a;">${escapeHtml(draft.draftText)}</div>
+        </div>
+        <p style="margin:16px 0 0;font-size:13px;color:#475569;">
+          Hit <strong>Reply</strong> in Gmail to respond directly to <strong>${escapeHtml(info.fromEmail)}</strong>, or open <a href="${escapeHtml(leadsUrl)}" style="color:#2563eb;">Cakeboot Leads &amp; Outreach</a>.
+        </p>
+      </div>
+    </div>`;
+  const textContent = [
+    `New Prospect Reply [${draft.intentLabel}] — ${info.rootDomain} (Lead #${info.leadId})`,
+    `From: ${info.fromEmail}`,
+    `Subject: ${info.subject || '(no subject)'}`,
+    `Received: ${info.receivedAt} UTC`,
+    '',
+    '--- PROSPECT MESSAGE ---',
+    cleanText,
+    '',
+    '--- SUGGESTED REPLY DRAFT (REVIEW, EDIT & PASTE) ---',
+    draft.draftText,
+    '',
+    `Hit Reply to respond directly to ${info.fromEmail}, or open: ${leadsUrl}`,
+  ].join('\n');
+
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: senderEmail, name: senderName },
+      replyTo: { email: info.fromEmail },
+      to: [{ email: notifyTo }],
+      subject: emailSubject,
+      htmlContent,
+      textContent,
+      tags: ['bdg-lead-reply-alert'],
+    }),
+  });
+  if (!resp.ok) {
+    console.error(JSON.stringify({ event: 'lead_reply_alert_failed', status: resp.status, leadId: info.leadId }));
+  }
+}
+
+app.post('/api/webhooks/lead-reply', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const body = await c.req.json<{
+    replies?: Array<{ from_email?: string; subject?: string; body_text?: string; received_at?: string; opt_out?: boolean }>;
+    from_email?: string;
+    subject?: string;
+    body_text?: string;
+    received_at?: string;
+    opt_out?: boolean;
+  }>();
+
+  const items = Array.isArray(body.replies) ? body.replies : [body];
+  let matched = 0;
+  let unsubscribed = 0;
+  let replied = 0;
+
+  const optOutRegex =
+    /\b(unsubscribe|remove\s+me|stop\s+(emailing|contacting|sending)|take\s+me\s+off|do\s+not\s+(contact|email)|don'?t\s+(contact|email|message)|opt[\s-]*out|not\s+interested|no\s+longer\s+interested|leave\s+(me|us)\s+alone|please\s+remove)\b/i;
+
+  for (const item of items) {
+    const fromEmail = String(item.from_email || '').trim().toLowerCase();
+    if (!fromEmail || !fromEmail.includes('@')) continue;
+    const emailDomain = fromEmail.split('@')[1]?.replace(/^www\./, '') || '';
+    const subj = String(item.subject || '').trim();
+    const rawText = String(item.body_text || '').trim();
+    // Strip quoted original message lines so our own quoted unsubscribe footer never false-triggers opt-out on positive replies
+    const freshLines: string[] = [];
+    for (const ln of rawText.split(/\r?\n/)) {
+      const t = ln.trim();
+      if (/^>+/.test(t)) continue;
+      if (/^(on .+ wrote:|-----original message-----|from:\s+bootstrap digital group|---\s*$)/i.test(t)) break;
+      if (/if you don['’]?t want to hear from us again on this/i.test(t)) continue;
+      freshLines.push(ln);
+    }
+    const text = freshLines.join('\n').trim();
+    const snippet = (text || subj).replace(/\s+/g, ' ').slice(0, 280);
+    const ts = item.received_at
+      ? String(item.received_at).slice(0, 19).replace('T', ' ')
+      : new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    // Match by exact contact_email first, then by non-freemail root_domain on a sent lead
+    const freemailDomains = new Set(['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'icloud.com', 'aol.com', 'sbcglobal.net', 'comcast.net']);
+    let lead = await c.env.DB.prepare(
+      'SELECT id, company_name, root_domain, contact_email, status, issues_json FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY sent_at DESC, id DESC LIMIT 1'
+    )
+      .bind(fromEmail)
+      .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; issues_json: string }>();
+
+    if (!lead && emailDomain && !freemailDomains.has(emailDomain)) {
+      lead = await c.env.DB.prepare(
+        'SELECT id, company_name, root_domain, contact_email, status, issues_json FROM leads WHERE LOWER(TRIM(root_domain)) = ? AND sent_at IS NOT NULL ORDER BY sent_at DESC, id DESC LIMIT 1'
+      )
+        .bind(emailDomain)
+        .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; issues_json: string }>();
+    }
+
+    if (!lead) {
+      // Check if this reply came from a tagged Spam-Agency buyer we pitched
+      const buyer = await c.env.DB.prepare(
+        'SELECT id, sender_email, sender_domain, company_name, pitch_category, status FROM spam_prospects WHERE LOWER(TRIM(sender_email)) = ? LIMIT 1'
+      )
+        .bind(fromEmail)
+        .first<{ id: number; sender_email: string; sender_domain: string; company_name: string; pitch_category: string; status: string }>();
+      if (!buyer) continue;
+      matched++;
+
+      const buyerOptOut = Boolean(item.opt_out) || optOutRegex.test(`${subj}\n${text.slice(0, 600)}`);
+      if (buyerOptOut) {
+        await c.env.DB.prepare(
+          "UPDATE spam_prospects SET status = 'do_not_contact', unsubscribed_at = COALESCE(unsubscribed_at, ?), replied_at = COALESCE(replied_at, ?), reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END, updated_at = datetime('now') WHERE id = ?"
+        )
+          .bind(ts, ts, snippet, snippet, buyer.id)
+          .run();
+        await recordLeadOptOut(c.env.DB, {
+          email: fromEmail,
+          rootDomain: buyer.sender_domain,
+          source: 'reply',
+          reason: snippet || 'Opt-out reply from spam buyer',
+          eventAt: ts,
+        });
+        unsubscribed++;
+      } else {
+        await c.env.DB.prepare(
+          "UPDATE spam_prospects SET status = CASE WHEN status = 'customer' THEN status ELSE 'replied' END, replied_at = COALESCE(replied_at, ?), reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END, updated_at = datetime('now') WHERE id = ?"
+        )
+          .bind(ts, snippet, snippet, buyer.id)
+          .run();
+        await sendBuyerReplyAlertEmail(c.env, c.req.url, {
+          buyerId: buyer.id,
+          companyName: buyer.company_name || buyer.sender_domain,
+          senderEmail: fromEmail,
+          pitchCategory: buyer.pitch_category,
+          subject: subj,
+          replyText: text || rawText,
+          receivedAt: ts,
+        }).catch((err) => {
+          console.error(JSON.stringify({ event: 'buyer_reply_alert_error', error: String(err), buyerId: buyer.id }));
+        });
+        replied++;
+      }
+      continue;
+    }
+    matched++;
+
+    const isOptOut = Boolean(item.opt_out) || optOutRegex.test(`${subj}\n${text.slice(0, 600)}`);
+    if (isOptOut) {
+      await c.env.DB.prepare(
+        'UPDATE leads SET replied_at = COALESCE(replied_at, ?), reply_snippet = CASE WHEN ? != \'\' THEN ? ELSE reply_snippet END WHERE id = ?'
+      )
+        .bind(ts, snippet, snippet, lead.id)
+        .run();
+      await recordLeadOptOut(c.env.DB, {
+        leadId: lead.id,
+        email: fromEmail,
+        rootDomain: lead.root_domain,
+        source: 'reply',
+        reason: snippet || 'Opt-out reply received via email',
+        eventAt: ts,
+      });
+      unsubscribed++;
+    } else {
+      await c.env.DB.prepare(
+        `UPDATE leads SET
+          status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
+          replied_at = COALESCE(replied_at, ?),
+          reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END,
+          updated_at = datetime('now')
+         WHERE id = ?`
+      )
+        .bind(ts, snippet, snippet, lead.id)
+        .run();
+      await c.env.DB.prepare(
+        `UPDATE lead_outreach_attempts
+         SET delivery_status = 'replied', status_detail = ?, status_updated_at = datetime('now')
+         WHERE id = (
+           SELECT id FROM lead_outreach_attempts WHERE lead_id = ? AND is_test_mode = 0 ORDER BY sent_at DESC, id DESC LIMIT 1
+         )`
+      )
+        .bind(snippet.slice(0, 180), lead.id)
+        .run();
+      await sendLeadReplyAlertEmail(c.env, c.req.url, {
+        leadId: lead.id,
+        companyName: String(lead.company_name || ''),
+        rootDomain: lead.root_domain,
+        issuesJson: String(lead.issues_json || '[]'),
+        fromEmail,
+        subject: subj,
+        replyText: text || rawText,
+        receivedAt: ts,
+      }).catch((err) => {
+        console.error(JSON.stringify({ event: 'lead_reply_alert_error', error: String(err), leadId: lead.id }));
+      });
+      replied++;
+    }
+  }
+
+  return c.json({ ok: true, matched, replied, unsubscribed });
+});
+
+// === Lead & Monetization Campaigns (Create, View, Stats) ===
+app.get('/api/campaigns', async (c) => {
+  const [campsRes, leadStatsRes, spamStatsRow] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT * FROM lead_campaigns ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, id ASC`
+    ).all<Record<string, unknown>>(),
+    c.env.DB.prepare(`
+      SELECT campaign,
+        COUNT(*) AS total,
+        SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END) AS qualified,
+        SUM(CASE WHEN sent_at IS NOT NULL THEN 1 ELSE 0 END) AS contacted,
+        SUM(CASE WHEN status IN ('replied', 'won') THEN 1 ELSE 0 END) AS replied,
+        SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won
+      FROM leads GROUP BY campaign
+    `).all<Record<string, unknown>>(),
+    c.env.DB.prepare(`
+      SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN status = 'qualified_buyer' THEN 1 ELSE 0 END) AS qualified,
+        SUM(CASE WHEN status IN ('counter_offered', 'replied', 'customer') THEN 1 ELSE 0 END) AS contacted,
+        SUM(CASE WHEN status IN ('replied', 'customer') THEN 1 ELSE 0 END) AS replied,
+        SUM(CASE WHEN status = 'customer' THEN 1 ELSE 0 END) AS won,
+        COALESCE(SUM(revenue_earned), 0) AS revenue_earned
+      FROM spam_prospects WHERE status != 'ignored_scam'
+    `).first<Record<string, number>>().catch(() => ({} as Record<string, number>)),
+  ]);
+
+  const byLeadCamp = new Map<string, Record<string, unknown>>();
+  for (const r of leadStatsRes.results || []) byLeadCamp.set(String(r.campaign || ''), r);
+
+  const campaigns = (campsRes.results || []).map((camp) => {
+    const slug = String(camp.slug || '');
+    const isSpam = String(camp.campaign_type || '') === 'spam_to_buyer';
+    const st = isSpam ? (spamStatsRow || {}) : (byLeadCamp.get(slug) || {});
+    return {
+      ...camp,
+      stats: {
+        total: Number(st.total || 0),
+        qualified: Number(st.qualified || 0),
+        contacted: Number(st.contacted || 0),
+        replied: Number(st.replied || 0),
+        won: Number(st.won || 0),
+        revenue_earned: Number((st as Record<string, unknown>).revenue_earned || 0),
+      },
+    };
+  });
+
+  return c.json({ ok: true, campaigns });
+});
+
+app.post('/api/campaigns', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) return c.json({ error: 'Director or Admin access required' }, 403);
+  const b = await c.req.json<Record<string, unknown>>();
+  const name = String(b.name || '').trim().slice(0, 120);
+  if (!name) return c.json({ error: 'Campaign name is required' }, 400);
+  const rawSlug = String(b.slug || name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+  if (!rawSlug) return c.json({ error: 'Valid slug is required' }, 400);
+  const ctype = String(b.campaign_type || 'outbound_leads') === 'spam_to_buyer' ? 'spam_to_buyer' : 'outbound_leads';
+  const status = ['active', 'paused', 'archived'].includes(String(b.status || 'active')) ? String(b.status || 'active') : 'active';
+  const dailyCap = Math.max(1, Math.min(200, Number(b.daily_cap || 25)));
+
+  try {
+    const ins = await c.env.DB.prepare(
+      `INSERT INTO lead_campaigns (slug, name, campaign_type, target_audience, offer_summary, status, daily_cap, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      rawSlug,
+      name,
+      ctype,
+      String(b.target_audience || '').trim().slice(0, 400),
+      String(b.offer_summary || '').trim().slice(0, 400),
+      status,
+      dailyCap,
+      String(b.notes || '').trim().slice(0, 800)
+    ).run();
+    return c.json({ ok: true, id: ins.meta.last_row_id, slug: rawSlug }, 201);
+  } catch (err) {
+    return c.json({ error: String(err).includes('UNIQUE') ? 'A campaign with that slug already exists' : String(err) }, 409);
+  }
+});
+
+app.patch('/api/campaigns/:id', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) return c.json({ error: 'Director or Admin access required' }, 403);
+  const id = Number(c.req.param('id'));
+  const existing = await c.env.DB.prepare('SELECT * FROM lead_campaigns WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!existing) return c.json({ error: 'Campaign not found' }, 404);
+  const b = await c.req.json<Record<string, unknown>>();
+  const status = b.status && ['active', 'paused', 'archived'].includes(String(b.status)) ? String(b.status) : String(existing.status);
+  const ctype = b.campaign_type && ['outbound_leads', 'spam_to_buyer'].includes(String(b.campaign_type)) ? String(b.campaign_type) : String(existing.campaign_type);
+  await c.env.DB.prepare(
+    `UPDATE lead_campaigns SET
+      name = ?, campaign_type = ?, target_audience = ?, offer_summary = ?, status = ?, daily_cap = ?, notes = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).bind(
+    b.name !== undefined && String(b.name).trim() ? String(b.name).trim().slice(0, 120) : String(existing.name),
+    ctype,
+    b.target_audience !== undefined ? String(b.target_audience).trim().slice(0, 400) : String(existing.target_audience || ''),
+    b.offer_summary !== undefined ? String(b.offer_summary).trim().slice(0, 400) : String(existing.offer_summary || ''),
+    status,
+    b.daily_cap !== undefined ? Math.max(1, Math.min(200, Number(b.daily_cap || 25))) : Number(existing.daily_cap || 25),
+    b.notes !== undefined ? String(b.notes).trim().slice(0, 800) : String(existing.notes || ''),
+    id
+  ).run();
+  return c.json({ ok: true, id });
+});
+
 app.get('/api/leads/summary', async (c) => {
   const campaign = c.req.query('campaign');
-  const where = campaign && campaign !== 'all' ? 'WHERE campaign = ?' : '';
-  const binds = campaign && campaign !== 'all' ? [campaign] : [];
-  const row = await c.env.DB.prepare(`
-    SELECT
-      COUNT(*) as total,
-      SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END) as qualified,
-      SUM(CASE WHEN status = 'qualified' AND contact_email != '' AND mx_valid = 1 THEN 1 ELSE 0 END) as ready_email,
-      SUM(CASE WHEN status = 'qualified' AND contact_email = '' AND contact_form_url != '' THEN 1 ELSE 0 END) as form_only,
-      SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) as sent,
-      SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) as replied,
-      SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) as won
-    FROM leads ${where}
-  `)
-    .bind(...binds)
-    .first();
-  return c.json({ summary: row || {} });
+  const isFiltered = Boolean(campaign && campaign !== 'all');
+  const where = isFiltered ? 'WHERE campaign = ?' : '';
+  const binds = isFiltered ? [campaign] : [];
+
+  const [row, attemptsRow, todayRow, dncBlocksRow, byCampaignRes, recentRes] = await Promise.all([
+    c.env.DB.prepare(`
+      SELECT
+        COUNT(*) as total,
+        SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END) as qualified,
+        SUM(CASE WHEN status = 'qualified' AND contact_email != '' AND mx_valid = 1 THEN 1 ELSE 0 END) as ready_email,
+        SUM(CASE WHEN status = 'qualified' AND contact_email = '' AND contact_form_url != '' THEN 1 ELSE 0 END) as form_only,
+        SUM(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END) as dismissed,
+        SUM(CASE WHEN sent_at IS NOT NULL OR status IN ('sent', 'replied', 'won') THEN 1 ELSE 0 END) as prospects_contacted,
+        SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) as sent,
+        SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) as replied,
+        SUM(CASE WHEN status IN ('replied', 'won') OR (replied_at IS NOT NULL AND status != 'do_not_contact') THEN 1 ELSE 0 END) as responded,
+        SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) as won,
+        SUM(CASE WHEN brevo_status IN ('delivered', 'proxy_opened', 'opened', 'clicked') OR delivered_at IS NOT NULL THEN 1 ELSE 0 END) as delivered,
+        SUM(CASE WHEN brevo_status IN ('proxy_opened', 'opened', 'clicked') OR opened_at IS NOT NULL THEN 1 ELSE 0 END) as opened,
+        SUM(CASE WHEN brevo_status IN ('opened', 'clicked') THEN 1 ELSE 0 END) as direct_opened,
+        SUM(CASE WHEN brevo_status = 'proxy_opened' THEN 1 ELSE 0 END) as proxy_opened,
+        SUM(COALESCE(open_count, 0)) as total_open_events,
+        SUM(CASE WHEN brevo_status = 'clicked' OR clicked_at IS NOT NULL THEN 1 ELSE 0 END) as clicked,
+        SUM(COALESCE(click_count, 0)) as total_click_events,
+        SUM(CASE WHEN brevo_status IN ('hard_bounce', 'soft_bounce', 'invalid', 'blocked', 'error') OR bounced_at IS NOT NULL THEN 1 ELSE 0 END) as bounced_total,
+        SUM(CASE WHEN brevo_status IN ('hard_bounce', 'invalid', 'blocked') OR bounce_type IN ('hard', 'invalid', 'blocked') THEN 1 ELSE 0 END) as hard_bounced,
+        SUM(CASE WHEN brevo_status IN ('soft_bounce', 'deferred', 'error') OR bounce_type IN ('soft', 'deferred', 'error') THEN 1 ELSE 0 END) as soft_bounced,
+        SUM(CASE WHEN status = 'do_not_contact' OR unsubscribed_at IS NOT NULL OR brevo_status IN ('unsubscribed', 'spam') OR EXISTS (SELECT 1 FROM lead_do_not_contact d WHERE (d.root_domain != '' AND LOWER(TRIM(d.root_domain)) = LOWER(TRIM(leads.root_domain))) OR (d.email != '' AND leads.contact_email != '' AND LOWER(TRIM(d.email)) = LOWER(TRIM(leads.contact_email)))) THEN 1 ELSE 0 END) as dnc_total,
+        SUM(CASE WHEN unsubscribe_source = 'link' THEN 1 ELSE 0 END) as unsub_via_link,
+        SUM(CASE WHEN unsubscribe_source = 'reply' THEN 1 ELSE 0 END) as unsub_via_reply,
+        SUM(CASE WHEN unsubscribe_source = 'brevo' OR (unsubscribe_source = '' AND brevo_status IN ('unsubscribed', 'spam')) THEN 1 ELSE 0 END) as unsub_via_brevo,
+        SUM(CASE WHEN status = 'do_not_contact' AND unsubscribe_source IN ('', 'manual') AND brevo_status NOT IN ('unsubscribed', 'spam') THEN 1 ELSE 0 END) as unsub_manual
+      FROM leads ${where}
+    `)
+      .bind(...binds)
+      .first<Record<string, number>>(),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) as cnt, COUNT(DISTINCT LOWER(to_email)) as uniq_emails FROM lead_outreach_attempts WHERE is_test_mode = 0 ${isFiltered ? 'AND campaign = ?' : ''}`
+    )
+      .bind(...binds)
+      .first<{ cnt: number; uniq_emails: number }>()
+      .catch(() => ({ cnt: 0, uniq_emails: 0 })),
+    c.env.DB.prepare("SELECT COUNT(*) as cnt FROM lead_outreach_attempts WHERE is_test_mode = 0 AND date(sent_at) = date('now')")
+      .first<{ cnt: number }>()
+      .catch(() => ({ cnt: 0 })),
+    c.env.DB.prepare('SELECT COALESCE(SUM(blocked_attempts), 0) as blocked_cnt, COUNT(*) as registry_cnt FROM lead_do_not_contact')
+      .first<{ blocked_cnt: number; registry_cnt: number }>()
+      .catch(() => ({ blocked_cnt: 0, registry_cnt: 0 })),
+    c.env.DB.prepare(`
+      SELECT
+        campaign,
+        COUNT(*) as total,
+        SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END) as qualified,
+        SUM(CASE WHEN sent_at IS NOT NULL OR status IN ('sent', 'replied', 'won') THEN 1 ELSE 0 END) as contacted,
+        SUM(COALESCE(outreach_count, CASE WHEN sent_at IS NOT NULL THEN 1 ELSE 0 END)) as messages_sent,
+        SUM(CASE WHEN brevo_status IN ('delivered', 'proxy_opened', 'opened', 'clicked') OR delivered_at IS NOT NULL THEN 1 ELSE 0 END) as delivered,
+        SUM(CASE WHEN brevo_status IN ('proxy_opened', 'opened', 'clicked') OR opened_at IS NOT NULL THEN 1 ELSE 0 END) as opened,
+        SUM(CASE WHEN brevo_status = 'clicked' OR clicked_at IS NOT NULL THEN 1 ELSE 0 END) as clicked,
+        SUM(CASE WHEN status IN ('replied', 'won') OR (replied_at IS NOT NULL AND status != 'do_not_contact') THEN 1 ELSE 0 END) as responded,
+        SUM(CASE WHEN brevo_status IN ('hard_bounce', 'soft_bounce', 'invalid', 'blocked', 'error') OR bounced_at IS NOT NULL THEN 1 ELSE 0 END) as bounced,
+        SUM(CASE WHEN status = 'do_not_contact' OR unsubscribed_at IS NOT NULL OR brevo_status IN ('unsubscribed', 'spam') THEN 1 ELSE 0 END) as dnc,
+        SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) as won
+      FROM leads
+      GROUP BY campaign
+      ORDER BY contacted DESC, total DESC
+    `).all(),
+    c.env.DB.prepare(`
+      SELECT id, campaign, company_name, root_domain, contact_email, status, brevo_status, outreach_count,
+             sent_at, delivered_at, opened_at, clicked_at, bounced_at, bounce_type, bounce_reason,
+             replied_at, reply_snippet, unsubscribed_at, unsubscribe_source, unsubscribe_reason, updated_at
+      FROM leads
+      ${isFiltered ? 'WHERE campaign = ? AND' : 'WHERE'} (sent_at IS NOT NULL OR status IN ('replied', 'won', 'do_not_contact') OR unsubscribed_at IS NOT NULL OR bounced_at IS NOT NULL)
+      ORDER BY COALESCE(replied_at, unsubscribed_at, bounced_at, clicked_at, opened_at, delivered_at, sent_at, updated_at) DESC
+      LIMIT 15
+    `)
+      .bind(...binds)
+      .all()
+      .catch(() => ({ results: [] })),
+  ]);
+
+  const base = row || {};
+  const contacted = Number(base.prospects_contacted || base.sent || 0);
+  const totalMessages = Math.max(Number(attemptsRow?.cnt || 0), contacted);
+  return c.json({
+    summary: {
+      ...base,
+      prospects_contacted: contacted,
+      total_messages_sent: totalMessages,
+      followups_sent: Math.max(0, totalMessages - contacted),
+      unique_emails_contacted: Number(attemptsRow?.uniq_emails || contacted),
+      sent_today: Number(todayRow?.cnt || 0),
+      daily_cap: 25,
+      guardrail_blocks: Number(dncBlocksRow?.blocked_cnt || 0),
+      dnc_registry_count: Number(dncBlocksRow?.registry_cnt || 0),
+    },
+    byCampaign: byCampaignRes?.results || [],
+    recentActivity: recentRes?.results || [],
+  });
 });
 
 app.get('/api/leads', async (c) => {
   const campaign = c.req.query('campaign');
   const status = c.req.query('status');
   const contact = c.req.query('contact');
+  const brevo = c.req.query('brevo');
   const minIssues = Number(c.req.query('min_issues') || 0);
   const clauses: string[] = ['1=1'];
   const binds: unknown[] = [];
@@ -2573,18 +4034,68 @@ app.get('/api/leads', async (c) => {
   } else if (contact === 'form') {
     clauses.push("contact_email = '' AND contact_form_url != ''");
   }
+  if (brevo === 'opened') {
+    clauses.push("(brevo_status IN ('opened', 'proxy_opened', 'clicked') OR opened_at IS NOT NULL)");
+  } else if (brevo === 'clicked') {
+    clauses.push("(brevo_status = 'clicked' OR clicked_at IS NOT NULL)");
+  } else if (brevo === 'delivered_unopened') {
+    clauses.push("(brevo_status = 'delivered' AND opened_at IS NULL)");
+  } else if (brevo === 'bounced') {
+    clauses.push("(brevo_status IN ('hard_bounce', 'soft_bounce', 'blocked', 'invalid', 'error') OR bounced_at IS NOT NULL)");
+  } else if (brevo === 'hard_bounce') {
+    clauses.push("(brevo_status IN ('hard_bounce', 'invalid') OR bounce_type = 'hard')");
+  } else if (brevo === 'unsubscribed') {
+    clauses.push("(status = 'do_not_contact' OR brevo_status IN ('spam', 'unsubscribed') OR unsubscribed_at IS NOT NULL)");
+  } else if (brevo === 'responded') {
+    clauses.push("(status IN ('replied', 'won') OR (replied_at IS NOT NULL AND status != 'do_not_contact'))");
+  }
+
+  const rawLimit = Number(c.req.query('limit') || 250);
+  const safeLimit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(5000, Math.round(rawLimit))) : 250;
 
   const { results } = await c.env.DB.prepare(`
     SELECT * FROM leads
     WHERE ${clauses.join(' AND ')}
     ORDER BY
+      revenue_score DESC,
+      issue_count DESC,
       CASE status WHEN 'qualified' THEN 0 WHEN 'replied' THEN 1 WHEN 'new' THEN 2 WHEN 'sent' THEN 3 WHEN 'won' THEN 4 ELSE 5 END,
-      issue_count DESC, revenue_score DESC, id DESC
-    LIMIT 200
+      id DESC
+    LIMIT ?
   `)
-    .bind(...binds)
+    .bind(...binds, safeLimit)
     .all();
   return c.json({ leads: results });
+});
+
+app.get('/api/leads/scout-state', async (c) => {
+  const [domRes, blkRes, dncRes, formOnlyRes] = await Promise.all([
+    c.env.DB.prepare('SELECT DISTINCT LOWER(TRIM(root_domain)) AS d FROM leads WHERE TRIM(root_domain) != \'\'').all<{ d: string }>(),
+    c.env.DB.prepare('SELECT DISTINCT LOWER(TRIM(root_domain)) AS d FROM lead_blocklist WHERE TRIM(root_domain) != \'\'').all<{ d: string }>(),
+    c.env.DB.prepare('SELECT LOWER(TRIM(email)) AS e, LOWER(TRIM(root_domain)) AS d FROM lead_do_not_contact').all<{ e: string; d: string }>().catch(() => ({ results: [] as Array<{ e: string; d: string }> })),
+    c.env.DB.prepare(
+      `SELECT id, campaign, root_domain, company_name, website_url, city, state, draft_subject, draft_body
+       FROM leads
+       WHERE status = 'qualified' AND TRIM(COALESCE(contact_email, '')) = '' AND TRIM(COALESCE(contact_form_url, '')) != ''
+       ORDER BY revenue_score DESC, issue_count DESC, id ASC
+       LIMIT 25`
+    ).all(),
+  ]);
+
+  const blockDomains = new Set<string>();
+  for (const r of blkRes.results || []) if (r.d) blockDomains.add(r.d);
+  const dncEmails = new Set<string>();
+  for (const r of dncRes.results || []) {
+    if (r.d) blockDomains.add(r.d);
+    if (r.e) dncEmails.add(r.e);
+  }
+
+  return c.json({
+    existingDomains: (domRes.results || []).map((r) => r.d).filter(Boolean),
+    blocklistDomains: Array.from(blockDomains),
+    dncEmails: Array.from(dncEmails),
+    formOnlyQualified: formOnlyRes.results || [],
+  });
 });
 
 app.get('/api/leads/blocklist', async (c) => {
@@ -2609,7 +4120,8 @@ app.post('/api/leads/upsert', async (c) => {
     if (!rootDomain) continue;
 
     const blocked = await c.env.DB.prepare('SELECT root_domain FROM lead_blocklist WHERE root_domain = ?').bind(rootDomain).first();
-    if (blocked) {
+    const dncCheck = await lookupDncGuardrail(c.env.DB, String(item.contact_email || ''), rootDomain);
+    if (blocked || dncCheck.blocked) {
       skippedBlocked++;
       continue;
     }
@@ -2624,16 +4136,25 @@ app.post('/api/leads/upsert', async (c) => {
 
     const issuesJson = typeof item.issues_json === 'string' ? item.issues_json : JSON.stringify(item.issues || []);
     const issueCount = Number(item.issue_count || 0);
-    const hasContact = Boolean(String(item.contact_email || '').trim() || String(item.contact_form_url || '').trim());
+    const contactEmailStr = String(item.contact_email || '').trim();
+    const emailKind = classifyLeadEmailKind(contactEmailStr);
+    const hasContact = Boolean(contactEmailStr || String(item.contact_form_url || '').trim());
     const computedStatus = String(item.status || (issueCount > 0 && hasContact ? 'qualified' : 'new'));
+    const computedPoolStatus =
+      ['sent', 'replied', 'won', 'do_not_contact'].includes(computedStatus)
+        ? 'bdg_protected'
+        : issueCount > 0
+          ? 'bdg_first_look'
+          : 'partner_pool';
 
     if (!existing) {
       await c.env.DB.prepare(`
         INSERT INTO leads (
           campaign, root_domain, company_name, website_url, city, state, country, geo_ring, category, source,
           issues_json, issue_count, has_ssl_issue, has_mobile_issue, stale_copyright_year, broken_links_count,
-          ttfb_ms, revenue_score, contact_email, contact_form_url, mx_valid, draft_subject, draft_body, status, audited_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+          ttfb_ms, revenue_score, contact_email, contact_form_url, mx_valid, draft_subject, draft_body, status,
+          pool_status, bdg_first_look_until, email_kind, audited_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+21 days'), ?, datetime('now'))
       `)
         .bind(
           campaign,
@@ -2654,12 +4175,14 @@ app.post('/api/leads/upsert', async (c) => {
           Number(item.broken_links_count || 0),
           item.ttfb_ms ? Number(item.ttfb_ms) : null,
           Number(item.revenue_score || 50),
-          String(item.contact_email || ''),
+          contactEmailStr,
           String(item.contact_form_url || ''),
           item.mx_valid ? 1 : 0,
           String(item.draft_subject || ''),
           String(item.draft_body || ''),
-          computedStatus
+          computedStatus,
+          computedPoolStatus,
+          emailKind
         )
         .run();
       inserted++;
@@ -2673,6 +4196,7 @@ app.post('/api/leads/upsert', async (c) => {
           contact_form_url = COALESCE(NULLIF(?, ''), contact_form_url),
           mx_valid = ?, draft_subject = COALESCE(NULLIF(?, ''), draft_subject),
           draft_body = COALESCE(NULLIF(?, ''), draft_body),
+          email_kind = CASE WHEN ? != '' THEN ? ELSE email_kind END,
           status = ?, audited_at = datetime('now'), updated_at = datetime('now')
         WHERE id = ?
       `)
@@ -2686,11 +4210,13 @@ app.post('/api/leads/upsert', async (c) => {
           Number(item.broken_links_count || 0),
           item.ttfb_ms ? Number(item.ttfb_ms) : null,
           Number(item.revenue_score || 50),
-          String(item.contact_email || ''),
+          contactEmailStr,
           String(item.contact_form_url || ''),
           item.mx_valid ? 1 : 0,
           String(item.draft_subject || ''),
           String(item.draft_body || ''),
+          emailKind,
+          emailKind,
           computedStatus,
           existing.id
         )
@@ -2704,37 +4230,179 @@ app.post('/api/leads/upsert', async (c) => {
 app.patch('/api/leads/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const body = await c.req.json<Record<string, unknown>>();
-  const lead = await c.env.DB.prepare('SELECT id, root_domain FROM leads WHERE id = ?').bind(id).first<{ id: number; root_domain: string }>();
+  const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first<Record<string, unknown>>();
   if (!lead) return c.json({ error: 'Lead not found' }, 404);
 
   const allowedStatuses = ['new', 'qualified', 'approved', 'sent', 'replied', 'won', 'dismissed', 'do_not_contact'];
   const status = body.status ? String(body.status) : null;
   if (status && !allowedStatuses.includes(status)) return c.json({ error: 'Invalid lead status' }, 400);
 
+  const allowedBrevoStatuses = ['', 'sent', 'delivered', 'proxy_opened', 'opened', 'clicked', 'soft_bounce', 'hard_bounce', 'blocked', 'invalid', 'deferred', 'spam', 'unsubscribed', 'error'];
+  const nextBrevoStatus = body.brevo_status !== undefined ? String(body.brevo_status).trim() : String(lead.brevo_status || '');
+  if (!allowedBrevoStatuses.includes(nextBrevoStatus)) {
+    return c.json({ error: 'Invalid Brevo status' }, 400);
+  }
+
+  const normOptTs = (v: unknown, cur: unknown): string | null => {
+    if (v === undefined) return cur ? String(cur) : null;
+    const s = String(v ?? '').trim();
+    return s ? s.replace('T', ' ') : null;
+  };
+
+  const nextDeliveredAt = normOptTs(body.delivered_at, lead.delivered_at);
+  const nextOpenedAt = normOptTs(body.opened_at, lead.opened_at);
+  const nextClickedAt = normOptTs(body.clicked_at, lead.clicked_at);
+  const nextBouncedAt = normOptTs(body.bounced_at, lead.bounced_at);
+  const nextUnsubAt = normOptTs(body.unsubscribed_at, lead.unsubscribed_at);
+  const nextBounceType = body.bounce_type !== undefined ? String(body.bounce_type ?? '').trim() : String(lead.bounce_type || '');
+  const nextBounceReason = body.bounce_reason !== undefined ? String(body.bounce_reason ?? '').trim() : String(lead.bounce_reason || '');
+
+  const nextMxValid = body.mx_valid !== undefined ? (body.mx_valid ? 1 : 0) : null;
+  const nextEmailVal = body.contact_email !== undefined ? String(body.contact_email).trim() : null;
+  const nextEmailKind = nextEmailVal !== null ? classifyLeadEmailKind(nextEmailVal) : null;
+  let nextPoolStatus: string | null = null;
+  if (body.pool_status !== undefined && ['bdg_first_look', 'partner_pool', 'bdg_protected'].includes(String(body.pool_status))) {
+    nextPoolStatus = String(body.pool_status);
+  } else if (status && ['sent', 'replied', 'won', 'do_not_contact'].includes(status)) {
+    nextPoolStatus = 'bdg_protected';
+  } else if (status === 'dismissed') {
+    nextPoolStatus = 'partner_pool';
+  }
+
   await c.env.DB.prepare(`
     UPDATE leads SET
       status = COALESCE(?, status),
+      pool_status = COALESCE(?, pool_status),
       contact_email = COALESCE(?, contact_email),
+      email_kind = COALESCE(?, email_kind),
+      mx_valid = COALESCE(?, mx_valid),
       draft_subject = COALESCE(?, draft_subject),
       draft_body = COALESCE(?, draft_body),
+      brevo_status = ?,
+      delivered_at = ?,
+      opened_at = ?,
+      clicked_at = ?,
+      bounced_at = ?,
+      bounce_type = ?,
+      bounce_reason = ?,
+      unsubscribed_at = ?,
       updated_at = datetime('now')
     WHERE id = ?
   `)
     .bind(
       status,
-      body.contact_email !== undefined ? String(body.contact_email) : null,
+      nextPoolStatus,
+      nextEmailVal,
+      nextEmailKind,
+      nextMxValid,
       body.draft_subject !== undefined ? String(body.draft_subject) : null,
       body.draft_body !== undefined ? String(body.draft_body) : null,
+      nextBrevoStatus,
+      nextDeliveredAt,
+      nextOpenedAt,
+      nextClickedAt,
+      nextBouncedAt,
+      nextBounceType,
+      nextBounceReason,
+      nextUnsubAt,
       id
     )
     .run();
 
-  if (status === 'do_not_contact') {
-    await c.env.DB.prepare("INSERT OR IGNORE INTO lead_blocklist (root_domain, reason) VALUES (?, 'do_not_contact')")
-      .bind(lead.root_domain)
-      .run();
+  if (status === 'do_not_contact' || nextBrevoStatus === 'spam' || nextBrevoStatus === 'unsubscribed') {
+    await recordLeadOptOut(c.env.DB, {
+      leadId: id,
+      email: String(body.contact_email ?? lead.contact_email ?? ''),
+      rootDomain: String(lead.root_domain || ''),
+      source: nextBrevoStatus === 'spam' || nextBrevoStatus === 'unsubscribed' ? 'brevo' : 'manual',
+      reason: nextBounceReason || 'Marked Do Not Contact in Cakeboot',
+    });
+  } else if (status === 'replied') {
+    await c.env.DB.prepare("UPDATE leads SET replied_at = COALESCE(replied_at, datetime('now')) WHERE id = ?").bind(id).run();
   }
-  return c.json({ ok: true, id, status });
+  return c.json({ ok: true, id, status: status || lead.status, brevo_status: nextBrevoStatus });
+});
+
+app.get('/api/leads/:id/outreach-history', async (c) => {
+  const id = Number(c.req.param('id'));
+  const lead = await c.env.DB.prepare('SELECT id, root_domain, contact_email, status, outreach_count FROM leads WHERE id = ?')
+    .bind(id)
+    .first<{ id: number; root_domain: string; contact_email: string; status: string; outreach_count?: number }>();
+  if (!lead) return c.json({ error: 'Lead not found' }, 404);
+
+  const queryEmail = String(c.req.query('email') ?? lead.contact_email ?? '')
+    .trim()
+    .toLowerCase();
+  const dnc = await lookupDncGuardrail(c.env.DB, queryEmail, lead.root_domain, id);
+
+  let totalAttempts = 0;
+  let recentAttempts: Array<Record<string, unknown>> = [];
+  try {
+    if (queryEmail) {
+      const [cntRow, listRes] = await Promise.all([
+        c.env.DB.prepare(
+          'SELECT COUNT(*) as cnt FROM lead_outreach_attempts WHERE is_test_mode = 0 AND LOWER(TRIM(to_email)) = ?'
+        )
+          .bind(queryEmail)
+          .first<{ cnt: number }>(),
+        c.env.DB.prepare(
+          `SELECT id, lead_id, campaign, root_domain, to_email, from_email, subject, brevo_message_id,
+                  delivery_status, status_detail, sent_at, status_updated_at
+           FROM lead_outreach_attempts
+           WHERE is_test_mode = 0 AND LOWER(TRIM(to_email)) = ?
+           ORDER BY sent_at DESC, id DESC
+           LIMIT 5`
+        )
+          .bind(queryEmail)
+          .all<Record<string, unknown>>(),
+      ]);
+      totalAttempts = Number(cntRow?.cnt || 0);
+      recentAttempts = listRes.results || [];
+    } else {
+      const [cntRow, listRes] = await Promise.all([
+        c.env.DB.prepare('SELECT COUNT(*) as cnt FROM lead_outreach_attempts WHERE is_test_mode = 0 AND lead_id = ?')
+          .bind(id)
+          .first<{ cnt: number }>(),
+        c.env.DB.prepare(
+          `SELECT id, lead_id, campaign, root_domain, to_email, from_email, subject, brevo_message_id,
+                  delivery_status, status_detail, sent_at, status_updated_at
+           FROM lead_outreach_attempts
+           WHERE is_test_mode = 0 AND lead_id = ?
+           ORDER BY sent_at DESC, id DESC
+           LIMIT 5`
+        )
+          .bind(id)
+          .all<Record<string, unknown>>(),
+      ]);
+      totalAttempts = Number(cntRow?.cnt || 0);
+      recentAttempts = listRes.results || [];
+    }
+  } catch {
+    totalAttempts = Number(lead.outreach_count || 0);
+  }
+
+  return c.json({
+    leadId: id,
+    email: queryEmail,
+    rootDomain: lead.root_domain,
+    totalAttempts,
+    recentAttempts,
+    dncGuardrail: dnc,
+  });
+});
+
+app.get('/api/leads/:id/events', async (c) => {
+  const id = Number(c.req.param('id'));
+  try {
+    const { results } = await c.env.DB.prepare(
+      'SELECT id, event_type, event_at, email, message_id, reason, link, source FROM brevo_events WHERE lead_id = ? ORDER BY event_at DESC, id DESC LIMIT 30'
+    )
+      .bind(id)
+      .all();
+    return c.json({ events: results || [] });
+  } catch {
+    return c.json({ events: [] });
+  }
 });
 
 app.delete('/api/leads/:id', async (c) => {
@@ -2743,47 +4411,111 @@ app.delete('/api/leads/:id', async (c) => {
   return c.json({ ok: true, id });
 });
 
-app.post('/api/leads/:id/send', async (c) => {
-  const id = Number(c.req.param('id'));
-  const apiKey = c.env.BREVO_API_KEY?.trim();
-  if (!apiKey) return c.json({ error: 'BREVO_API_KEY secret is not configured.' }, 400);
+async function countLiveOutreachSentToday(db: D1Database): Promise<number> {
+  const sentToday = await db
+    .prepare("SELECT COUNT(*) as cnt FROM lead_outreach_attempts WHERE is_test_mode = 0 AND date(sent_at) = date('now')")
+    .first<{ cnt: number }>()
+    .catch(() =>
+      db.prepare("SELECT COUNT(*) as cnt FROM leads WHERE status = 'sent' AND date(sent_at) = date('now')").first<{ cnt: number }>()
+    );
+  return sentToday?.cnt ?? 0;
+}
 
-  const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first<Record<string, unknown>>();
-  if (!lead) return c.json({ error: 'Lead not found' }, 404);
-  if (lead.status === 'do_not_contact') return c.json({ error: 'Lead is on Do Not Contact list.' }, 400);
+async function getAutoSendReadyCount(db: D1Database, campaign: string): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM leads
+       WHERE campaign = ?
+         AND status = 'qualified'
+         AND COALESCE(outreach_count, 0) = 0
+         AND COALESCE(contact_email, '') != ''
+         AND COALESCE(mx_valid, 0) = 1
+         AND COALESCE(TRIM(draft_body), '') != ''
+         AND NOT EXISTS (
+           SELECT 1 FROM lead_do_not_contact d
+           WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+              OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+         )`
+    )
+    .bind(campaign)
+    .first<{ cnt: number }>();
+  return row?.cnt ?? 0;
+}
 
-  const body = await c.req.json<{ to_email?: string; subject?: string; message?: string; test_mode?: boolean }>();
-  const isStaging = c.env.STAGING_MODE === 'true';
-  const isTestMode = isStaging ? true : Boolean(body.test_mode);
-  const testEmail = c.env.STAGING_TEST_EMAIL || 'test@example.com';
-  const targetEmail = (body.to_email || String(lead.contact_email || '')).trim();
-  if (!isTestMode && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-    return c.json({ error: 'A valid recipient email address is required.' }, 400);
+async function sendLeadOutreachEmail(
+  env: AppEnv,
+  reqUrl: string,
+  lead: Record<string, unknown>,
+  opts: {
+    toEmail?: string;
+    subject?: string;
+    message?: string;
+    testMode: boolean;
+    enforceDailyCap?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  status?: number;
+  error?: string;
+  sentTo?: string;
+  fromEmail?: string;
+  messageId?: string;
+  testMode?: boolean;
+  unsubscribeUrl?: string;
+  rateLimited?: boolean;
+}> {
+  const id = Number(lead.id);
+  const apiKey = env.BREVO_API_KEY?.trim();
+  if (!apiKey) return { ok: false, status: 400, error: 'BREVO_API_KEY secret is not configured.' };
+
+  const cs = await getCompanySettings(env.DB, env);
+  const targetEmail = (opts.toEmail || String(lead.contact_email || '')).trim().toLowerCase();
+  const testEmail = env.STAGING_TEST_EMAIL || 'test@example.com';
+
+  if (!opts.testMode && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+    return { ok: false, status: 400, error: 'A valid recipient email address is required.' };
   }
 
-  // Enforce safe daily outreach cap (max 25 live outreach emails/day) to protect domain reputation
-  if (!isTestMode) {
-    const sentToday = await c.env.DB.prepare("SELECT COUNT(*) as cnt FROM leads WHERE status = 'sent' AND date(sent_at) = date('now')")
-      .first<{ cnt: number }>();
-    if ((sentToday?.cnt ?? 0) >= 25) {
-      return c.json({ error: 'Daily safe outreach cap (25/day) reached. Try again tomorrow.' }, 429);
+  // Only enforce manual cap if configured > 0 (0 = no manual cap)
+  if (!opts.testMode && opts.enforceDailyCap && cs.outreach_daily_cap > 0) {
+    const sentToday = await countLiveOutreachSentToday(env.DB);
+    if (sentToday >= cs.outreach_daily_cap) {
+      return {
+        ok: false,
+        status: 429,
+        rateLimited: true,
+        error: `Daily outreach cap (${cs.outreach_daily_cap}/day) reached. Adjust it in Settings or Leads & Outreach.`,
+      };
     }
   }
 
-  const fromEmail = c.env.OUTREACH_SENDER_EMAIL || c.env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
-  const fromName = c.env.SENDER_NAME || 'Bootstrap Digital Group';
-  let subject = (body.subject || String(lead.draft_subject || `Quick fix for ${lead.root_domain}`)).trim();
-  if (isTestMode && !subject.toUpperCase().includes('[TEST]')) subject = `[TEST] ${subject}`;
-
-  const plainBody = (body.message || String(lead.draft_body || '')).trim();
-  if (!plainBody) return c.json({ error: 'Email body cannot be empty.' }, 400);
-
-  let htmlContent = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.55;color:#1e293b;">${escapeHtml(plainBody).replace(/\n/g, '<br>')}</div>`;
-  if (isTestMode) {
-    htmlContent = `<p style="background:#fef3c7;border:1px solid #f59e0b;padding:8px 12px;color:#92400e;font-size:12px;"><strong>OUTREACH TEST MODE</strong> — Intended To: ${escapeHtml(targetEmail || '(none)')} (${escapeHtml(String(lead.root_domain))})</p>${htmlContent}`;
+  // Ensure persistent per-lead unsubscribe token
+  let unsubToken = String(lead.unsubscribe_token || '').trim();
+  if (!unsubToken) {
+    unsubToken = generateUrlSafeToken(20);
+    await env.DB.prepare('UPDATE leads SET unsubscribe_token = ? WHERE id = ?').bind(unsubToken, id).run();
   }
+  const baseUrl = getAppBaseUrl(env, reqUrl);
+  const unsubscribeUrl = `${baseUrl}/unsubscribe/${encodeURIComponent(unsubToken)}`;
 
-  const sendTo = isTestMode ? testEmail : targetEmail;
+  const fromEmail = env.OUTREACH_SENDER_EMAIL || env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = env.SENDER_NAME || cs.company_name || 'Bootstrap Digital Group';
+  let subject = (opts.subject || String(lead.draft_subject || `Quick note on ${lead.root_domain}`)).trim();
+  if (opts.testMode && !subject.toUpperCase().includes('[TEST]')) subject = `[TEST] ${subject}`;
+
+  const plainBody = (opts.message || String(lead.draft_body || '')).trim();
+  if (!plainBody) return { ok: false, status: 400, error: 'Email body cannot be empty.' };
+
+  const formatted = formatOutreachEmailWithUnsubscribe({
+    plainBody,
+    unsubscribeUrl,
+    companyName: cs.company_name,
+    isTestMode: opts.testMode,
+    intendedEmail: targetEmail,
+    rootDomain: String(lead.root_domain || ''),
+  });
+
+  const sendTo = opts.testMode ? testEmail : targetEmail;
   const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -2792,22 +4524,835 @@ app.post('/api/leads/:id/send', async (c) => {
       replyTo: { email: fromEmail, name: fromName },
       to: [{ email: sendTo }],
       subject,
-      htmlContent,
-      textContent: plainBody,
-      tags: isTestMode ? ['bdg-lead', 'staging-test', String(lead.campaign)] : ['bdg-lead', String(lead.campaign)],
+      htmlContent: formatted.htmlContent,
+      textContent: formatted.textContent,
+      headers: {
+        'List-Unsubscribe': `<${unsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      },
+      tags: opts.testMode ? ['bdg-lead', 'staging-test', String(lead.campaign)] : ['bdg-lead', String(lead.campaign)],
     }),
   });
   const respData = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
-  if (!resp.ok) return c.json({ error: respData.message || `Brevo returned HTTP ${resp.status}` }, 502);
+  if (!resp.ok) {
+    return {
+      ok: false,
+      status: resp.status === 429 ? 429 : 502,
+      rateLimited: resp.status === 429,
+      error: respData.message || `Brevo returned HTTP ${resp.status}`,
+    };
+  }
 
-  if (!isTestMode) {
-    await c.env.DB.prepare(
-      `UPDATE leads SET status = 'sent', sent_at = datetime('now'), sent_from = ?, brevo_message_id = ?, draft_subject = ?, draft_body = ?, contact_email = ?, updated_at = datetime('now') WHERE id = ?`
+  await env.DB.prepare(
+    `INSERT INTO lead_outreach_attempts (
+      lead_id, campaign, root_domain, to_email, from_email, subject, brevo_message_id, is_test_mode, delivery_status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sent')`
+  )
+    .bind(
+      id,
+      String(lead.campaign || 'bdg-local'),
+      String(lead.root_domain || ''),
+      targetEmail || sendTo,
+      fromEmail,
+      subject,
+      respData.messageId || '',
+      opts.testMode ? 1 : 0
+    )
+    .run();
+
+  if (!opts.testMode) {
+    await env.DB.prepare(
+      `UPDATE leads SET
+        status = CASE WHEN status IN ('replied', 'won') THEN status ELSE 'sent' END,
+        pool_status = 'bdg_protected',
+        sent_at = datetime('now'),
+        sent_from = ?,
+        brevo_message_id = ?,
+        outreach_count = COALESCE(outreach_count, 0) + 1,
+        brevo_status = 'sent',
+        brevo_last_event = 'sent',
+        brevo_last_event_at = datetime('now'),
+        draft_subject = ?,
+        draft_body = ?,
+        contact_email = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
     )
       .bind(fromEmail, respData.messageId || '', subject, plainBody, targetEmail, id)
       .run();
   }
-  return c.json({ ok: true, sentTo: sendTo, fromEmail, messageId: respData.messageId || '', testMode: isTestMode });
+
+  return {
+    ok: true,
+    sentTo: sendTo,
+    fromEmail,
+    messageId: respData.messageId || '',
+    testMode: opts.testMode,
+    unsubscribeUrl,
+  };
+}
+
+async function runAutoSendBatch(
+  env: AppEnv,
+  opts: { maxToSend?: number; reqUrl?: string; ignoreEnabledFlag?: boolean } = {}
+): Promise<{
+  skipped?: boolean;
+  reason?: string;
+  campaign: string;
+  dailyCap: number;
+  sentTodayBefore: number;
+  sentNow: number;
+  sentTodayAfter: number;
+  sentLeads: Array<{ id: number; root_domain: string; email: string; messageId: string }>;
+  errors: Array<{ id: number; root_domain: string; error: string }>;
+}> {
+  const cs = await getCompanySettings(env.DB, env);
+  const campaign = cs.outreach_auto_send_campaign || 'bdg-local';
+  const dailyCap = cs.outreach_auto_send_daily_cap;
+
+  if (env.STAGING_MODE === 'true') {
+    return {
+      skipped: true,
+      reason: 'staging_mode',
+      campaign,
+      dailyCap,
+      sentTodayBefore: 0,
+      sentNow: 0,
+      sentTodayAfter: 0,
+      sentLeads: [],
+      errors: [],
+    };
+  }
+  if (!env.BREVO_API_KEY?.trim()) {
+    return {
+      skipped: true,
+      reason: 'missing_brevo_key',
+      campaign,
+      dailyCap,
+      sentTodayBefore: 0,
+      sentNow: 0,
+      sentTodayAfter: 0,
+      sentLeads: [],
+      errors: [],
+    };
+  }
+  if (!opts.ignoreEnabledFlag && !cs.outreach_auto_send_enabled) {
+    const sentTodayBefore = await countLiveOutreachSentToday(env.DB);
+    return {
+      skipped: true,
+      reason: 'disabled',
+      campaign,
+      dailyCap,
+      sentTodayBefore,
+      sentNow: 0,
+      sentTodayAfter: sentTodayBefore,
+      sentLeads: [],
+      errors: [],
+    };
+  }
+
+  const sentTodayBefore = await countLiveOutreachSentToday(env.DB);
+  const remaining = Math.max(0, dailyCap - sentTodayBefore);
+  if (remaining <= 0) {
+    return {
+      skipped: true,
+      reason: 'daily_cap_reached',
+      campaign,
+      dailyCap,
+      sentTodayBefore,
+      sentNow: 0,
+      sentTodayAfter: sentTodayBefore,
+      sentLeads: [],
+      errors: [],
+    };
+  }
+
+  const limit = Math.max(1, Math.min(5, remaining, Math.round(Number(opts.maxToSend ?? 2))));
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM leads
+     WHERE campaign = ?
+       AND status = 'qualified'
+       AND COALESCE(outreach_count, 0) = 0
+       AND COALESCE(contact_email, '') != ''
+       AND COALESCE(mx_valid, 0) = 1
+       AND COALESCE(TRIM(draft_body), '') != ''
+       AND NOT EXISTS (
+         SELECT 1 FROM lead_do_not_contact d
+         WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+            OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+       )
+     ORDER BY revenue_score DESC, issue_count DESC, id ASC
+     LIMIT ?`
+  )
+    .bind(campaign, limit)
+    .all<Record<string, unknown>>();
+
+  const candidates = results || [];
+  const sentLeads: Array<{ id: number; root_domain: string; email: string; messageId: string }> = [];
+  const errors: Array<{ id: number; root_domain: string; error: string }> = [];
+  const reqUrl = opts.reqUrl || env.APP_BASE_URL || 'https://cakeboot.bootstrapdigitalgroup.com';
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) await sleepMs(1500);
+    const lead = candidates[i];
+    const id = Number(lead.id);
+    const email = String(lead.contact_email || '').trim().toLowerCase();
+    const rootDomain = String(lead.root_domain || '');
+
+    // Double-check DNC guardrail before sending
+    const dnc = await lookupDncGuardrail(env.DB, email, rootDomain, id);
+    if (dnc.blocked) continue;
+
+    const res = await sendLeadOutreachEmail(env, reqUrl, lead, {
+      toEmail: email,
+      testMode: false,
+      enforceDailyCap: false, // auto-send enforces its own dailyCap above
+    });
+    if (res.ok) {
+      sentLeads.push({ id, root_domain: rootDomain, email, messageId: res.messageId || '' });
+    } else {
+      errors.push({ id, root_domain: rootDomain, error: res.error || 'Unknown error' });
+      if (res.rateLimited) break;
+    }
+  }
+
+  return {
+    campaign,
+    dailyCap,
+    sentTodayBefore,
+    sentNow: sentLeads.length,
+    sentTodayAfter: sentTodayBefore + sentLeads.length,
+    sentLeads,
+    errors,
+  };
+}
+
+app.get('/api/leads/auto-send', async (c) => {
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const campaign = cs.outreach_auto_send_campaign || 'bdg-local';
+  const [sentToday, readyCount] = await Promise.all([
+    countLiveOutreachSentToday(c.env.DB),
+    getAutoSendReadyCount(c.env.DB, campaign),
+  ]);
+  return c.json({
+    enabled: cs.outreach_auto_send_enabled,
+    dailyCap: cs.outreach_auto_send_daily_cap,
+    manualDailyCap: cs.outreach_daily_cap,
+    campaign,
+    sentToday,
+    remainingToday: Math.max(0, cs.outreach_auto_send_daily_cap - sentToday),
+    readyCount,
+    stagingMode: c.env.STAGING_MODE === 'true',
+  });
+});
+
+app.patch('/api/leads/auto-send', async (c) => {
+  const b = await c.req.json<{ enabled?: boolean; dailyCap?: number; campaign?: string }>().catch(() => ({} as { enabled?: boolean; dailyCap?: number; campaign?: string }));
+  const enabledVal = b.enabled !== undefined ? (b.enabled ? 1 : 0) : null;
+  const dailyCapVal = b.dailyCap !== undefined ? Math.max(1, Math.min(300, Math.round(Number(b.dailyCap)))) : null;
+  const campaignVal = b.campaign !== undefined && String(b.campaign).trim() ? String(b.campaign).trim() : null;
+
+  await c.env.DB.prepare(
+    `UPDATE company_settings SET
+      outreach_auto_send_enabled = COALESCE(?, outreach_auto_send_enabled),
+      outreach_auto_send_daily_cap = COALESCE(?, outreach_auto_send_daily_cap),
+      outreach_auto_send_campaign = COALESCE(?, outreach_auto_send_campaign),
+      updated_at = datetime('now')
+     WHERE id = 1`
+  )
+    .bind(enabledVal, dailyCapVal, campaignVal)
+    .run();
+
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const [sentToday, readyCount] = await Promise.all([
+    countLiveOutreachSentToday(c.env.DB),
+    getAutoSendReadyCount(c.env.DB, cs.outreach_auto_send_campaign),
+  ]);
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: 'outreach.auto_send.update',
+    target: `enabled=${cs.outreach_auto_send_enabled},cap=${cs.outreach_auto_send_daily_cap},campaign=${cs.outreach_auto_send_campaign}`,
+  });
+  return c.json({
+    ok: true,
+    enabled: cs.outreach_auto_send_enabled,
+    dailyCap: cs.outreach_auto_send_daily_cap,
+    campaign: cs.outreach_auto_send_campaign,
+    sentToday,
+    remainingToday: Math.max(0, cs.outreach_auto_send_daily_cap - sentToday),
+    readyCount,
+  });
+});
+
+app.post('/api/leads/auto-send/run', async (c) => {
+  const b = await c.req.json<{ maxToSend?: number }>().catch(() => ({} as { maxToSend?: number }));
+  const result = await runAutoSendBatch(c.env, {
+    maxToSend: b.maxToSend ?? 1,
+    reqUrl: c.req.url,
+    ignoreEnabledFlag: true,
+  });
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: 'outreach.auto_send.run',
+    target: `sent=${result.sentNow},campaign=${result.campaign}`,
+  });
+  return c.json({ ok: result.errors.length === 0 || result.sentNow > 0, ...result });
+});
+
+app.post('/api/leads/:id/send', async (c) => {
+  const id = Number(c.req.param('id'));
+  const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!lead) return c.json({ error: 'Lead not found' }, 404);
+
+  const body = await c.req.json<{ to_email?: string; subject?: string; message?: string; test_mode?: boolean }>();
+  const isStaging = c.env.STAGING_MODE === 'true';
+  const isTestMode = isStaging ? true : Boolean(body.test_mode);
+  const targetEmail = (body.to_email || String(lead.contact_email || '')).trim().toLowerCase();
+
+  // Enforce Do-Not-Contact / Unsubscribe Guardrail across email, domain, and lead record
+  const dnc = await lookupDncGuardrail(c.env.DB, targetEmail, String(lead.root_domain || ''), id);
+  if (dnc.blocked && !isTestMode) {
+    const ctx = await resolveRequestRole(c.req.raw, c.env);
+    await recordBlockedContactAttemptAndNotify(c.env, c.req.raw, {
+      leadId: id,
+      companyName: String(lead.company_name || lead.root_domain || ''),
+      targetEmail,
+      rootDomain: String(lead.root_domain || ''),
+      actor: ctx.username,
+      role: ctx.actualRole,
+      dnc,
+    });
+    return c.json(
+      {
+        error: `GUARDRAIL BLOCKED: ${targetEmail || lead.root_domain} requested no contact (${dnc.source || 'DNC'} on ${dnc.optedOutAt || 'record'}${dnc.reason ? ` — "${dnc.reason}"` : ''}). Live email was blocked and logged.`,
+        guardrailBlocked: true,
+        dnc,
+      },
+      409
+    );
+  }
+
+  const res = await sendLeadOutreachEmail(c.env, c.req.url, lead, {
+    toEmail: body.to_email,
+    subject: body.subject,
+    message: body.message,
+    testMode: isTestMode,
+    enforceDailyCap: true,
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error || 'Failed to send email' }, (res.status || 502) as 400 | 429 | 502);
+  }
+  return c.json({
+    ok: true,
+    sentTo: res.sentTo,
+    fromEmail: res.fromEmail,
+    messageId: res.messageId,
+    testMode: res.testMode,
+    unsubscribeUrl: res.unsubscribeUrl,
+    guardrailWarning: dnc.blocked ? dnc : null,
+  });
+});
+
+// === Brevo Transactional Signal Sync & Real-Time Webhook Ingestion ===
+type NormalizedBrevoEventType =
+  | 'sent'
+  | 'delivered'
+  | 'proxy_opened'
+  | 'opened'
+  | 'clicked'
+  | 'soft_bounce'
+  | 'hard_bounce'
+  | 'blocked'
+  | 'invalid'
+  | 'deferred'
+  | 'error'
+  | 'spam'
+  | 'unsubscribed';
+
+function normalizeBrevoMsgId(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^<|>$/g, '')
+    .trim();
+}
+
+function normalizeBrevoEventType(raw: unknown): NormalizedBrevoEventType | null {
+  const k = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  switch (k) {
+    case 'request':
+    case 'requests':
+    case 'sent':
+      return 'sent';
+    case 'delivered':
+      return 'delivered';
+    case 'opened':
+    case 'open':
+    case 'opens':
+    case 'uniqueopened':
+    case 'firstopening':
+      return 'opened';
+    case 'proxyopen':
+    case 'uniqueproxyopen':
+    case 'loadedbyproxy':
+      return 'proxy_opened';
+    case 'click':
+    case 'clicks':
+    case 'clicked':
+    case 'uniqueclick':
+      return 'clicked';
+    case 'hardbounce':
+    case 'hardbounces':
+      return 'hard_bounce';
+    case 'softbounce':
+    case 'softbounces':
+    case 'bounce':
+    case 'bounces':
+      return 'soft_bounce';
+    case 'blocked':
+      return 'blocked';
+    case 'invalid':
+    case 'invalidemail':
+      return 'invalid';
+    case 'deferred':
+      return 'deferred';
+    case 'error':
+      return 'error';
+    case 'spam':
+    case 'complaint':
+    case 'complaints':
+      return 'spam';
+    case 'unsubscribed':
+    case 'unsubscribe':
+      return 'unsubscribed';
+    default:
+      return null;
+  }
+}
+
+function normalizeBrevoTimestamp(ev: Record<string, unknown>): string {
+  const epochRaw = ev.ts_event ?? ev.ts_epoch;
+  if (epochRaw !== undefined && epochRaw !== null && epochRaw !== '') {
+    const num = Number(epochRaw);
+    if (Number.isFinite(num) && num > 1_000_000_000) {
+      const ms = num > 10_000_000_000 ? num : num * 1000;
+      return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+    }
+  }
+  const dateStr = String(ev.date || '').trim();
+  if (dateStr) {
+    if (dateStr.includes('T') || /[+-]\d{2}:?\d{2}$|Z$/i.test(dateStr)) {
+      const parsed = Date.parse(dateStr);
+      if (!Number.isNaN(parsed)) {
+        return new Date(parsed).toISOString().slice(0, 19).replace('T', ' ');
+      }
+    }
+    const plainMatch = dateStr.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)/);
+    if (plainMatch) {
+      const t = plainMatch[2].length === 5 ? `${plainMatch[2]}:00` : plainMatch[2];
+      return `${plainMatch[1]} ${t}`;
+    }
+  }
+  const fallbackEpoch = Number(ev.ts || 0);
+  if (Number.isFinite(fallbackEpoch) && fallbackEpoch > 1_000_000_000) {
+    const ms = fallbackEpoch > 10_000_000_000 ? fallbackEpoch : fallbackEpoch * 1000;
+    return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+  }
+  return new Date().toISOString().slice(0, 19).replace('T', ' ');
+}
+
+async function recomputeLeadBrevoSignals(db: D1Database, leadId: number): Promise<void> {
+  const lead = await db
+    .prepare('SELECT id, root_domain, status FROM leads WHERE id = ?')
+    .bind(leadId)
+    .first<{ id: number; root_domain: string; status: string }>();
+  if (!lead) return;
+
+  const { results: rows } = await db
+    .prepare('SELECT event_type, event_at, reason FROM brevo_events WHERE lead_id = ? ORDER BY event_at ASC, id ASC')
+    .bind(leadId)
+    .all<{ event_type: string; event_at: string; reason: string }>();
+  if (!rows || rows.length === 0) return;
+
+  let hasSent = false;
+  let deliveredAt: string | null = null;
+  let openedAt: string | null = null;
+  let lastOpenedAt: string | null = null;
+  let openCount = 0;
+  let hasDirectOpen = false;
+  let hasProxyOpen = false;
+  let clickedAt: string | null = null;
+  let clickCount = 0;
+  let bouncedAt: string | null = null;
+  let bounceType = '';
+  let bounceReason = '';
+  let bounceRank = 0;
+  let unsubscribedAt: string | null = null;
+  let hasSpam = false;
+  let hasUnsub = false;
+
+  const failureRank: Record<string, { rank: number; type: string }> = {
+    hard_bounce: { rank: 6, type: 'hard' },
+    invalid: { rank: 5, type: 'invalid' },
+    blocked: { rank: 4, type: 'blocked' },
+    error: { rank: 3, type: 'error' },
+    soft_bounce: { rank: 2, type: 'soft' },
+    deferred: { rank: 1, type: 'deferred' },
+  };
+
+  for (const r of rows) {
+    const t = r.event_type;
+    const at = r.event_at;
+    if (t === 'sent') hasSent = true;
+    if (t === 'delivered' && !deliveredAt) deliveredAt = at;
+    if (t === 'opened' || t === 'proxy_opened') {
+      if (!openedAt) openedAt = at;
+      lastOpenedAt = at;
+      openCount++;
+      if (t === 'opened') hasDirectOpen = true;
+      if (t === 'proxy_opened') hasProxyOpen = true;
+    }
+    if (t === 'clicked') {
+      if (!clickedAt) clickedAt = at;
+      if (!openedAt) openedAt = at;
+      lastOpenedAt = at;
+      clickCount++;
+    }
+    if (failureRank[t]) {
+      const info = failureRank[t];
+      if (info.rank >= bounceRank) {
+        bounceRank = info.rank;
+        bounceType = info.type;
+        bouncedAt = at;
+      }
+      if (r.reason) bounceReason = r.reason;
+    }
+    if (t === 'spam') {
+      hasSpam = true;
+      if (!unsubscribedAt) unsubscribedAt = at;
+    }
+    if (t === 'unsubscribed') {
+      hasUnsub = true;
+      if (!unsubscribedAt) unsubscribedAt = at;
+    }
+  }
+
+  if (clickCount > 0 && openCount === 0) openCount = 1;
+
+  let brevoStatus = '';
+  if (hasSpam) brevoStatus = 'spam';
+  else if (hasUnsub) brevoStatus = 'unsubscribed';
+  else if (bounceType === 'hard') brevoStatus = 'hard_bounce';
+  else if (bounceType === 'invalid') brevoStatus = 'invalid';
+  else if (bounceType === 'blocked') brevoStatus = 'blocked';
+  else if (clickCount > 0) brevoStatus = 'clicked';
+  else if (hasDirectOpen) brevoStatus = 'opened';
+  else if (hasProxyOpen) brevoStatus = 'proxy_opened';
+  else if (deliveredAt) brevoStatus = 'delivered';
+  else if (bounceType === 'error') brevoStatus = 'error';
+  else if (bounceType === 'soft') brevoStatus = 'soft_bounce';
+  else if (bounceType === 'deferred') brevoStatus = 'deferred';
+  else if (hasSent) brevoStatus = 'sent';
+
+  // Clear transient soft/deferred bounce display if the email subsequently delivered/opened
+  if (deliveredAt && (bounceType === 'soft' || bounceType === 'deferred')) {
+    bounceType = '';
+    bouncedAt = null;
+  }
+
+  const lastRow = rows[rows.length - 1];
+  await db
+    .prepare(`
+      UPDATE leads SET
+        brevo_status = ?,
+        delivered_at = ?,
+        opened_at = ?,
+        last_opened_at = ?,
+        open_count = ?,
+        clicked_at = ?,
+        click_count = ?,
+        bounced_at = ?,
+        bounce_type = ?,
+        bounce_reason = ?,
+        unsubscribed_at = ?,
+        brevo_last_event = ?,
+        brevo_last_event_at = ?,
+        brevo_synced_at = datetime('now'),
+        updated_at = datetime('now')
+      WHERE id = ?
+    `)
+    .bind(
+      brevoStatus,
+      deliveredAt,
+      openedAt,
+      lastOpenedAt,
+      openCount,
+      clickedAt,
+      clickCount,
+      bouncedAt,
+      bounceType,
+      bounceReason,
+      unsubscribedAt,
+      lastRow.event_type,
+      lastRow.event_at,
+      leadId
+    )
+    .run();
+
+  // Keep latest outreach attempt status synchronized with Brevo telemetry
+  if (brevoStatus) {
+    await db
+      .prepare(
+        `UPDATE lead_outreach_attempts
+         SET delivery_status = CASE WHEN delivery_status = 'replied' AND ? NOT IN ('unsubscribed', 'spam') THEN delivery_status ELSE ? END,
+             status_detail = CASE WHEN ? != '' THEN ? ELSE status_detail END,
+             status_updated_at = datetime('now')
+         WHERE id = (
+           SELECT id FROM lead_outreach_attempts WHERE lead_id = ? AND is_test_mode = 0 ORDER BY sent_at DESC, id DESC LIMIT 1
+         )`
+      )
+      .bind(brevoStatus, brevoStatus, bounceReason, bounceReason, leadId)
+      .run()
+      .catch(() => {});
+  }
+
+  if ((hasSpam || hasUnsub) && lead.status !== 'won') {
+    const leadEmailRow = await db.prepare('SELECT contact_email FROM leads WHERE id = ?').bind(leadId).first<{ contact_email: string }>();
+    await recordLeadOptOut(db, {
+      leadId,
+      email: leadEmailRow?.contact_email || '',
+      rootDomain: lead.root_domain,
+      source: 'brevo',
+      reason: hasSpam ? 'Brevo spam complaint' : 'Brevo unsubscribe event',
+      eventAt: unsubscribedAt || undefined,
+    }).catch(() => {});
+  }
+}
+
+async function ingestBrevoEvents(
+  db: D1Database,
+  rawEvents: Array<Record<string, unknown>>,
+  source: 'webhook' | 'poll'
+): Promise<{ processed: number; insertedEvents: number; matchedEvents: number; leadsUpdated: number; touchedLeadIds: number[] }> {
+  let processed = 0;
+  let insertedEvents = 0;
+  let matchedEvents = 0;
+  const touchedLeads = new Set<number>();
+
+  for (const ev of rawEvents) {
+    if (!ev || typeof ev !== 'object') continue;
+    const normType = normalizeBrevoEventType(ev.event);
+    if (!normType) continue;
+    processed++;
+
+    const normMsgId = normalizeBrevoMsgId(ev['message-id'] ?? ev.messageId ?? ev.message_id);
+    const email = String(ev.email || '')
+      .trim()
+      .toLowerCase();
+    const subject = String(ev.subject || '').trim();
+    const tags = Array.isArray(ev.tags)
+      ? ev.tags.map((t) => String(t)).join('|')
+      : String(ev.tag ?? ev.tags ?? '').trim();
+    const reason = String(ev.reason || '').trim().slice(0, 500);
+    const link = String(ev.link || '').trim().slice(0, 500);
+    const eventAt = normalizeBrevoTimestamp(ev);
+
+    const isStagingTest = tags.toLowerCase().includes('staging-test') || subject.toUpperCase().includes('[TEST]');
+    let leadId: number | null = null;
+
+    if (normMsgId) {
+      const byMsg = await db
+        .prepare('SELECT id FROM leads WHERE brevo_message_id = ? OR brevo_message_id = ? LIMIT 1')
+        .bind(normMsgId, `<${normMsgId}>`)
+        .first<{ id: number }>();
+      if (byMsg) leadId = byMsg.id;
+    }
+
+    if (!leadId && !isStagingTest && email) {
+      const isLeadOutreach =
+        tags.toLowerCase().includes('bdg-lead') ||
+        /^quick (heads-up|fix|note|question)\b/i.test(subject);
+      if (isLeadOutreach) {
+        const byEmail = await db
+          .prepare(
+            `SELECT id, brevo_message_id FROM leads
+             WHERE LOWER(TRIM(contact_email)) = ?
+             ORDER BY CASE WHEN sent_at IS NOT NULL THEN 0 ELSE 1 END, sent_at DESC, id DESC
+             LIMIT 1`
+          )
+          .bind(email)
+          .first<{ id: number; brevo_message_id: string }>();
+        if (byEmail) {
+          leadId = byEmail.id;
+          if (!byEmail.brevo_message_id && normMsgId) {
+            await db
+              .prepare('UPDATE leads SET brevo_message_id = ? WHERE id = ? AND (brevo_message_id IS NULL OR brevo_message_id = \'\')')
+              .bind(`<${normMsgId}>`, byEmail.id)
+              .run();
+          }
+        }
+      }
+    }
+
+    if (leadId) matchedEvents++;
+
+    const singleOccurrence =
+      normType === 'sent' ||
+      normType === 'delivered' ||
+      normType === 'hard_bounce' ||
+      normType === 'invalid' ||
+      normType === 'blocked' ||
+      normType === 'error' ||
+      normType === 'spam' ||
+      normType === 'unsubscribed';
+    const keyAnchor = normMsgId || `${email}|${subject.slice(0, 60)}`;
+    const eventKey = singleOccurrence ? `${keyAnchor}|${normType}` : `${keyAnchor}|${normType}|${eventAt.slice(0, 16)}`;
+
+    const ins = await db
+      .prepare(
+        `INSERT INTO brevo_events (event_key, lead_id, message_id, email, event_type, event_at, subject, tags, reason, link, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(event_key) DO UPDATE SET
+           lead_id = COALESCE(brevo_events.lead_id, excluded.lead_id),
+           reason = CASE WHEN brevo_events.reason = '' AND excluded.reason != '' THEN excluded.reason ELSE brevo_events.reason END,
+           link = CASE WHEN brevo_events.link = '' AND excluded.link != '' THEN excluded.link ELSE brevo_events.link END`
+      )
+      .bind(eventKey, leadId, normMsgId ? `<${normMsgId}>` : '', email, normType, eventAt, subject.slice(0, 200), tags.slice(0, 200), reason, link, source)
+      .run();
+
+    if ((ins.meta?.changes ?? 0) > 0) insertedEvents++;
+    if (leadId) touchedLeads.add(leadId);
+  }
+
+  const touchedLeadIds = Array.from(touchedLeads);
+  for (const lid of touchedLeadIds) {
+    await recomputeLeadBrevoSignals(db, lid);
+  }
+
+  return {
+    processed,
+    insertedEvents,
+    matchedEvents,
+    leadsUpdated: touchedLeadIds.length,
+    touchedLeadIds,
+  };
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function syncBrevoEventsFromApi(
+  env: AppEnv,
+  opts: { days?: number; maxEvents?: number } = {}
+): Promise<{
+  fetched: number;
+  processed: number;
+  insertedEvents: number;
+  matchedEvents: number;
+  leadsUpdated: number;
+  touchedLeadIds: number[];
+  rateLimited?: boolean;
+  retryAfterSeconds?: number;
+}> {
+  const apiKey = env.BREVO_API_KEY?.trim();
+  if (!apiKey) throw new Error('BREVO_API_KEY secret is not configured.');
+
+  const days = Math.max(1, Math.min(30, Math.round(Number(opts.days || 14))));
+  const maxEvents = Math.max(25, Math.min(500, Math.round(Number(opts.maxEvents || 200))));
+  const pageSize = Math.min(100, maxEvents);
+  const allEvents: Array<Record<string, unknown>> = [];
+  let rateLimited = false;
+  let retryAfterSeconds: number | undefined;
+
+  for (let offset = 0; offset < maxEvents; offset += pageSize) {
+    if (offset > 0) await sleepMs(1200);
+    const url = `https://api.brevo.com/v3/smtp/statistics/events?days=${days}&limit=${pageSize}&offset=${offset}&sort=desc`;
+
+    let resp: Response | null = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      resp = await fetch(url, {
+        method: 'GET',
+        headers: { 'api-key': apiKey, Accept: 'application/json' },
+      });
+      if (resp.status !== 429) break;
+
+      const retryHeader = resp.headers.get('retry-after');
+      const parsedRetry = retryHeader ? Number(retryHeader) : NaN;
+      retryAfterSeconds = Number.isFinite(parsedRetry) && parsedRetry > 0 ? Math.ceil(parsedRetry) : 30;
+      if (attempt < 3) {
+        const waitMs = Math.min(4000, Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry * 1000 : attempt * 1500);
+        await sleepMs(waitMs);
+      }
+    }
+
+    if (!resp) break;
+    if (resp.status === 429) {
+      rateLimited = true;
+      if (allEvents.length > 0) break;
+      const err = new Error(
+        `Brevo rate limit reached (HTTP 429). Please wait ~${retryAfterSeconds || 30}s and try again.`
+      ) as Error & { status?: number; retryAfterSeconds?: number };
+      err.status = 429;
+      err.retryAfterSeconds = retryAfterSeconds || 30;
+      throw err;
+    }
+    if (!resp.ok) {
+      const errBody = (await resp.json().catch(() => ({}))) as { message?: string };
+      throw new Error(errBody.message || `Brevo statistics API returned HTTP ${resp.status}`);
+    }
+    const data = (await resp.json().catch(() => ({}))) as { events?: Array<Record<string, unknown>> };
+    const batch = Array.isArray(data.events) ? data.events : [];
+    allEvents.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+
+  // Process oldest-to-newest for clean chronological audit ordering
+  allEvents.reverse();
+  const res = await ingestBrevoEvents(env.DB, allEvents, 'poll');
+  return {
+    fetched: allEvents.length,
+    ...res,
+    ...(rateLimited ? { rateLimited: true, retryAfterSeconds: retryAfterSeconds || 30 } : {}),
+  };
+}
+
+app.post('/api/webhooks/brevo', async (c) => {
+  if (!checkBrevoWebhookAuth(c.req.raw, c.env)) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const payload = await c.req.json<Record<string, unknown> | Array<Record<string, unknown>>>().catch(() => null);
+  if (!payload) return c.json({ error: 'Invalid JSON payload' }, 400);
+  const events = Array.isArray(payload) ? payload : [payload];
+  const stats = await ingestBrevoEvents(c.env.DB, events, 'webhook');
+  return c.json({ ok: true, source: 'webhook', ...stats });
+});
+
+app.post('/api/leads/sync-brevo', async (c) => {
+  const body = await c.req.json<{ days?: number; max_events?: number }>().catch(() => ({} as { days?: number; max_events?: number }));
+  try {
+    const stats = await syncBrevoEventsFromApi(c.env, {
+      days: body.days ?? 14,
+      maxEvents: body.max_events ?? 200,
+    });
+    return c.json({ ok: true, source: 'poll', ...stats });
+  } catch (err) {
+    const status = (err as { status?: number })?.status === 429 ? 429 : 502;
+    const retryAfterSeconds = (err as { retryAfterSeconds?: number })?.retryAfterSeconds;
+    return c.json(
+      {
+        error: err instanceof Error ? err.message : String(err),
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+      },
+      status
+    );
+  }
 });
 
 app.post('/api/leads/:id/convert', async (c) => {
@@ -2932,6 +5477,307 @@ app.post('/api/ecosystem/sync', async (c) => {
   return c.json({ ok: true, synced });
 });
 
+// === Public Website Form Embeds & Intake APIs (Replaces Legacy /contacts/ Iframes & Emails) ===
+async function checkPublicFormRateLimit(db: D1Database, req: Request, secret: string): Promise<{ allowed: boolean; waitSec: number }> {
+  const ipKey = `pubform:${await getAuthRateKey(req, secret)}`;
+  const now = Math.floor(Date.now() / 1000);
+  const row = await db
+    .prepare('SELECT failed_count, locked_until, last_attempt_at FROM auth_attempts WHERE key = ?')
+    .bind(ipKey)
+    .first<{ failed_count: number; locked_until: number; last_attempt_at: number }>();
+  if (row) {
+    const waitSec = Math.max(0, Number(row.locked_until || 0) - now);
+    if (waitSec > 0) return { allowed: false, waitSec };
+    if (now - Number(row.last_attempt_at || 0) > 900) {
+      await db.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(ipKey).run();
+    }
+  }
+  const nextCount = row && now - Number(row.last_attempt_at || 0) <= 900 ? Number(row.failed_count || 0) + 1 : 1;
+  const lockedUntil = nextCount > 8 ? now + 900 : 0;
+  await db
+    .prepare(
+      `INSERT INTO auth_attempts (key, failed_count, locked_until, last_attempt_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         failed_count = excluded.failed_count,
+         locked_until = excluded.locked_until,
+         last_attempt_at = excluded.last_attempt_at`
+    )
+    .bind(ipKey, nextCount, lockedUntil, now)
+    .run();
+  if (lockedUntil > 0) return { allowed: false, waitSec: 900 };
+  return { allowed: true, waitSec: 0 };
+}
+
+app.get('/embed/contact', async (c) => {
+  const [cs, svcRes, secrets] = await Promise.all([
+    getCompanySettings(c.env.DB, c.env),
+    c.env.DB.prepare("SELECT id, category_name, name FROM service_catalog WHERE status = 'active' ORDER BY id ASC").all<PublicServiceItem>(),
+    getAdminAuthSecrets(c.env.DB, c.env),
+  ]);
+  const ch = await createFormChallenge(secrets.sessionSecret || secrets.fallback || 'bdg-form');
+  return c.html(
+    renderEmbeddedContactFormHtml({
+      companyName: cs.company_name,
+      services: svcRes.results || [],
+      challengeQuestion: ch.question,
+      challengeToken: ch.token,
+      cspNonce: c.get('cspNonce'),
+      isStaging: c.env.STAGING_MODE === 'true',
+    })
+  );
+});
+
+app.get('/embed/careers', async (c) => {
+  const [cs, secrets] = await Promise.all([getCompanySettings(c.env.DB, c.env), getAdminAuthSecrets(c.env.DB, c.env)]);
+  const ch = await createFormChallenge(secrets.sessionSecret || secrets.fallback || 'bdg-form');
+  return c.html(
+    renderEmbeddedCareersFormHtml({
+      companyName: cs.company_name,
+      challengeQuestion: ch.question,
+      challengeToken: ch.token,
+      cspNonce: c.get('cspNonce'),
+      isStaging: c.env.STAGING_MODE === 'true',
+    })
+  );
+});
+
+app.get('/embed/ticket', async (c) => {
+  const [cs, secrets] = await Promise.all([getCompanySettings(c.env.DB, c.env), getAdminAuthSecrets(c.env.DB, c.env)]);
+  const ch = await createFormChallenge(secrets.sessionSecret || secrets.fallback || 'bdg-form');
+  return c.html(
+    renderEmbeddedTicketFormHtml({
+      companyName: cs.company_name,
+      challengeQuestion: ch.question,
+      challengeToken: ch.token,
+      cspNonce: c.get('cspNonce'),
+      isStaging: c.env.STAGING_MODE === 'true',
+    })
+  );
+});
+
+app.get('/api/public/form-config', async (c) => {
+  const [cs, svcRes, secrets] = await Promise.all([
+    getCompanySettings(c.env.DB, c.env),
+    c.env.DB.prepare("SELECT id, category_name, name FROM service_catalog WHERE status = 'active' ORDER BY id ASC").all<PublicServiceItem>(),
+    getAdminAuthSecrets(c.env.DB, c.env),
+  ]);
+  const ch = await createFormChallenge(secrets.sessionSecret || secrets.fallback || 'bdg-form');
+  return c.json({
+    companyName: cs.company_name,
+    isStaging: c.env.STAGING_MODE === 'true',
+    appBaseUrl: getAppBaseUrl(c.env, c.req.url),
+    services: svcRes.results || [],
+    challenge: ch,
+  });
+});
+
+app.post('/api/public/inquiries', async (c) => {
+  const body = await c.req
+    .json<{
+      kind?: 'inquiry' | 'ticket';
+      name?: string;
+      email?: string;
+      phone?: string;
+      services?: string[];
+      requirement?: string;
+      website_hp?: string;
+      ch_token?: string;
+      ch_answer?: string;
+    }>()
+    .catch(() => ({} as Record<string, unknown>));
+
+  const secrets = await getAdminAuthSecrets(c.env.DB, c.env);
+  const formSecret = secrets.sessionSecret || secrets.fallback || 'bdg-form';
+  const nextChallenge = await createFormChallenge(formSecret);
+
+  // Silent honeypot drop for bots
+  if (String(body.website_hp || '').trim() !== '') {
+    return c.json({ ok: true, nextChallenge, message: 'Thank you for your interest in Bootstrap Digital Group!' });
+  }
+
+  const rl = await checkPublicFormRateLimit(c.env.DB, c.req.raw, formSecret);
+  if (!rl.allowed) {
+    return c.json({ error: 'Too many submissions from this network. Please try again in a few minutes.', nextChallenge }, 429);
+  }
+
+  const chCheck = await verifyFormChallenge(formSecret, String(body.ch_token || ''), String(body.ch_answer || ''));
+  if (!chCheck.ok) {
+    return c.json({ error: chCheck.reason || 'Invalid security check.', nextChallenge }, 400);
+  }
+
+  const name = String(body.name || '').trim().slice(0, 200);
+  const email = String(body.email || '').trim().toLowerCase().slice(0, 200);
+  const phone = String(body.phone || '').trim().slice(0, 140);
+  const requirementRaw = String(body.requirement || '').trim().slice(0, 15000);
+  const services = Array.isArray(body.services)
+    ? body.services.map((s) => String(s || '').trim().slice(0, 160)).filter(Boolean).slice(0, 15)
+    : [];
+  const kind: 'inquiry' | 'ticket' = body.kind === 'ticket' ? 'ticket' : 'inquiry';
+
+  if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return c.json({ error: 'Please enter a valid name and email address.', nextChallenge }, 400);
+  }
+  if (!requirementRaw) {
+    return c.json({ error: 'Please include details about your inquiry.', nextChallenge }, 400);
+  }
+  if (kind === 'inquiry' && services.length === 0) {
+    return c.json({ error: 'Please select at least one service.', nextChallenge }, 400);
+  }
+
+  const prefix =
+    kind === 'ticket'
+      ? '[Existing Customer Service Request]'
+      : services.length > 0
+        ? `[Services: ${services.join(', ')}]`
+        : '';
+  const fullRequirement = prefix ? `${prefix}\n${requirementRaw}` : requirementRaw;
+  const spam = isLikelyFormSpam({ name, email, message: requirementRaw });
+  const status = spam ? 'spam' : 'new';
+
+  const ins = await c.env.DB.prepare(
+    'INSERT INTO inquiries (name, email, phone, requirement, status, is_viewed) VALUES (?, ?, ?, ?, ?, 0)'
+  )
+    .bind(name, email, phone, fullRequirement, status)
+    .run();
+  const recordId = Number(ins.meta.last_row_id || 0);
+
+  let emailResult = { adminSent: false, customerSent: false, targetBaseUrl: getAppBaseUrl(c.env, c.req.url) };
+  if (!spam && recordId > 0) {
+    const cs = await getCompanySettings(c.env.DB, c.env);
+    emailResult = await sendFormNotificationsViaBrevo(c.env, {
+      kind,
+      recordId,
+      companyName: cs.company_name,
+      submitterName: name,
+      submitterEmail: email,
+      submitterPhone: phone,
+      selectedItems: services,
+      details: requirementRaw,
+      reqUrl: c.req.url,
+    });
+  }
+
+  return c.json(
+    {
+      ok: true,
+      id: recordId,
+      appBaseUrl: emailResult.targetBaseUrl,
+      emailSent: emailResult.adminSent,
+      nextChallenge,
+      message:
+        kind === 'ticket'
+          ? 'Thank you! Your service request has been received and sent to our team. We will respond within one business day.'
+          : 'Thank you for your interest in Bootstrap Digital Group! We have received your inquiry and will respond within one business day.',
+    },
+    201
+  );
+});
+
+app.post('/api/public/applicants', async (c) => {
+  const body = await c.req
+    .json<{
+      name?: string;
+      email?: string;
+      mobile?: string;
+      city?: string;
+      state?: string;
+      profile_link?: string;
+      heard_from?: string;
+      schedule?: string;
+      comment?: string;
+      roles?: string[];
+      website_hp?: string;
+      ch_token?: string;
+      ch_answer?: string;
+    }>()
+    .catch(() => ({} as Record<string, unknown>));
+
+  const secrets = await getAdminAuthSecrets(c.env.DB, c.env);
+  const formSecret = secrets.sessionSecret || secrets.fallback || 'bdg-form';
+  const nextChallenge = await createFormChallenge(formSecret);
+
+  if (String(body.website_hp || '').trim() !== '') {
+    return c.json({ ok: true, nextChallenge, message: 'Thank you for applying to Bootstrap Digital Group!' });
+  }
+
+  const rl = await checkPublicFormRateLimit(c.env.DB, c.req.raw, formSecret);
+  if (!rl.allowed) {
+    return c.json({ error: 'Too many submissions from this network. Please try again in a few minutes.', nextChallenge }, 429);
+  }
+
+  const chCheck = await verifyFormChallenge(formSecret, String(body.ch_token || ''), String(body.ch_answer || ''));
+  if (!chCheck.ok) {
+    return c.json({ error: chCheck.reason || 'Invalid security check.', nextChallenge }, 400);
+  }
+
+  const name = String(body.name || '').trim().slice(0, 200);
+  const email = String(body.email || '').trim().toLowerCase().slice(0, 200);
+  const mobile = String(body.mobile || '').trim().slice(0, 120);
+  const city = String(body.city || '').trim().slice(0, 120);
+  const state = String(body.state || '').trim().slice(0, 120);
+  const profileLink = String(body.profile_link || '').trim().slice(0, 255);
+  const heardFrom = String(body.heard_from || '').trim().slice(0, 200);
+  const schedule = String(body.schedule || '').trim().slice(0, 255);
+  const commentRaw = String(body.comment || '').trim().slice(0, 15000);
+  const roles = Array.isArray(body.roles)
+    ? body.roles.map((r) => String(r || '').trim().slice(0, 160)).filter(Boolean).slice(0, 10)
+    : [];
+
+  if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return c.json({ error: 'Please enter a valid name and email address.', nextChallenge }, 400);
+  }
+  if (roles.length === 0) {
+    return c.json({ error: 'Please select at least one role.', nextChallenge }, 400);
+  }
+
+  const fullComment = `[Applied for: ${roles.join(', ')}]${commentRaw ? `\n${commentRaw}` : ''}`;
+  const spam = isLikelyFormSpam({ name, email, message: commentRaw, extra: `${profileLink} ${heardFrom}` });
+  const status = spam ? 'spam' : 'new';
+
+  const ins = await c.env.DB.prepare(
+    `INSERT INTO applicants (name, email, mobile, city, state, profile_link, heard_from, schedule, comment, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(name, email, mobile, city, state, profileLink, heardFrom, schedule, fullComment, status)
+    .run();
+  const recordId = Number(ins.meta.last_row_id || 0);
+
+  let emailResult = { adminSent: false, customerSent: false, targetBaseUrl: getAppBaseUrl(c.env, c.req.url) };
+  if (!spam && recordId > 0) {
+    const cs = await getCompanySettings(c.env.DB, c.env);
+    emailResult = await sendFormNotificationsViaBrevo(c.env, {
+      kind: 'applicant',
+      recordId,
+      companyName: cs.company_name,
+      submitterName: name,
+      submitterEmail: email,
+      submitterPhone: mobile,
+      selectedItems: roles,
+      details: commentRaw,
+      extraLines: [
+        { label: 'Profile / LinkedIn', value: profileLink },
+        { label: 'Heard From', value: heardFrom },
+        { label: 'Availability', value: schedule },
+      ],
+      reqUrl: c.req.url,
+    });
+  }
+
+  return c.json(
+    {
+      ok: true,
+      id: recordId,
+      appBaseUrl: emailResult.targetBaseUrl,
+      emailSent: emailResult.adminSent,
+      nextChallenge,
+      message:
+        'Thank you for applying to Bootstrap Digital Group! We have received your application and will respond within two business days.',
+    },
+    201
+  );
+});
+
 // === Cakeboot CRM Parity APIs (Inquiries, Applicants, Team/Partners, Services) ===
 app.get('/api/inquiries', async (c) => {
   const status = c.req.query('status') || 'real';
@@ -2977,6 +5823,65 @@ app.delete('/api/inquiries/:id', async (c) => {
   const id = Number(c.req.param('id'));
   await c.env.DB.prepare('DELETE FROM inquiries WHERE id = ?').bind(id).run();
   return c.json({ ok: true, id });
+});
+
+app.post('/api/inquiries/:id/reply', async (c) => {
+  const id = Number(c.req.param('id'));
+  const apiKey = c.env.BREVO_API_KEY?.trim();
+  if (!apiKey) return c.json({ error: 'BREVO_API_KEY is not configured.' }, 500);
+  const row = await c.env.DB.prepare('SELECT * FROM inquiries WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!row) return c.json({ error: 'Inquiry not found' }, 404);
+  const body = await c.req.json<{ subject?: string; message?: string }>().catch(() => ({} as { subject?: string; message?: string }));
+  const msg = String(body.message || '').trim();
+  if (!msg) return c.json({ error: 'Reply message cannot be empty.' }, 400);
+  const targetEmail = String(row.email || '').trim();
+  if (!targetEmail) return c.json({ error: 'Inquiry has no email address.' }, 400);
+
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const isStaging = c.env.STAGING_MODE === 'true';
+  const baseUrl = getAppBaseUrl(c.env, c.req.url);
+  const sendTo = isStaging ? (c.env.STAGING_TEST_EMAIL || targetEmail) : targetEmail;
+  const rawSubject = String(body.subject || `Re: Your inquiry with ${cs.company_name}`).trim();
+  const subject = isStaging && !rawSubject.startsWith('[STAGING') ? `[STAGING for ${targetEmail}] ${rawSubject}` : rawSubject;
+  const fromEmail = c.env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = c.env.SENDER_NAME || cs.company_name;
+
+  const replyStagingBanner = isStaging
+    ? `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:10px 14px;border-radius:9px;font-size:12.5px;margin-bottom:16px;"><strong>STAGING TEST MODE</strong> &mdash; Intended To: <code>${escapeHtml(targetEmail)}</code> &middot; Staging record: <a href="${escapeHtml(`${baseUrl}/inquiries?id=${id}`)}" style="color:#92400e;font-weight:600;">${escapeHtml(`${baseUrl}/inquiries?id=${id}`)}</a></div>`
+    : '';
+
+  const htmlContent = renderCakebootTransactionalEmail({
+    companyName: cs.company_name,
+    categoryBadge: 'RESPONSE',
+    headline: rawSubject,
+    subheadline: `Reply from ${cs.company_name}`,
+    stagingBannerHtml: replyStagingBanner,
+    introHtml: escapeHtml(msg).replace(/\n/g, '<br />'),
+    actions: [{ label: 'Visit Bootstrap Digital Group', url: 'https://bootstrapdigitalgroup.com/', variant: 'secondary' }],
+    footerNoteHtml: 'You can reply directly to this email if you have any additional questions or details to share.',
+    isStaging,
+  });
+
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { name: fromName, email: fromEmail },
+      replyTo: { name: fromName, email: fromEmail },
+      to: [{ email: sendTo, name: String(row.name || '') }],
+      subject,
+      htmlContent,
+      textContent: msg,
+      tags: isStaging ? ['bdg-inquiry-reply', 'staging-test'] : ['bdg-inquiry-reply'],
+    }),
+  });
+  const respData = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+  if (!resp.ok) return c.json({ error: respData.message || `Brevo HTTP ${resp.status}` }, 502);
+
+  await c.env.DB.prepare("UPDATE inquiries SET status = 'reviewed', is_viewed = 1 WHERE id = ?").bind(id).run();
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'inquiry.reply_sent', target: `${targetEmail} (#${id})` });
+  return c.json({ ok: true, id, sentTo: sendTo, isStaging, messageId: respData.messageId || '' });
 });
 
 app.get('/api/applicants', async (c) => {
@@ -3074,11 +5979,822 @@ app.get('/api/team', async (c) => {
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const { results } = await c.env.DB.prepare(
-    `SELECT * FROM team_members ${where} ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'director' THEN 1 WHEN 'partner' THEN 2 WHEN 'associate' THEN 3 ELSE 4 END, name ASC`
+    `SELECT id, legacy_user_id, role, name, email, mobile, city, state, profile_link, notes, status, managed_client_ids, created_at FROM team_members ${where} ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'director' THEN 1 WHEN 'partner' THEN 2 WHEN 'associate' THEN 3 ELSE 4 END, name ASC`
   )
     .bind(...binds)
     .all();
   return c.json({ team: results });
+});
+
+// === Lead Monetization & Spam-to-Buyer Exchange Engine ===
+app.get('/unsubscribe-buyer/:token', async (c) => {
+  const token = String(c.req.param('token') || '').trim();
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const row = await c.env.DB.prepare(
+    'SELECT id, sender_email, sender_domain, status, unsubscribed_at FROM spam_prospects WHERE unsubscribe_token = ? LIMIT 1'
+  )
+    .bind(token)
+    .first<{ id: number; sender_email: string; sender_domain: string; status: string; unsubscribed_at: string | null }>();
+  if (!row) {
+    return c.html(
+      renderUnsubscribePageHtml({
+        companyName: cs.company_name,
+        token: '',
+        email: 'Unknown or expired link',
+        rootDomain: '',
+        alreadyUnsubscribed: true,
+        justConfirmed: false,
+        isStaging: c.env.STAGING_MODE === 'true',
+      })
+    );
+  }
+  return c.html(
+    renderUnsubscribePageHtml({
+      companyName: cs.company_name,
+      token,
+      email: row.sender_email,
+      rootDomain: row.sender_domain,
+      alreadyUnsubscribed: row.status === 'do_not_contact' || Boolean(row.unsubscribed_at),
+      justConfirmed: false,
+      isStaging: c.env.STAGING_MODE === 'true',
+      actionPath: `/unsubscribe-buyer/${token}`,
+    })
+  );
+});
+
+app.post('/unsubscribe-buyer/:token', async (c) => {
+  const token = String(c.req.param('token') || '').trim();
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const row = await c.env.DB.prepare(
+    'SELECT id, sender_email, sender_domain FROM spam_prospects WHERE unsubscribe_token = ? LIMIT 1'
+  )
+    .bind(token)
+    .first<{ id: number; sender_email: string; sender_domain: string }>();
+  if (!row) return c.text('Not found', 404);
+  const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+  const isOneClick = String(form['List-Unsubscribe'] || '') === 'One-Click';
+  const reason = String(form.reason || 'Unsubscribed via partner email link').trim().slice(0, 240);
+
+  await c.env.DB.prepare(
+    "UPDATE spam_prospects SET status = 'do_not_contact', unsubscribed_at = COALESCE(unsubscribed_at, datetime('now')), notes = ?, updated_at = datetime('now') WHERE id = ?"
+  )
+    .bind(reason, row.id)
+    .run();
+  await recordLeadOptOut(c.env.DB, {
+    email: row.sender_email,
+    rootDomain: row.sender_domain,
+    source: 'link',
+    reason,
+  });
+
+  if (isOneClick) return c.json({ ok: true });
+  return c.html(
+    renderUnsubscribePageHtml({
+      companyName: cs.company_name,
+      token,
+      email: row.sender_email,
+      rootDomain: row.sender_domain,
+      alreadyUnsubscribed: true,
+      justConfirmed: true,
+      isStaging: c.env.STAGING_MODE === 'true',
+    })
+  );
+});
+
+app.get('/api/monetize/overview', async (c) => {
+  const [invRow, vertRes, buyersRow, bdgFirstLookRes] = await Promise.all([
+    c.env.DB.prepare(`
+      SELECT
+        COUNT(*) AS total_domains,
+        SUM(CASE WHEN contact_email != '' AND mx_valid = 1 THEN 1 ELSE 0 END) AS total_mx_emails,
+        SUM(CASE WHEN contact_email != '' AND mx_valid = 1 AND email_kind = 'role_desk' THEN 1 ELSE 0 END) AS role_desk_emails,
+        SUM(CASE WHEN contact_email != '' AND mx_valid = 1 AND email_kind = 'named_corp' THEN 1 ELSE 0 END) AS named_corp_emails,
+        SUM(CASE WHEN contact_email != '' AND mx_valid = 1 AND email_kind = 'freemail' THEN 1 ELSE 0 END) AS freemail_emails,
+        SUM(CASE WHEN pool_status = 'bdg_first_look' AND status NOT IN ('sent', 'replied', 'won', 'do_not_contact') THEN 1 ELSE 0 END) AS bdg_first_look_total,
+        SUM(CASE WHEN pool_status = 'bdg_first_look' AND contact_email != '' AND mx_valid = 1 AND status NOT IN ('sent', 'replied', 'won', 'do_not_contact') THEN 1 ELSE 0 END) AS bdg_first_look_mx,
+        SUM(CASE WHEN pool_status = 'bdg_first_look' AND status = 'qualified' AND sent_at IS NULL AND bdg_first_look_until IS NOT NULL AND bdg_first_look_until <= datetime('now') THEN 1 ELSE 0 END) AS matured_first_look,
+        SUM(CASE WHEN pool_status = 'partner_pool' AND issue_count > 0 AND contact_email != '' AND mx_valid = 1 AND status NOT IN ('sent', 'replied', 'won', 'do_not_contact') THEN 1 ELSE 0 END) AS partner_bug_mx,
+        SUM(CASE WHEN pool_status = 'partner_pool' AND issue_count = 0 AND contact_email != '' AND mx_valid = 1 AND status NOT IN ('sent', 'replied', 'won', 'do_not_contact') THEN 1 ELSE 0 END) AS partner_clean_mx,
+        SUM(CASE WHEN pool_status = 'bdg_protected' OR status IN ('sent', 'replied', 'won', 'do_not_contact') THEN 1 ELSE 0 END) AS bdg_protected_total
+      FROM leads
+    `).first<Record<string, number>>(),
+    c.env.DB.prepare(`
+      SELECT
+        CASE
+          WHEN LOWER(category) IN ('hvac', 'plumber', 'roofing', 'electrician', 'remodeling', 'flooring', 'landscaping', 'solar', 'builder', 'contractor', 'glass', 'locksmith') THEN 'Home Services & Contractors'
+          WHEN LOWER(category) IN ('dentist', 'orthodontist', 'chiropractor', 'optometrist', 'veterinary', 'clinic') THEN 'Dental, Medical & Wellness'
+          WHEN LOWER(category) IN ('accountant', 'lawyer', 'architect', 'property_management') THEN 'Legal, CPA & Professional'
+          ELSE 'Auto, Manufacturing & Local SMB'
+        END AS vertical_group,
+        COUNT(*) AS total_domains,
+        SUM(CASE WHEN contact_email != '' AND mx_valid = 1 THEN 1 ELSE 0 END) AS mx_emails,
+        SUM(CASE WHEN pool_status = 'bdg_first_look' AND contact_email != '' AND mx_valid = 1 THEN 1 ELSE 0 END) AS bdg_first_look_mx,
+        SUM(CASE WHEN pool_status = 'partner_pool' AND contact_email != '' AND mx_valid = 1 AND status != 'do_not_contact' THEN 1 ELSE 0 END) AS partner_ready_mx,
+        SUM(CASE WHEN pool_status = 'partner_pool' AND email_kind = 'role_desk' AND mx_valid = 1 AND status != 'do_not_contact' THEN 1 ELSE 0 END) AS partner_role_desk_mx
+      FROM leads
+      GROUP BY vertical_group
+      ORDER BY partner_ready_mx DESC
+    `).all(),
+    c.env.DB.prepare(`
+      SELECT
+        COUNT(*) AS total_captured,
+        SUM(CASE WHEN status = 'qualified_buyer' THEN 1 ELSE 0 END) AS qualified_buyers,
+        SUM(CASE WHEN status = 'counter_offered' THEN 1 ELSE 0 END) AS counter_offered,
+        SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) AS replied,
+        SUM(CASE WHEN status = 'customer' THEN 1 ELSE 0 END) AS customers,
+        SUM(CASE WHEN status = 'ignored_scam' THEN 1 ELSE 0 END) AS ignored_scams,
+        SUM(CASE WHEN pitch_count >= 2 AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS repeat_spammers,
+        SUM(CASE WHEN pitch_category = 'seo_backlinks' AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS cat_seo,
+        SUM(CASE WHEN pitch_category = 'web_bugs_redesign' AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS cat_web_bugs,
+        SUM(CASE WHEN pitch_category = 'white_label_dev' AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS cat_white_label,
+        SUM(CASE WHEN pitch_category = 'social_ppc_ads' AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS cat_social_ppc,
+        SUM(CASE WHEN pitch_category = 'lead_gen_lists' AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS cat_lead_gen,
+        COALESCE(SUM(revenue_earned), 0) AS revenue_earned
+      FROM spam_prospects
+    `).first<Record<string, number>>().catch(() => ({} as Record<string, number>)),
+    c.env.DB.prepare(`
+      SELECT id, company_name, root_domain, city, state, category, contact_email, email_kind, issue_count, revenue_score, bdg_first_look_until
+      FROM leads
+      WHERE pool_status = 'bdg_first_look' AND status = 'qualified' AND contact_email != '' AND mx_valid = 1
+      ORDER BY revenue_score DESC, issue_count DESC
+      LIMIT 12
+    `).all(),
+  ]);
+
+  const inv = invRow || {};
+  const partnerClean = Number(inv.partner_clean_mx || 0);
+  const partnerBugs = Number(inv.partner_bug_mx || 0);
+  const bdgFirstLookMx = Number(inv.bdg_first_look_mx || 0);
+  const totalPartnerReady = partnerClean + partnerBugs;
+
+  // Real-world B2B market valuation benchmarks
+  const rawBulkBenchmark = Math.round(totalPartnerReady * 0.15);
+  const singlePackValue = Math.round(partnerClean * 2.25 + partnerBugs * 6.0);
+  const fiveBuyerNonExclusiveValue = singlePackValue * 5;
+  const projectedMonthlyMrr10Buyers = 10 * 149;
+
+  return c.json({
+    inventory: inv,
+    byVertical: vertRes.results || [],
+    bdgFirstLookTop: bdgFirstLookRes.results || [],
+    spamBuyers: buyersRow || {},
+    valuation: {
+      totalPartnerReady,
+      bdgFirstLookMx,
+      rawBulkBenchmark,
+      singlePackValue,
+      fiveBuyerNonExclusiveValue,
+      projectedMonthlyMrr10Buyers,
+      monthlyDiscoveryPaceMx: 720,
+    },
+  });
+});
+
+app.post('/api/monetize/release-matured', async (c) => {
+  const body = await c.req.json<{ mode?: 'matured_only' | 'lead_ids'; lead_ids?: number[] }>().catch(() => ({ mode: 'matured_only' as const }));
+  let released = 0;
+  if (body.mode === 'lead_ids' && Array.isArray(body.lead_ids) && body.lead_ids.length > 0) {
+    for (const rawId of body.lead_ids.slice(0, 100)) {
+      const lid = Number(rawId);
+      const r = await c.env.DB.prepare(
+        `UPDATE leads SET pool_status = 'partner_pool', updated_at = datetime('now')
+         WHERE id = ? AND status NOT IN ('sent', 'replied', 'won', 'do_not_contact') AND unsubscribed_at IS NULL`
+      )
+        .bind(lid)
+        .run();
+      released += Number(r.meta?.changes || 0);
+    }
+  } else {
+    const r = await c.env.DB.prepare(
+      `UPDATE leads SET pool_status = 'partner_pool', updated_at = datetime('now')
+       WHERE pool_status = 'bdg_first_look'
+         AND status NOT IN ('sent', 'replied', 'won', 'do_not_contact')
+         AND unsubscribed_at IS NULL
+         AND bdg_first_look_until IS NOT NULL
+         AND bdg_first_look_until <= datetime('now')`
+    ).run();
+    released = Number(r.meta?.changes || 0);
+  }
+  return c.json({ ok: true, released });
+});
+
+app.get('/api/monetize/export-pack', async (c) => {
+  const pool = c.req.query('pool') || 'all_partner';
+  const vertical = c.req.query('vertical') || 'all';
+  const compliance = c.req.query('compliance') || 'role_desk_only';
+  const mode = c.req.query('mode') || 'sample5';
+
+  const clauses: string[] = [
+    "pool_status = 'partner_pool'",
+    "contact_email != ''",
+    'mx_valid = 1',
+    "status NOT IN ('sent', 'replied', 'won', 'do_not_contact')",
+    'unsubscribed_at IS NULL',
+    'LOWER(TRIM(contact_email)) NOT IN (SELECT LOWER(TRIM(email)) FROM lead_do_not_contact WHERE email != \'\')',
+    'LOWER(TRIM(root_domain)) NOT IN (SELECT LOWER(TRIM(root_domain)) FROM lead_do_not_contact WHERE root_domain != \'\')',
+  ];
+
+  if (pool === 'clean') clauses.push('issue_count = 0');
+  else if (pool === 'bugs') clauses.push('issue_count > 0');
+
+  if (compliance === 'role_desk_only') clauses.push("email_kind = 'role_desk'");
+  else if (compliance === 'corp_only') clauses.push("email_kind IN ('role_desk', 'named_corp')");
+
+  if (vertical === 'home_services') {
+    clauses.push("LOWER(category) IN ('hvac', 'plumber', 'roofing', 'electrician', 'remodeling', 'flooring', 'landscaping', 'solar', 'builder', 'contractor', 'glass', 'locksmith')");
+  } else if (vertical === 'medical_dental') {
+    clauses.push("LOWER(category) IN ('dentist', 'orthodontist', 'chiropractor', 'optometrist', 'veterinary', 'clinic')");
+  } else if (vertical === 'pro_services') {
+    clauses.push("LOWER(category) IN ('accountant', 'lawyer', 'architect', 'property_management')");
+  } else if (vertical === 'auto_mfg') {
+    clauses.push("LOWER(category) NOT IN ('hvac', 'plumber', 'roofing', 'electrician', 'remodeling', 'flooring', 'landscaping', 'solar', 'builder', 'contractor', 'glass', 'locksmith', 'dentist', 'orthodontist', 'chiropractor', 'optometrist', 'veterinary', 'clinic', 'accountant', 'lawyer', 'architect', 'property_management')");
+  }
+
+  const lim = mode === 'sample5' ? 5 : 500;
+  const { results } = await c.env.DB.prepare(`
+    SELECT id, company_name, root_domain, website_url, city, state, country, category, contact_email, email_kind,
+           issue_count, issues_json, has_ssl_issue, has_mobile_issue, stale_copyright_year, broken_links_count, ttfb_ms, revenue_score, audited_at
+    FROM leads
+    WHERE ${clauses.join(' AND ')}
+    ORDER BY revenue_score DESC, issue_count DESC, id DESC
+    LIMIT ?
+  `)
+    .bind(lim)
+    .all<Record<string, unknown>>();
+
+  const isSample = mode === 'sample5';
+  const rows = (results || []).map((r) => {
+    let issuesSummary = 'Clean HTTPS / Mobile Ready';
+    try {
+      const arr = JSON.parse(String(r.issues_json || '[]')) as Array<{ detail?: string } | string>;
+      if (arr.length > 0) {
+        issuesSummary = arr.map((x) => (typeof x === 'string' ? x : x.detail || '')).filter(Boolean).join('; ');
+      }
+    } catch {
+      // ignore
+    }
+    const dom = String(r.root_domain || '');
+    const em = String(r.contact_email || '');
+    const comp = String(r.company_name || dom);
+    return {
+      company_name: isSample ? maskSampleValue(comp, 'company') : comp,
+      domain: isSample ? maskSampleValue(dom, 'domain') : dom,
+      business_email: isSample ? maskSampleValue(em, 'email') : em,
+      email_type: String(r.email_kind || 'business'),
+      mx_verified: 'Yes (Cloudflare DoH)',
+      city: String(r.city || ''),
+      state: String(r.state || ''),
+      vertical: String(r.category || ''),
+      ttfb_ms: r.ttfb_ms ?? '',
+      issue_count: Number(r.issue_count || 0),
+      technical_signals: issuesSummary,
+      audited_at: String(r.audited_at || '').slice(0, 10),
+    };
+  });
+
+  if (!isSample && results && results.length > 0) {
+    const ids = results.map((r) => Number(r.id)).filter(Boolean);
+    for (const lid of ids.slice(0, 200)) {
+      await c.env.DB.prepare('UPDATE leads SET exported_count = COALESCE(exported_count, 0) + 1 WHERE id = ?').bind(lid).run();
+    }
+  }
+
+  return c.json({ ok: true, mode, count: rows.length, records: rows });
+});
+
+app.get('/api/spam-buyers', async (c) => {
+  const category = c.req.query('category') || 'all';
+  const status = c.req.query('status') || 'actionable';
+  const clauses: string[] = ['1=1'];
+  const binds: unknown[] = [];
+
+  if (category !== 'all') {
+    clauses.push('pitch_category = ?');
+    binds.push(category);
+  }
+  if (status === 'actionable') {
+    clauses.push("status NOT IN ('ignored_scam', 'do_not_contact')");
+  } else if (status !== 'all') {
+    clauses.push('status = ?');
+    binds.push(status);
+  }
+
+  const { results } = await c.env.DB.prepare(`
+    SELECT * FROM spam_prospects
+    WHERE ${clauses.join(' AND ')}
+    ORDER BY
+      CASE status WHEN 'replied' THEN 0 WHEN 'customer' THEN 1 WHEN 'qualified_buyer' THEN 2 WHEN 'counter_offered' THEN 3 WHEN 'captured' THEN 4 ELSE 5 END,
+      buyer_fit_score DESC, pitch_count DESC, last_seen_at DESC
+    LIMIT 300
+  `)
+    .bind(...binds)
+    .all();
+
+  return c.json({ buyers: results || [] });
+});
+
+async function upsertSpamProspectRecord(
+  db: D1Database,
+  item: {
+    sender_email?: string;
+    sender_name?: string;
+    subject?: string;
+    body_text?: string;
+    source_channel?: string;
+    received_at?: string;
+  }
+): Promise<'inserted' | 'updated' | 'skipped'> {
+  const email = String(item.sender_email || '').trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'skipped';
+  if (
+    email.endsWith('@bootstrapdigitalgroup.com') ||
+    email.endsWith('@mixedwiki.com') ||
+    email.startsWith('noreply@') ||
+    email.startsWith('no-reply@') ||
+    email.startsWith('mailer-daemon@') ||
+    email.startsWith('postmaster@')
+  ) {
+    return 'skipped';
+  }
+
+  const classified = classifyInboundSpamPitch({
+    senderEmail: email,
+    senderName: item.sender_name,
+    subject: item.subject,
+    bodyText: item.body_text,
+  });
+
+  const ts = item.received_at
+    ? String(item.received_at).slice(0, 19).replace('T', ' ')
+    : new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const snippet = `${item.subject ? `[${item.subject}] ` : ''}${String(item.body_text || '').replace(/\s+/g, ' ').trim()}`.slice(0, 420);
+
+  const existing = await db
+    .prepare('SELECT id, pitch_count, status, tags_json FROM spam_prospects WHERE LOWER(sender_email) = ?')
+    .bind(email)
+    .first<{ id: number; pitch_count: number; status: string; tags_json: string }>();
+
+  if (!existing) {
+    const unsubTok = generateUrlSafeToken(20);
+    await db
+      .prepare(
+        `INSERT INTO spam_prospects (
+          sender_email, sender_name, sender_domain, company_name, is_freemail, pitch_category, tags_json,
+          source_channel, pitch_count, last_subject, pitch_snippet, buyer_fit_score, recommended_offer,
+          status, draft_subject, draft_body, unsubscribe_token, first_seen_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        email,
+        String(item.sender_name || '').trim().slice(0, 140),
+        classified.senderDomain,
+        classified.inferredCompany,
+        classified.isFreemail ? 1 : 0,
+        classified.category,
+        JSON.stringify(classified.tags),
+        String(item.source_channel || 'imap_junk').slice(0, 40),
+        String(item.subject || '').trim().slice(0, 220),
+        snippet,
+        classified.buyerFitScore,
+        classified.recommendedOffer,
+        classified.initialStatus,
+        classified.draftSubject,
+        classified.draftBody,
+        unsubTok,
+        ts,
+        ts
+      )
+      .run();
+    return 'inserted';
+  }
+
+  let mergedTags = classified.tags;
+  try {
+    const prev = JSON.parse(existing.tags_json || '[]') as string[];
+    mergedTags = Array.from(new Set([...prev, ...classified.tags]));
+  } catch {
+    // ignore
+  }
+  const nextCount = Number(existing.pitch_count || 1) + 1;
+  const boostedScore = Math.min(99, classified.buyerFitScore + Math.min(12, (nextCount - 1) * 4));
+
+  await db
+    .prepare(
+      `UPDATE spam_prospects SET
+        pitch_count = ?,
+        tags_json = ?,
+        last_subject = CASE WHEN ? != '' THEN ? ELSE last_subject END,
+        pitch_snippet = CASE WHEN ? != '' THEN ? ELSE pitch_snippet END,
+        buyer_fit_score = MAX(buyer_fit_score, ?),
+        last_seen_at = CASE WHEN ? > last_seen_at THEN ? ELSE last_seen_at END,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    )
+    .bind(
+      nextCount,
+      JSON.stringify(mergedTags),
+      String(item.subject || '').trim().slice(0, 220),
+      String(item.subject || '').trim().slice(0, 220),
+      snippet,
+      snippet,
+      boostedScore,
+      ts,
+      ts,
+      existing.id
+    )
+    .run();
+  return 'updated';
+}
+
+app.post('/api/spam-buyers/upsert', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const webhookOk = await checkWebhookAuth(c.req.raw, c.env);
+  if (!webhookOk && ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const body = await c.req.json<{ items?: Array<Record<string, unknown>> } | Record<string, unknown>>();
+  const items = Array.isArray((body as { items?: unknown[] }).items)
+    ? ((body as { items: Array<Record<string, unknown>> }).items)
+    : [body as Record<string, unknown>];
+
+  let inserted = 0;
+  let updated = 0;
+  let skipped = 0;
+  for (const item of items) {
+    const res = await upsertSpamProspectRecord(c.env.DB, {
+      sender_email: String(item.sender_email || item.from_email || ''),
+      sender_name: String(item.sender_name || item.from_name || ''),
+      subject: String(item.subject || ''),
+      body_text: String(item.body_text || item.snippet || ''),
+      source_channel: String(item.source_channel || 'imap_junk'),
+      received_at: item.received_at ? String(item.received_at) : undefined,
+    });
+    if (res === 'inserted') inserted++;
+    else if (res === 'updated') updated++;
+    else skipped++;
+  }
+  return c.json({ ok: true, inserted, updated, skipped });
+});
+
+app.post('/api/spam-buyers/import-inquiries', async (c) => {
+  const body = await c.req.json<{ include_all?: boolean }>().catch(() => ({} as { include_all?: boolean }));
+  const includeAll = body.include_all !== false; // Default true: pull spam + B2B agency pitches from all inquiries
+  const statusClause = includeAll ? "status IN ('spam', 'new', 'reviewed')" : "status = 'spam'";
+  const { results } = await c.env.DB.prepare(
+    `SELECT name, email, requirement, status, created_at FROM inquiries
+     WHERE TRIM(COALESCE(email, '')) != ''
+       AND ${statusClause}
+       AND LOWER(TRIM(email)) NOT LIKE '%@bootstrapdigitalgroup.com'
+       AND LOWER(TRIM(email)) NOT LIKE '%@cakeboot.com'
+       AND LOWER(TRIM(email)) != 'christhompson0531@gmail.com'
+       AND LOWER(TRIM(email)) NOT IN (SELECT LOWER(TRIM(sender_email)) FROM spam_prospects)`
+  ).all<{ name: string; email: string; requirement: string; status: string; created_at: string }>();
+
+  let inserted = 0;
+  let updated = 0;
+  for (const r of results || []) {
+    const out = await upsertSpamProspectRecord(c.env.DB, {
+      sender_email: r.email,
+      sender_name: r.name,
+      subject: r.status === 'spam' ? 'Website Contact Form Pitch' : 'Website Inquiry Contact',
+      body_text: r.requirement,
+      source_channel: r.status === 'spam' ? 'wp_inquiry_spam' : 'wp_inquiry_all',
+      received_at: r.created_at,
+    });
+    if (out === 'inserted') inserted++;
+    else if (out === 'updated') updated++;
+  }
+  return c.json({ ok: true, scanned: (results || []).length, inserted, updated, includeAll });
+});
+
+app.patch('/api/spam-buyers/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = await c.req.json<Record<string, unknown>>();
+  const allowedStatuses = ['captured', 'qualified_buyer', 'counter_offered', 'replied', 'customer', 'do_not_contact', 'ignored_scam'];
+  const st = body.status ? String(body.status) : null;
+  if (st && !allowedStatuses.includes(st)) return c.json({ error: 'Invalid status' }, 400);
+
+  await c.env.DB.prepare(`
+    UPDATE spam_prospects SET
+      status = COALESCE(?, status),
+      pitch_category = COALESCE(?, pitch_category),
+      draft_subject = COALESCE(?, draft_subject),
+      draft_body = COALESCE(?, draft_body),
+      revenue_earned = COALESCE(?, revenue_earned),
+      notes = COALESCE(?, notes),
+      updated_at = datetime('now')
+    WHERE id = ?
+  `)
+    .bind(
+      st,
+      body.pitch_category ? String(body.pitch_category) : null,
+      body.draft_subject !== undefined ? String(body.draft_subject) : null,
+      body.draft_body !== undefined ? String(body.draft_body) : null,
+      body.revenue_earned !== undefined ? Number(body.revenue_earned || 0) : null,
+      body.notes !== undefined ? String(body.notes) : null,
+      id
+    )
+    .run();
+
+  if (st === 'do_not_contact') {
+    const row = await c.env.DB.prepare('SELECT sender_email, sender_domain FROM spam_prospects WHERE id = ?')
+      .bind(id)
+      .first<{ sender_email: string; sender_domain: string }>();
+    if (row) {
+      await recordLeadOptOut(c.env.DB, {
+        email: row.sender_email,
+        rootDomain: row.sender_domain,
+        source: 'manual',
+        reason: 'Spam buyer marked Do Not Contact',
+      });
+    }
+  }
+  return c.json({ ok: true, id });
+});
+
+async function countSpamOffersSentToday(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS cnt FROM spam_prospects WHERE pitched_at IS NOT NULL AND date(pitched_at) = date('now')")
+    .first<{ cnt: number }>();
+  return row?.cnt ?? 0;
+}
+
+async function getSpamAutoSendReadyCount(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM spam_prospects
+       WHERE status = 'qualified_buyer'
+         AND pitched_at IS NULL
+         AND unsubscribed_at IS NULL
+         AND COALESCE(TRIM(sender_email), '') != ''
+         AND COALESCE(TRIM(draft_body), '') != ''
+         AND NOT EXISTS (
+           SELECT 1 FROM lead_do_not_contact d
+           WHERE (d.email != '' AND lower(d.email) = lower(spam_prospects.sender_email))
+              OR (d.root_domain != '' AND lower(d.root_domain) = lower(spam_prospects.sender_domain))
+         )`
+    )
+    .first<{ cnt: number }>();
+  return row?.cnt ?? 0;
+}
+
+async function sendSpamBuyerOfferEmail(
+  env: AppEnv,
+  reqUrl: string,
+  row: Record<string, unknown>,
+  opts: { toEmail?: string; subject?: string; message?: string; testMode: boolean }
+): Promise<{ ok: boolean; status?: number; error?: string; sentTo?: string; testMode?: boolean; unsubscribeUrl?: string; messageId?: string; rateLimited?: boolean }> {
+  const id = Number(row.id);
+  const apiKey = env.BREVO_API_KEY?.trim();
+  if (!apiKey) return { ok: false, status: 400, error: 'BREVO_API_KEY is not configured.' };
+
+  const testEmail = env.STAGING_TEST_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const targetEmail = String(opts.toEmail || row.sender_email || '').trim().toLowerCase();
+
+  const dnc = await lookupDncGuardrail(env.DB, targetEmail, String(row.sender_domain || ''));
+  if (!opts.testMode && (dnc.blocked || row.status === 'do_not_contact' || Boolean(row.unsubscribed_at))) {
+    return { ok: false, status: 409, error: `GUARDRAIL BLOCKED: ${targetEmail} requested no contact.` };
+  }
+
+  let unsubTok = String(row.unsubscribe_token || '').trim();
+  if (!unsubTok) {
+    unsubTok = generateUrlSafeToken(20);
+    await env.DB.prepare('UPDATE spam_prospects SET unsubscribe_token = ? WHERE id = ?').bind(unsubTok, id).run();
+  }
+  const baseUrl = getAppBaseUrl(env, reqUrl);
+  const unsubUrl = `${baseUrl}/unsubscribe-buyer/${encodeURIComponent(unsubTok)}`;
+  const cs = await getCompanySettings(env.DB, env);
+  const fromEmail = env.OUTREACH_SENDER_EMAIL || env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = env.SENDER_NAME || cs.company_name;
+
+  let subject = String(opts.subject || row.draft_subject || 'Overflow SMB Audit Leads — Bootstrap Digital Group').trim();
+  if (opts.testMode && !subject.toUpperCase().includes('[TEST]')) subject = `[TEST] ${subject}`;
+  const plainBody = String(opts.message || row.draft_body || '').trim();
+  if (!plainBody) return { ok: false, status: 400, error: 'Message body cannot be empty.' };
+
+  const formatted = formatOutreachEmailWithUnsubscribe({
+    plainBody,
+    unsubscribeUrl: unsubUrl,
+    companyName: cs.company_name,
+    isTestMode: opts.testMode,
+    intendedEmail: targetEmail,
+    rootDomain: String(row.sender_domain || ''),
+  });
+
+  const sendTo = opts.testMode ? testEmail : targetEmail;
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: fromEmail, name: fromName },
+      replyTo: { email: fromEmail, name: fromName },
+      to: [{ email: sendTo }],
+      subject,
+      htmlContent: formatted.htmlContent,
+      textContent: formatted.textContent,
+      headers: {
+        'List-Unsubscribe': `<${unsubUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      },
+      tags: opts.testMode ? ['bdg-spam-monetize', 'staging-test'] : ['bdg-spam-monetize'],
+    }),
+  });
+  const respData = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+  if (!resp.ok) {
+    return {
+      ok: false,
+      status: resp.status === 429 ? 429 : 502,
+      rateLimited: resp.status === 429,
+      error: respData.message || `Brevo HTTP ${resp.status}`,
+    };
+  }
+
+  if (!opts.testMode) {
+    await env.DB.prepare(
+      `UPDATE spam_prospects SET
+        status = CASE WHEN status IN ('replied', 'customer') THEN status ELSE 'counter_offered' END,
+        pitched_at = datetime('now'),
+        brevo_message_id = ?,
+        draft_subject = ?,
+        draft_body = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    )
+      .bind(respData.messageId || '', subject, plainBody, id)
+      .run();
+  }
+  return { ok: true, sentTo: sendTo, testMode: opts.testMode, unsubscribeUrl: unsubUrl, messageId: respData.messageId || '' };
+}
+
+async function runSpamBuyerAutoSendBatch(
+  env: AppEnv,
+  opts: { maxToSend?: number; reqUrl?: string; ignoreEnabledFlag?: boolean } = {}
+): Promise<{
+  skipped?: boolean;
+  reason?: string;
+  dailyCap: number;
+  sentTodayBefore: number;
+  sentNow: number;
+  sentTodayAfter: number;
+  sentBuyers: Array<{ id: number; email: string; messageId: string }>;
+  errors: Array<{ id: number; email: string; error: string }>;
+}> {
+  const cs = await getCompanySettings(env.DB, env);
+  const dailyCap = cs.spam_auto_send_daily_cap;
+
+  if (env.STAGING_MODE === 'true') {
+    return { skipped: true, reason: 'staging_mode', dailyCap, sentTodayBefore: 0, sentNow: 0, sentTodayAfter: 0, sentBuyers: [], errors: [] };
+  }
+  if (!env.BREVO_API_KEY?.trim()) {
+    return { skipped: true, reason: 'missing_brevo_key', dailyCap, sentTodayBefore: 0, sentNow: 0, sentTodayAfter: 0, sentBuyers: [], errors: [] };
+  }
+  if (!opts.ignoreEnabledFlag && !cs.spam_auto_send_enabled) {
+    const sentTodayBefore = await countSpamOffersSentToday(env.DB);
+    return { skipped: true, reason: 'disabled', dailyCap, sentTodayBefore, sentNow: 0, sentTodayAfter: sentTodayBefore, sentBuyers: [], errors: [] };
+  }
+
+  const sentTodayBefore = await countSpamOffersSentToday(env.DB);
+  const remaining = Math.max(0, dailyCap - sentTodayBefore);
+  if (remaining <= 0) {
+    return { skipped: true, reason: 'daily_cap_reached', dailyCap, sentTodayBefore, sentNow: 0, sentTodayAfter: sentTodayBefore, sentBuyers: [], errors: [] };
+  }
+
+  const limit = Math.max(1, Math.min(3, remaining, Math.round(Number(opts.maxToSend ?? 1))));
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM spam_prospects
+     WHERE status = 'qualified_buyer'
+       AND pitched_at IS NULL
+       AND unsubscribed_at IS NULL
+       AND COALESCE(TRIM(sender_email), '') != ''
+       AND COALESCE(TRIM(draft_body), '') != ''
+       AND NOT EXISTS (
+         SELECT 1 FROM lead_do_not_contact d
+         WHERE (d.email != '' AND lower(d.email) = lower(spam_prospects.sender_email))
+            OR (d.root_domain != '' AND lower(d.root_domain) = lower(spam_prospects.sender_domain))
+       )
+     ORDER BY buyer_fit_score DESC, pitch_count DESC, id ASC
+     LIMIT ?`
+  )
+    .bind(limit)
+    .all<Record<string, unknown>>();
+
+  const sentBuyers: Array<{ id: number; email: string; messageId: string }> = [];
+  const errors: Array<{ id: number; email: string; error: string }> = [];
+  const reqUrl = opts.reqUrl || env.APP_BASE_URL || 'https://cakeboot.bootstrapdigitalgroup.com';
+
+  for (let i = 0; i < (results || []).length; i++) {
+    if (i > 0) await sleepMs(1500);
+    const row = results![i];
+    const res = await sendSpamBuyerOfferEmail(env, reqUrl, row, { testMode: false });
+    if (res.ok) {
+      sentBuyers.push({ id: Number(row.id), email: String(row.sender_email || ''), messageId: res.messageId || '' });
+    } else {
+      errors.push({ id: Number(row.id), email: String(row.sender_email || ''), error: res.error || 'Unknown error' });
+      if (res.rateLimited) break;
+    }
+  }
+
+  return {
+    dailyCap,
+    sentTodayBefore,
+    sentNow: sentBuyers.length,
+    sentTodayAfter: sentTodayBefore + sentBuyers.length,
+    sentBuyers,
+    errors,
+  };
+}
+
+app.get('/api/spam-buyers/auto-send', async (c) => {
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const [sentToday, readyCount] = await Promise.all([
+    countSpamOffersSentToday(c.env.DB),
+    getSpamAutoSendReadyCount(c.env.DB),
+  ]);
+  return c.json({
+    enabled: cs.spam_auto_send_enabled,
+    dailyCap: cs.spam_auto_send_daily_cap,
+    sentToday,
+    remainingToday: Math.max(0, cs.spam_auto_send_daily_cap - sentToday),
+    readyCount,
+    stagingMode: c.env.STAGING_MODE === 'true',
+  });
+});
+
+app.patch('/api/spam-buyers/auto-send', async (c) => {
+  const b = await c.req.json<{ enabled?: boolean; dailyCap?: number }>().catch(() => ({} as { enabled?: boolean; dailyCap?: number }));
+  const enabledVal = b.enabled !== undefined ? (b.enabled ? 1 : 0) : null;
+  const dailyCapVal = b.dailyCap !== undefined ? Math.max(1, Math.min(200, Math.round(Number(b.dailyCap)))) : null;
+  await c.env.DB.prepare(
+    `UPDATE company_settings SET
+      spam_auto_send_enabled = COALESCE(?, spam_auto_send_enabled),
+      spam_auto_send_daily_cap = COALESCE(?, spam_auto_send_daily_cap),
+      updated_at = datetime('now')
+     WHERE id = 1`
+  )
+    .bind(enabledVal, dailyCapVal)
+    .run();
+
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const [sentToday, readyCount] = await Promise.all([
+    countSpamOffersSentToday(c.env.DB),
+    getSpamAutoSendReadyCount(c.env.DB),
+  ]);
+  return c.json({
+    ok: true,
+    enabled: cs.spam_auto_send_enabled,
+    dailyCap: cs.spam_auto_send_daily_cap,
+    sentToday,
+    remainingToday: Math.max(0, cs.spam_auto_send_daily_cap - sentToday),
+    readyCount,
+  });
+});
+
+app.post('/api/spam-buyers/auto-send/run', async (c) => {
+  const b = await c.req.json<{ maxToSend?: number }>().catch(() => ({} as { maxToSend?: number }));
+  const result = await runSpamBuyerAutoSendBatch(c.env, {
+    maxToSend: b.maxToSend ?? 1,
+    reqUrl: c.req.url,
+    ignoreEnabledFlag: true,
+  });
+  return c.json({ ok: result.errors.length === 0 || result.sentNow > 0, ...result });
+});
+
+app.post('/api/spam-buyers/:id/send-sample-5', async (c) => {
+  const id = Number(c.req.param('id'));
+  const row = await c.env.DB.prepare('SELECT * FROM spam_prospects WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!row) return c.json({ error: 'Spam buyer not found' }, 404);
+  const sampleRows = await pullRotatingSample5Pack(c.env.DB);
+  if (!sampleRows.length) return c.json({ error: 'No eligible partner_pool leads available for a sample pack.' }, 400);
+  const sampleLines = sampleRows
+    .map((r, idx) => `${idx + 1}. ${r.company_name || r.root_domain} (${r.city || 'Bay Area'}) — ${r.category || 'SMB'} — ${r.contact_email}`)
+    .join('\n');
+  const subject = `Your Fresh 5-Lead Sample Pack — Bootstrap Digital Group`;
+  const message =
+    `Hi there,\n\nHere is a fresh rotated 5-lead sample pack from our MX-verified California SMB pool:\n\n` +
+    `${sampleLines}\n\n` +
+    `Full packs:\n• 50 verified SMB contacts: $125 one-time\n• Ongoing fresh feed: $149/mo\n\n` +
+    `Reply if you'd like to grab your first 50-pack!\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`;
+  const isStaging = c.env.STAGING_MODE === 'true';
+  const res = await sendSpamBuyerOfferEmail(c.env, c.req.url, row, { subject, message, testMode: isStaging });
+  if (!res.ok) return c.json({ error: res.error || 'Send failed' }, (res.status || 502) as 400 | 409 | 429 | 502);
+  return c.json({ ...res, sampleCount: sampleRows.length, sampleDomains: sampleRows.map((r) => r.root_domain) });
+});
+
+app.post('/api/spam-buyers/:id/send-offer', async (c) => {
+  const id = Number(c.req.param('id'));
+  const row = await c.env.DB.prepare('SELECT * FROM spam_prospects WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!row) return c.json({ error: 'Spam buyer not found' }, 404);
+  const body = await c.req.json<{ to_email?: string; subject?: string; message?: string; test_mode?: boolean }>();
+  const isStaging = c.env.STAGING_MODE === 'true';
+  const isTestMode = isStaging ? true : Boolean(body.test_mode);
+  const res = await sendSpamBuyerOfferEmail(c.env, c.req.url, row, {
+    toEmail: body.to_email,
+    subject: body.subject,
+    message: body.message,
+    testMode: isTestMode,
+  });
+  if (!res.ok) return c.json({ error: res.error || 'Send failed' }, (res.status || 502) as 400 | 409 | 429 | 502);
+  return c.json(res);
 });
 
 app.post('/api/team', async (c) => {
@@ -3098,10 +6814,18 @@ app.post('/api/team', async (c) => {
     }
   }
   const role = ['admin', 'director', 'partner', 'associate', 'candidate'].includes(String(b.role)) ? String(b.role) : 'associate';
+  const rawManaged = Array.isArray(b.managed_client_ids) ? b.managed_client_ids : [];
+  const cleanManaged = rawManaged.includes('all')
+    ? ['all']
+    : Array.from(new Set(rawManaged.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+  if (role !== 'candidate' && cleanManaged.length === 0) {
+    return c.json({ error: 'Clients managed is required — select All Clients or at least one client.' }, 400);
+  }
+  const managedJson = JSON.stringify(cleanManaged);
   const res = await c.env.DB.prepare(
-    `INSERT INTO team_members (role, name, email, mobile, city, state, profile_link, notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+    `INSERT INTO team_members (role, name, email, mobile, city, state, profile_link, notes, status, managed_client_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
   )
-    .bind(role, name, email, String(b.mobile || ''), String(b.city || ''), String(b.state || ''), sanitizeHttpUrl(b.profile_link), String(b.notes || ''))
+    .bind(role, name, email, String(b.mobile || ''), String(b.city || ''), String(b.state || ''), sanitizeHttpUrl(b.profile_link), String(b.notes || ''), managedJson)
     .run();
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'team.create', target: `${name} (${role})` });
@@ -3129,6 +6853,14 @@ app.patch('/api/team/:id', async (c) => {
   const nextRole =
     b.role && ['admin', 'director', 'partner', 'associate', 'candidate'].includes(String(b.role)) ? String(b.role) : null;
   const nextStatus = b.status && ['active', 'inactive'].includes(String(b.status)) ? String(b.status) : null;
+  let nextManagedJson: string | null = null;
+  if (b.managed_client_ids !== undefined) {
+    const rawManaged = Array.isArray(b.managed_client_ids) ? b.managed_client_ids : [];
+    const cleanManaged = rawManaged.includes('all')
+      ? ['all']
+      : Array.from(new Set(rawManaged.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+    nextManagedJson = JSON.stringify(cleanManaged);
+  }
   await c.env.DB.prepare(
     `UPDATE team_members SET
       name = COALESCE(NULLIF(?, ''), name),
@@ -3137,7 +6869,8 @@ app.patch('/api/team/:id', async (c) => {
       mobile = COALESCE(?, mobile),
       city = COALESCE(?, city),
       state = COALESCE(?, state),
-      status = COALESCE(?, status)
+      status = COALESCE(?, status),
+      managed_client_ids = COALESCE(?, managed_client_ids)
      WHERE id = ?`
   )
     .bind(
@@ -3148,6 +6881,7 @@ app.patch('/api/team/:id', async (c) => {
       b.city !== undefined ? String(b.city) : null,
       b.state !== undefined ? String(b.state) : null,
       nextStatus,
+      nextManagedJson,
       id
     )
     .run();
@@ -3262,6 +6996,9 @@ app.patch('/api/settings', async (c) => {
       default_tax_rate = COALESCE(?, default_tax_rate),
       invoice_footer = COALESCE(?, invoice_footer),
       outreach_daily_cap = COALESCE(?, outreach_daily_cap),
+      outreach_auto_send_enabled = COALESCE(?, outreach_auto_send_enabled),
+      outreach_auto_send_daily_cap = COALESCE(?, outreach_auto_send_daily_cap),
+      outreach_auto_send_campaign = COALESCE(NULLIF(?, ''), outreach_auto_send_campaign),
       admin_display_name = COALESCE(NULLIF(?, ''), admin_display_name),
       admin_avatar_url = COALESCE(?, admin_avatar_url),
       session_ttl_days = COALESCE(?, session_ttl_days),
@@ -3284,7 +7021,10 @@ app.patch('/api/settings', async (c) => {
       b.payment_methods !== undefined ? String(b.payment_methods).trim() : null,
       b.default_tax_rate !== undefined ? Number(b.default_tax_rate) : null,
       b.invoice_footer !== undefined ? String(b.invoice_footer).trim() : null,
-      b.outreach_daily_cap !== undefined ? Math.max(1, Math.min(300, Number(b.outreach_daily_cap))) : null,
+      b.outreach_daily_cap !== undefined ? Math.max(0, Math.min(500, Math.round(Number(b.outreach_daily_cap)))) : null,
+      b.outreach_auto_send_enabled !== undefined ? (b.outreach_auto_send_enabled ? 1 : 0) : null,
+      b.outreach_auto_send_daily_cap !== undefined ? Math.max(1, Math.min(300, Math.round(Number(b.outreach_auto_send_daily_cap)))) : null,
+      b.outreach_auto_send_campaign !== undefined ? String(b.outreach_auto_send_campaign).trim() : null,
       b.admin_display_name !== undefined ? String(b.admin_display_name).trim() : null,
       b.admin_avatar_url !== undefined ? sanitizeHttpUrl(b.admin_avatar_url) : null,
       ttlDays
@@ -3707,15 +7447,59 @@ function normalizeVaultDomain(raw: string): string {
     .replace(/\/.*$/, '');
 }
 
+async function getManagedClientScope(
+  db: D1Database,
+  ctx: { username: string; effectiveRole: AppRole; authMethod: string }
+): Promise<{ isAll: boolean; ids: Set<number> }> {
+  if (ctx.effectiveRole === 'admin' || ctx.authMethod === 'bearer') {
+    return { isAll: true, ids: new Set<number>() };
+  }
+  const email = String(ctx.username || '').trim().toLowerCase();
+  if (!email.includes('@')) return { isAll: false, ids: new Set<number>() };
+  const row = await db
+    .prepare("SELECT managed_client_ids FROM team_members WHERE LOWER(TRIM(email)) = ? AND status = 'active' LIMIT 1")
+    .bind(email)
+    .first<{ managed_client_ids?: string }>();
+  if (!row?.managed_client_ids) return { isAll: false, ids: new Set<number>() };
+  try {
+    const arr = JSON.parse(row.managed_client_ids);
+    if (!Array.isArray(arr)) return { isAll: false, ids: new Set<number>() };
+    if (arr.includes('all')) return { isAll: true, ids: new Set<number>() };
+    return { isAll: false, ids: new Set<number>(arr.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)) };
+  } catch {
+    return { isAll: false, ids: new Set<number>() };
+  }
+}
+
 app.get('/api/vault', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const isVaultAdmin = ctx.effectiveRole === 'admin';
+  const isPartnerOnly = ctx.effectiveRole === 'partner';
+  const scope = await getManagedClientScope(c.env.DB, ctx);
   const domain = (c.req.query('domain') || '').trim().toLowerCase();
   const clientId = (c.req.query('client_id') || '').trim();
   const category = (c.req.query('category') || 'all').trim().toLowerCase();
-  const billing = (c.req.query('billing') || 'all').trim().toLowerCase();
+  const billing = isVaultAdmin ? (c.req.query('billing') || 'all').trim().toLowerCase() : 'all';
   const q = (c.req.query('q') || '').trim().toLowerCase();
 
   const clauses: string[] = [];
   const binds: unknown[] = [];
+  if (!isVaultAdmin) {
+    clauses.push("ds.category != 'registrar'");
+  }
+  // Partners ONLY see assigned customer vault items (never internal/unassigned)
+  if (isPartnerOnly) {
+    clauses.push('ds.client_id IS NOT NULL');
+    if (!scope.isAll) {
+      if (scope.ids.size === 0) {
+        clauses.push('1=0');
+      } else {
+        const idList = [...scope.ids];
+        clauses.push(`ds.client_id IN (${idList.map(() => '?').join(',')})`);
+        binds.push(...idList);
+      }
+    }
+  }
   if (domain && domain !== 'all') {
     clauses.push('LOWER(ds.domain) = ?');
     binds.push(domain);
@@ -3736,13 +7520,23 @@ app.get('/api/vault', async (c) => {
     clauses.push('ds.billing_monitored = 1');
   }
   if (q) {
-    clauses.push(
-      '(LOWER(ds.domain) LIKE ? OR LOWER(ds.customer_group) LIKE ? OR LOWER(COALESCE(cl.name, "")) LIKE ? OR LOWER(ds.account_label) LIKE ? OR LOWER(ds.username) LIKE ? OR LOWER(ds.login_url) LIKE ? OR LOWER(ds.payment_cards_json) LIKE ?)'
-    );
-    const like = `%${q}%`;
-    binds.push(like, like, like, like, like, like, like);
+    if (isVaultAdmin) {
+      clauses.push(
+        '(LOWER(ds.domain) LIKE ? OR LOWER(ds.customer_group) LIKE ? OR LOWER(COALESCE(cl.name, "")) LIKE ? OR LOWER(ds.account_label) LIKE ? OR LOWER(ds.username) LIKE ? OR LOWER(ds.login_url) LIKE ? OR LOWER(ds.payment_cards_json) LIKE ?)'
+      );
+      const like = `%${q}%`;
+      binds.push(like, like, like, like, like, like, like);
+    } else {
+      clauses.push(
+        '(LOWER(ds.domain) LIKE ? OR LOWER(ds.customer_group) LIKE ? OR LOWER(COALESCE(cl.name, "")) LIKE ? OR LOWER(ds.account_label) LIKE ? OR LOWER(ds.username) LIKE ? OR LOWER(ds.login_url) LIKE ?)'
+      );
+      const like = `%${q}%`;
+      binds.push(like, like, like, like, like, like);
+    }
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const nonAdminScope = isVaultAdmin ? '' : "WHERE category != 'registrar'";
+  const clientCountFilter = isVaultAdmin ? '' : "AND ds.category != 'registrar'";
   const [rowsRes, domRes, sitesRes, clientsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT ds.id, ds.site_id, ds.client_id, cl.name AS client_name, cl.status AS client_status, ds.domain, ds.customer_group,
@@ -3760,23 +7554,41 @@ app.get('/api/vault', async (c) => {
     c.env.DB.prepare(
       `SELECT domain, customer_group, COUNT(*) AS cnt
        FROM domain_secrets
+       ${nonAdminScope}
        GROUP BY domain
        ORDER BY domain ASC`
     ).all(),
     c.env.DB.prepare('SELECT id, domain, client_id FROM sites ORDER BY domain ASC').all(),
     c.env.DB.prepare(
       `SELECT c.id, c.name, c.status,
-              (SELECT COUNT(*) FROM domain_secrets ds WHERE ds.client_id = c.id) AS secret_count
+              (SELECT COUNT(*) FROM domain_secrets ds WHERE ds.client_id = c.id ${clientCountFilter}) AS secret_count
        FROM clients c ORDER BY c.name ASC`
     ).all(),
   ]);
 
   const enriched = (rowsRes.results || []).map((row) => {
+    const rowClientId = Number(row.client_id || 0);
+    const canReveal = isVaultAdmin || scope.isAll || (rowClientId > 0 && scope.ids.has(rowClientId));
+    const accessReason = canReveal ? '' : 'Restricted: You are not assigned to this client. Ask Admin to add it under Clients Managed.';
+    if (!isVaultAdmin) {
+      return {
+        ...row,
+        can_reveal: canReveal,
+        access_denied_reason: accessReason,
+        billing_monitored: 0,
+        payment_cards_json: '[]',
+        payment_verified_at: '',
+        payment_cards: [],
+        payment_health: evaluateAccountPaymentHealth(false, [], 62),
+      };
+    }
     const monitored = Boolean(Number(row.billing_monitored || 0));
     const cards = parseStoredPaymentCards(row.payment_cards_json);
     const health = evaluateAccountPaymentHealth(monitored, cards, 62);
     return {
       ...row,
+      can_reveal: true,
+      access_denied_reason: '',
       billing_monitored: monitored ? 1 : 0,
       payment_cards: cards,
       payment_health: health,
@@ -3796,6 +7608,7 @@ app.get('/api/vault', async (c) => {
 
   return c.json({
     encrypted: Boolean(c.env.VAULT_ENCRYPTION_KEY),
+    scoped: !isVaultAdmin,
     secrets,
     domains: domRes.results || [],
     knownSites: sitesRes.results || [],
@@ -3883,6 +7696,11 @@ app.post('/api/vault', async (c) => {
   let domain = normalizeVaultDomain(String(b.domain || ''));
   const accountLabel = String(b.account_label || '').trim();
   const explicitClientId = b.client_id ? Number(b.client_id) : null;
+  const ctxCreate = await resolveRequestRole(c.req.raw, c.env);
+  const scopeCreate = await getManagedClientScope(c.env.DB, ctxCreate);
+  if (!scopeCreate.isAll && (!explicitClientId || !scopeCreate.ids.has(explicitClientId))) {
+    return c.json({ error: 'Restricted: You can only add secrets for clients assigned to you.' }, 403);
+  }
   if (!domain && explicitClientId) domain = 'client-wide';
   if (!domain || !accountLabel) {
     return c.json({ error: 'Domain (or Client) and Account Label are required' }, 400);
@@ -3955,6 +7773,11 @@ app.patch('/api/vault/:id', async (c) => {
   const b = await c.req.json<Record<string, unknown>>();
   const existing = await c.env.DB.prepare('SELECT * FROM domain_secrets WHERE id = ?').bind(id).first<Record<string, unknown>>();
   if (!existing) return c.json({ error: 'Secret not found' }, 404);
+  const ctxEdit = await resolveRequestRole(c.req.raw, c.env);
+  const scopeEdit = await getManagedClientScope(c.env.DB, ctxEdit);
+  if (!scopeEdit.isAll && (!existing.client_id || !scopeEdit.ids.has(Number(existing.client_id)))) {
+    return c.json({ error: 'Restricted: You are not assigned to this client.' }, 403);
+  }
 
   let domain = b.domain !== undefined ? normalizeVaultDomain(String(b.domain)) : String(existing.domain);
   const clientId =
@@ -4058,30 +7881,46 @@ app.patch('/api/vault/:id', async (c) => {
 
 app.post('/api/vault/:id/totp', async (c) => {
   const id = Number(c.req.param('id'));
-  const row = await c.env.DB.prepare('SELECT id, domain, account_label, totp_secret_enc FROM domain_secrets WHERE id = ?')
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const scope = await getManagedClientScope(c.env.DB, ctx);
+  const row = await c.env.DB.prepare('SELECT id, client_id, domain, account_label, category, totp_secret_enc FROM domain_secrets WHERE id = ?')
     .bind(id)
-    .first<{ id: number; domain: string; account_label: string; totp_secret_enc: string }>();
+    .first<{ id: number; client_id: number | null; domain: string; account_label: string; category: string; totp_secret_enc: string }>();
   if (!row || !row.totp_secret_enc) return c.json({ error: 'No 2FA seed configured for this account' }, 404);
+  if (ctx.effectiveRole !== 'admin' && row.category === 'registrar') {
+    return c.json({ error: 'Access denied: Registrar secrets require Admin role.' }, 403);
+  }
+  if (!scope.isAll && (!row.client_id || !scope.ids.has(Number(row.client_id)))) {
+    await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.totp_denied', target: `${row.domain} / ${row.account_label}` });
+    return c.json({ error: 'Restricted: You are not assigned to this client.' }, 403);
+  }
   const seed = await decryptVaultText(row.totp_secret_enc, c.env);
   if (!seed) return c.json({ error: 'Unable to decrypt 2FA seed' }, 500);
   const totp = await generateTotpCode(seed);
-  const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.totp', target: `${row.domain} / ${row.account_label}` });
   return c.json({ ok: true, id: row.id, ...totp }, 200, { 'Cache-Control': 'no-store' });
 });
 
 app.post('/api/vault/:id/reveal', async (c) => {
   const id = Number(c.req.param('id'));
-  const row = await c.env.DB.prepare('SELECT id, domain, account_label, password_enc, notes_enc, backup_codes_enc, has_totp FROM domain_secrets WHERE id = ?')
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const scope = await getManagedClientScope(c.env.DB, ctx);
+  const row = await c.env.DB.prepare('SELECT id, client_id, domain, account_label, category, password_enc, notes_enc, backup_codes_enc, has_totp FROM domain_secrets WHERE id = ?')
     .bind(id)
-    .first<{ id: number; domain: string; account_label: string; password_enc: string; notes_enc: string; backup_codes_enc: string; has_totp: number }>();
+    .first<{ id: number; client_id: number | null; domain: string; account_label: string; category: string; password_enc: string; notes_enc: string; backup_codes_enc: string; has_totp: number }>();
   if (!row) return c.json({ error: 'Secret not found' }, 404);
+  if (ctx.effectiveRole !== 'admin' && row.category === 'registrar') {
+    return c.json({ error: 'Access denied: Registrar secrets require Admin role.' }, 403);
+  }
+  if (!scope.isAll && (!row.client_id || !scope.ids.has(Number(row.client_id)))) {
+    await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.reveal_denied', target: `${row.domain} / ${row.account_label}` });
+    return c.json({ error: 'Restricted: You are not assigned to this client.' }, 403);
+  }
   const [password, notes, backup_codes] = await Promise.all([
     decryptVaultText(row.password_enc, c.env),
     decryptVaultText(row.notes_enc, c.env),
     decryptVaultText(row.backup_codes_enc, c.env),
   ]);
-  const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.reveal', target: `${row.domain} / ${row.account_label}` });
   return c.json({ ok: true, id: row.id, password, notes, backup_codes, has_totp: Boolean(row.has_totp) }, 200, {
     'Cache-Control': 'no-store',
@@ -4221,4 +8060,22 @@ app.post('/api/vault/import', async (c) => {
   return c.json({ ok: true, inserted, updated, skipped });
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext): Promise<void> {
+    if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) return;
+    ctx.waitUntil(
+      Promise.all([
+        syncBrevoEventsFromApi(env, { days: 3, maxEvents: 200 }).catch((err) => {
+          console.error(JSON.stringify({ event: 'brevo_scheduled_sync_error', error: String(err) }));
+        }),
+        runAutoSendBatch(env, { maxToSend: 2 }).catch((err) => {
+          console.error(JSON.stringify({ event: 'outreach_auto_send_error', error: String(err) }));
+        }),
+        runSpamBuyerAutoSendBatch(env, { maxToSend: 1 }).catch((err) => {
+          console.error(JSON.stringify({ event: 'spam_buyer_auto_send_error', error: String(err) }));
+        }),
+      ])
+    );
+  },
+};
