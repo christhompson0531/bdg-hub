@@ -545,6 +545,7 @@ export function renderDashboardHtml(opts: {
         <label style="font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px;">
           <input type="checkbox" id="tx-billable-only" onchange="loadTransactions()" /> Unbilled Only
         </label>
+        <button class="btn btn-ghost" id="btn-reconcile-pt" onclick="reconcilePassThroughs()" title="Identify Namecheap/DreamHost/GoDaddy charges, tag pass-throughs, and add recent ones to open invoices">Reconcile Pass-Throughs</button>
         <button class="btn btn-ghost" onclick="exportTxCsv()">Export CSV</button>
         <button class="btn" onclick="openTxModal()">+ Add Entry</button>
       </div>
@@ -3480,6 +3481,26 @@ async function deleteTx(id) {
   const res = await fetch('/api/transactions/' + id, { method: 'DELETE' });
   if (res.ok) { toast('Transaction deleted'); loadTransactions(); loadDashboard(); }
   else toast('Failed to delete transaction', false);
+}
+
+async function reconcilePassThroughs() {
+  const btn = document.getElementById('btn-reconcile-pt');
+  if (btn) { btn.disabled = true; btn.textContent = 'Reconciling...'; }
+  try {
+    const res = await fetch('/api/transactions/reconcile-passthrough', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoInvoice: true, minDate: '2026-09-01' }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Reconcile failed', false);
+    toast('Scanned ' + (d.scanned || 0) + ' registrar charges: ' + (d.tagged || 0) + ' tagged, ' + (d.invoicedItems || 0) + ' added to invoices (' + (d.createdInvoices || 0) + ' new)');
+    await loadTransactions();
+  } catch (err) {
+    toast('Reconcile error: ' + err, false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Reconcile Pass-Throughs'; }
+  }
 }
 
 function exportTxCsv() {

@@ -2704,6 +2704,247 @@ app.get('/api/transactions', async (c) => {
   });
 });
 
+const INTERNAL_BDG_DOMAINS = new Set([
+  'bootstrapdigitalgroup.com',
+  'cakeboot.com',
+  'mixedwiki.com',
+  'shadowplanapp.com',
+  'shadowplan.io',
+  'thechristhompson.com',
+]);
+
+function detectRegistrarInfo(description: string): {
+  vendor: 'Namecheap' | 'DreamHost' | 'GoDaddy';
+  kind: 'SSL' | 'Domain' | 'Hosting' | 'Add-on' | 'Registrar';
+  domains: string[];
+} | null {
+  const low = description.toLowerCase();
+  let vendor: 'Namecheap' | 'DreamHost' | 'GoDaddy' | null = null;
+  if (/name\s*cheap/.test(low)) vendor = 'Namecheap';
+  else if (/dream\s*host/.test(low)) vendor = 'DreamHost';
+  else if (/go\s*daddy/.test(low)) vendor = 'GoDaddy';
+  if (!vendor) return null;
+
+  let kind: 'SSL' | 'Domain' | 'Hosting' | 'Add-on' | 'Registrar' = 'Registrar';
+  if (/\bssl\b|certificate|positivessl/.test(low)) kind = 'SSL';
+  else if (/\bfastvpn\b|\bvpn\b|private email|workspace|email/.test(low)) kind = 'Add-on';
+  else if (/\bhosting\b|\bserver\b|\bvps\b|\bdreamhost\b/.test(low) && !/\bdomain\b/.test(low)) kind = 'Hosting';
+  else if (/\bdomain\b|\brenewal\b|\bregistration\b/.test(low)) kind = 'Domain';
+
+  const matches = low.match(/\b(?:[a-z0-9-]+\.)+(?:com|org|net|co|io|ai|us|biz|info|app|dev)\b/g) || [];
+  const domains = Array.from(new Set(matches.map((d) => d.replace(/^www\./, ''))));
+  return { vendor, kind, domains };
+}
+
+function stripOldRegistrarTag(desc: string): string {
+  return desc.replace(/\s*\[(?:Namecheap|DreamHost|GoDaddy)\s*·[^\]]+\]\s*$/i, '').trim();
+}
+
+async function recalcInvoiceTotals(db: D1Database, invoiceId: number): Promise<void> {
+  const inv = await db.prepare('SELECT tax_rate FROM invoices WHERE id = ?').bind(invoiceId).first<{ tax_rate: number }>();
+  const taxRate = Number(inv?.tax_rate || 0);
+  const { results } = await db
+    .prepare('SELECT line_total, is_taxable FROM invoice_items WHERE invoice_id = ?')
+    .bind(invoiceId)
+    .all<{ line_total: number; is_taxable: number }>();
+  let subtotal = 0;
+  let taxable = 0;
+  for (const r of results || []) {
+    const lt = Number(r.line_total || 0);
+    subtotal += lt;
+    if (Number(r.is_taxable || 0) === 1) taxable += lt;
+  }
+  const taxAmount = Math.round(taxable * (taxRate / 100) * 100) / 100;
+  const payable = Math.round((subtotal + taxAmount) * 100) / 100;
+  await db
+    .prepare(
+      "UPDATE invoices SET subtotal = ?, tax_amount = ?, payable_amount = ?, updated_at = datetime('now') WHERE id = ?"
+    )
+    .bind(Math.round(subtotal * 100) / 100, taxAmount, payable, invoiceId)
+    .run();
+}
+
+async function reconcilePassThroughCharges(
+  db: D1Database,
+  opts: { autoInvoice?: boolean; minDate?: string; txIds?: number[] } = {}
+): Promise<{
+  scanned: number;
+  tagged: number;
+  matchedClients: number;
+  internalCount: number;
+  needsReviewCount: number;
+  invoicedItems: number;
+  createdInvoices: number;
+  actions: Array<{ txId: number; description: string; status: string; invoiceNo?: string }>;
+}> {
+  const autoInvoice = opts.autoInvoice !== false;
+  const minDate = opts.minDate || '2026-09-01';
+
+  const [siteRows, clientRows] = await Promise.all([
+    db.prepare('SELECT domain, client_id FROM sites WHERE client_id IS NOT NULL').all<{ domain: string; client_id: number }>(),
+    db.prepare('SELECT id, name, billing_email FROM clients').all<{ id: number; name: string; billing_email: string }>(),
+  ]);
+  const clientById = new Map<number, { id: number; name: string; billing_email: string }>();
+  for (const cl of clientRows.results || []) clientById.set(Number(cl.id), cl);
+
+  const domainToClient = new Map<string, number>();
+  for (const s of siteRows.results || []) {
+    const d = String(s.domain || '').toLowerCase().replace(/^www\./, '').trim();
+    if (d) domainToClient.set(d, Number(s.client_id));
+  }
+
+  let txQuery = "SELECT id, tx_date, type, category, description, amount, client_id, is_billable, billed_invoice_id FROM transactions WHERE type = 'expense'";
+  const binds: Array<string | number> = [];
+  if (opts.txIds && opts.txIds.length > 0) {
+    txQuery += ` AND id IN (${opts.txIds.map(() => '?').join(',')})`;
+    binds.push(...opts.txIds);
+  }
+  txQuery += ' ORDER BY tx_date ASC, id ASC';
+  const txRes = await db.prepare(txQuery).bind(...binds).all<{
+    id: number;
+    tx_date: string;
+    type: string;
+    category: string;
+    description: string;
+    amount: number;
+    client_id: number | null;
+    is_billable: number;
+    billed_invoice_id: number | null;
+  }>();
+
+  let scanned = 0;
+  let tagged = 0;
+  let matchedClients = 0;
+  let internalCount = 0;
+  let needsReviewCount = 0;
+  let invoicedItems = 0;
+  let createdInvoices = 0;
+  const actions: Array<{ txId: number; description: string; status: string; invoiceNo?: string }> = [];
+
+  for (const tx of txRes.results || []) {
+    const baseDesc = stripOldRegistrarTag(tx.description || '');
+    const info = detectRegistrarInfo(baseDesc);
+    if (!info) continue;
+    scanned++;
+
+    let matchedClientId: number | null = tx.client_id ? Number(tx.client_id) : null;
+    let isInternal = false;
+
+    if (!matchedClientId) {
+      for (const d of info.domains) {
+        if (INTERNAL_BDG_DOMAINS.has(d)) {
+          isInternal = true;
+          break;
+        }
+        if (domainToClient.has(d)) {
+          matchedClientId = domainToClient.get(d)!;
+          break;
+        }
+      }
+      if (!matchedClientId && !isInternal) {
+        const low = baseDesc.toLowerCase();
+        if (/\brashmi/.test(low)) matchedClientId = 5;
+        else if (/\bdr\s*dawn|\bdrdawn|\bcareerpsyc|\bexecpsyc|\bworkpsyc/.test(low)) matchedClientId = 7;
+        else if (/\bmba\b|\bmbacswp/.test(low)) matchedClientId = 6;
+        else if (/\bshort\s*circuit/.test(low)) matchedClientId = 2;
+        else if (/\bcore\s*builder/.test(low)) matchedClientId = 4;
+        else if (/\bthe\s*core\s*compan|\bcore\s*compan/.test(low)) matchedClientId = 3;
+        else if (/\bfastvpn\b/.test(low)) isInternal = true;
+      }
+    }
+
+    const domLabel = info.domains.length ? ` · ${info.domains.join(', ')}` : '';
+    let tagSuffix = '';
+    let newBillable = tx.is_billable ? 1 : 0;
+
+    if (matchedClientId && clientById.has(matchedClientId)) {
+      const clName = clientById.get(matchedClientId)!.name;
+      tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Pass-Through: ${clName}]`;
+      newBillable = 1;
+      matchedClients++;
+    } else if (isInternal) {
+      tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Internal BDG]`;
+      internalCount++;
+    } else {
+      tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Review: Assign Client]`;
+      needsReviewCount++;
+    }
+
+    const newDesc = `${baseDesc}${tagSuffix}`;
+    if (newDesc !== tx.description || (matchedClientId && matchedClientId !== tx.client_id) || newBillable !== tx.is_billable) {
+      await db
+        .prepare('UPDATE transactions SET description = ?, client_id = COALESCE(?, client_id), is_billable = ? WHERE id = ?')
+        .bind(newDesc, matchedClientId, newBillable, tx.id)
+        .run();
+      tagged++;
+    }
+
+    // Auto-invoice recent unbilled pass-through charges onto oldest open/unpaid invoice (or open a new draft invoice)
+    if (
+      autoInvoice &&
+      matchedClientId &&
+      newBillable === 1 &&
+      !tx.billed_invoice_id &&
+      tx.tx_date >= minDate &&
+      Number(tx.amount) > 0
+    ) {
+      let inv = await db
+        .prepare(
+          "SELECT id, invoice_no FROM invoices WHERE client_id = ? AND is_deleted = 0 AND status IN ('draft', 'unpaid', 'open', 'overdue') ORDER BY invoice_date ASC, id ASC LIMIT 1"
+        )
+        .bind(matchedClientId)
+        .first<{ id: number; invoice_no: string }>();
+
+      let invoiceId: number;
+      let invoiceNo: string;
+      if (inv) {
+        invoiceId = inv.id;
+        invoiceNo = inv.invoice_no;
+      } else {
+        const ym = tx.tx_date.slice(0, 7).replace('-', '');
+        invoiceNo = `BDG-PT-${ym}-${matchedClientId}-${tx.id}`;
+        const due = new Date(`${tx.tx_date}T00:00:00Z`);
+        due.setUTCDate(due.getUTCDate() + 30);
+        const dueStr = due.toISOString().slice(0, 10);
+        const ins = await db
+          .prepare(
+            `INSERT INTO invoices (client_id, invoice_no, invoice_date, due_date, subtotal, tax_rate, tax_amount, payable_amount, status, remark)
+             VALUES (?, ?, ?, ?, 0, 0, 0, 0, 'unpaid', ?)`
+          )
+          .bind(matchedClientId, invoiceNo, tx.tx_date, dueStr, 'Auto-created for registrar pass-through charge.')
+          .run();
+        invoiceId = Number(ins.meta.last_row_id);
+        createdInvoices++;
+      }
+
+      const itemDesc = `${info.vendor} ${info.kind}${domLabel} (pass-through from ${tx.tx_date})`;
+      await db
+        .prepare(
+          `INSERT INTO invoice_items (invoice_id, entry_date, description, qty, unit_price, is_taxable, line_total, source_transaction_id)
+           VALUES (?, ?, ?, 1, ?, 0, ?, ?)`
+        )
+        .bind(invoiceId, tx.tx_date, itemDesc, Number(tx.amount), Number(tx.amount), tx.id)
+        .run();
+
+      await recalcInvoiceTotals(db, invoiceId);
+      await db.prepare('UPDATE transactions SET billed_invoice_id = ? WHERE id = ?').bind(invoiceId, tx.id).run();
+      invoicedItems++;
+      actions.push({ txId: tx.id, description: newDesc, status: inv ? 'added_to_open_invoice' : 'created_new_invoice', invoiceNo });
+    }
+  }
+
+  return { scanned, tagged, matchedClients, internalCount, needsReviewCount, invoicedItems, createdInvoices, actions };
+}
+
+app.post('/api/transactions/reconcile-passthrough', async (c) => {
+  const b = await c.req.json<{ autoInvoice?: boolean; minDate?: string }>().catch(() => ({} as { autoInvoice?: boolean; minDate?: string }));
+  const res = await reconcilePassThroughCharges(c.env.DB, {
+    autoInvoice: b.autoInvoice !== false,
+    minDate: b.minDate || '2026-09-01',
+  });
+  return c.json({ ok: true, ...res });
+});
+
 app.post('/api/transactions/import', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) {
     return c.json({ error: 'Unauthorized' }, 401);
@@ -2743,6 +2984,9 @@ app.post('/api/transactions/import', async (c) => {
       .run();
     if (res.meta.changes > 0) inserted++;
     else skipped++;
+  }
+  if (inserted > 0) {
+    c.executionCtx.waitUntil(reconcilePassThroughCharges(c.env.DB, { autoInvoice: true, minDate: '2026-09-01' }).catch(() => {}));
   }
   return c.json({ ok: true, inserted, skipped });
 });
@@ -2786,6 +3030,14 @@ app.post('/api/transactions', async (c) => {
         body: JSON.stringify({ id: res.meta.last_row_id, tx_date: txDate, type, description: desc, amount, category: body.category || 'other' }),
       }).catch(() => {})
     );
+  }
+
+  if (res.meta.changes > 0 && res.meta.last_row_id) {
+    await reconcilePassThroughCharges(c.env.DB, {
+      autoInvoice: true,
+      minDate: '2026-09-01',
+      txIds: [Number(res.meta.last_row_id)],
+    }).catch(() => {});
   }
 
   return c.json({ ok: true, id: res.meta.last_row_id, inserted: res.meta.changes > 0 }, 201);
@@ -8064,18 +8316,26 @@ export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext): Promise<void> {
     if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) return;
-    ctx.waitUntil(
-      Promise.all([
-        syncBrevoEventsFromApi(env, { days: 3, maxEvents: 200 }).catch((err) => {
-          console.error(JSON.stringify({ event: 'brevo_scheduled_sync_error', error: String(err) }));
-        }),
-        runAutoSendBatch(env, { maxToSend: 2 }).catch((err) => {
-          console.error(JSON.stringify({ event: 'outreach_auto_send_error', error: String(err) }));
-        }),
-        runSpamBuyerAutoSendBatch(env, { maxToSend: 1 }).catch((err) => {
-          console.error(JSON.stringify({ event: 'spam_buyer_auto_send_error', error: String(err) }));
-        }),
-      ])
-    );
+    const now = new Date();
+    const tasks: Promise<unknown>[] = [
+      syncBrevoEventsFromApi(env, { days: 3, maxEvents: 200 }).catch((err) => {
+        console.error(JSON.stringify({ event: 'brevo_scheduled_sync_error', error: String(err) }));
+      }),
+      runAutoSendBatch(env, { maxToSend: 2 }).catch((err) => {
+        console.error(JSON.stringify({ event: 'outreach_auto_send_error', error: String(err) }));
+      }),
+      runSpamBuyerAutoSendBatch(env, { maxToSend: 1 }).catch((err) => {
+        console.error(JSON.stringify({ event: 'spam_buyer_auto_send_error', error: String(err) }));
+      }),
+    ];
+    // Run pass-through registrar charge reconciliation once per night (~01:00 AM PST / 09:00 UTC)
+    if (now.getUTCHours() === 9 && now.getUTCMinutes() < 15) {
+      tasks.push(
+        reconcilePassThroughCharges(env.DB, { autoInvoice: true, minDate: '2026-09-01' }).catch((err) => {
+          console.error(JSON.stringify({ event: 'passthrough_reconcile_error', error: String(err) }));
+        })
+      );
+    }
+    ctx.waitUntil(Promise.all(tasks));
   },
 };
