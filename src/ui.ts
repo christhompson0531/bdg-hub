@@ -6521,6 +6521,111 @@ if (_denied === 'finance') {
   toast('Access restricted: Secret Vault & Company Settings require Admin role.', false);
 }
 </script>
+<style>
+#bdg-cc-banner{position:fixed;left:16px;right:16px;bottom:16px;max-width:960px;margin:0 auto;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:14px;padding:14px 18px;box-shadow:0 18px 45px rgba(2,6,23,.45);z-index:9990;display:none;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:13px;line-height:1.45;}
+#bdg-cc-banner a{color:#60a5fa;text-decoration:underline;}
+#bdg-cc-banner .bdg-cc-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
+.bdg-cc-btn{border:1px solid #475569;background:#1e293b;color:#f8fafc;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:600;cursor:pointer;}
+.bdg-cc-btn:hover{background:#334155;}
+.bdg-cc-btn-primary{background:#2563eb;border-color:#2563eb;color:#fff;}
+.bdg-cc-btn-primary:hover{background:#1d4ed8;}
+#bdg-cc-pill{position:fixed;left:14px;bottom:12px;z-index:9980;background:rgba(15,23,42,.88);color:#e2e8f0;border:1px solid #334155;border-radius:999px;padding:5px 11px;font-size:11.5px;font-weight:600;cursor:pointer;display:none;}
+#bdg-cc-modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.65);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px;}
+#bdg-cc-modal{background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:14px;max-width:520px;width:100%;padding:20px;box-shadow:0 24px 60px rgba(2,6,23,.6);}
+#bdg-cc-modal h3{margin:0 0 6px;font-size:17px;color:#fff;}
+#bdg-cc-modal p{margin:0 0 12px;font-size:12.5px;color:#cbd5e1;line-height:1.45;}
+.bdg-cc-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 0;border-top:1px solid #1e293b;}
+.bdg-cc-row strong{display:block;font-size:13px;color:#fff;margin-bottom:2px;}
+.bdg-cc-row span{display:block;font-size:12px;color:#94a3b8;line-height:1.4;}
+#bdg-cc-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid #1e293b;}
+</style>
+<div id="bdg-cc-banner" role="dialog" aria-label="Cookie preferences">
+  <div style="flex:1 1 320px;">
+    <strong style="display:block;margin-bottom:2px;font-size:13.5px;color:#fff;">Your Cookie Preferences</strong>
+    Cakeboot uses strictly necessary cookies for authentication and security, plus optional cookies for UI preferences and analytics. See our <a href="https://bootstrapdigitalgroup.com/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a>.
+  </div>
+  <div class="bdg-cc-btns">
+    <button type="button" class="bdg-cc-btn" id="bdg-cc-manage">Manage Preferences</button>
+    <button type="button" class="bdg-cc-btn" id="bdg-cc-essential">Essential Only</button>
+    <button type="button" class="bdg-cc-btn bdg-cc-btn-primary" id="bdg-cc-accept">Accept All</button>
+  </div>
+</div>
+<button type="button" id="bdg-cc-pill" aria-label="Open cookie preferences">Cookie Preferences</button>
+<div id="bdg-cc-modal-bg" role="dialog" aria-modal="true" aria-label="Manage cookie preferences">
+  <div id="bdg-cc-modal">
+    <h3>Cookie Preferences</h3>
+    <p>Choose which cookie categories you allow in Cakeboot. You can update these anytime from the <strong>Cookie Preferences</strong> pill.</p>
+    <div class="bdg-cc-row">
+      <div><strong>Strictly Necessary</strong><span>Required for sign-in, session security, CSRF protection, and saving your cookie choice. Always active.</span></div>
+      <input type="checkbox" checked disabled style="margin-top:4px;width:18px;height:18px;" />
+    </div>
+    <div class="bdg-cc-row">
+      <div><strong>Preferences &amp; Functional</strong><span>Remembers theme mode, sidebar layout, and KPI privacy toggle.</span></div>
+      <input type="checkbox" id="bdg-cc-pref" style="margin-top:4px;width:18px;height:18px;" />
+    </div>
+    <div class="bdg-cc-row">
+      <div><strong>Analytics &amp; Performance</strong><span>Helps measure portal performance and improve workflows.</span></div>
+      <input type="checkbox" id="bdg-cc-ana" style="margin-top:4px;width:18px;height:18px;" />
+    </div>
+    <div class="bdg-cc-row">
+      <div><strong>Marketing &amp; Attribution</strong><span>Tracks optional campaign attribution where enabled.</span></div>
+      <input type="checkbox" id="bdg-cc-mkt" style="margin-top:4px;width:18px;height:18px;" />
+    </div>
+    <div id="bdg-cc-actions">
+      <button type="button" class="bdg-cc-btn" id="bdg-cc-modal-close">Cancel</button>
+      <button type="button" class="bdg-cc-btn" id="bdg-cc-save">Save Preferences</button>
+      <button type="button" class="bdg-cc-btn bdg-cc-btn-primary" id="bdg-cc-modal-accept">Accept All</button>
+    </div>
+  </div>
+</div>
+<script${nonceAttr}>
+(function(){
+  var COOKIE = 'bdg_cookie_prefs';
+  function readPrefs(){
+    try {
+      var m = document.cookie.match(/(?:^|;\s*)bdg_cookie_prefs=([^;]+)/);
+      if (m) return JSON.parse(decodeURIComponent(m[1]));
+      var ls = localStorage.getItem(COOKIE);
+      if (ls) return JSON.parse(ls);
+    } catch (e) {}
+    return null;
+  }
+  function savePrefs(p){
+    p.necessary = true;
+    p.ts = new Date().toISOString();
+    var v = encodeURIComponent(JSON.stringify(p));
+    var sec = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = COOKIE + '=' + v + '; Path=/; Max-Age=15552000; SameSite=Lax' + sec;
+    try { localStorage.setItem(COOKIE, JSON.stringify(p)); } catch (e) {}
+    document.getElementById('bdg-cc-banner').style.display = 'none';
+    document.getElementById('bdg-cc-modal-bg').style.display = 'none';
+    document.getElementById('bdg-cc-pill').style.display = 'inline-flex';
+  }
+  function openModal(){
+    var p = readPrefs() || { preferences: true, analytics: true, marketing: false };
+    document.getElementById('bdg-cc-pref').checked = !!p.preferences;
+    document.getElementById('bdg-cc-ana').checked = !!p.analytics;
+    document.getElementById('bdg-cc-mkt').checked = !!p.marketing;
+    document.getElementById('bdg-cc-modal-bg').style.display = 'flex';
+  }
+  var existing = readPrefs();
+  if (!existing) document.getElementById('bdg-cc-banner').style.display = 'flex';
+  else document.getElementById('bdg-cc-pill').style.display = 'inline-flex';
+  document.getElementById('bdg-cc-accept').onclick = function(){ savePrefs({ preferences: true, analytics: true, marketing: true }); };
+  document.getElementById('bdg-cc-essential').onclick = function(){ savePrefs({ preferences: false, analytics: false, marketing: false }); };
+  document.getElementById('bdg-cc-manage').onclick = openModal;
+  document.getElementById('bdg-cc-pill').onclick = openModal;
+  document.getElementById('bdg-cc-modal-close').onclick = function(){ document.getElementById('bdg-cc-modal-bg').style.display = 'none'; };
+  document.getElementById('bdg-cc-modal-accept').onclick = function(){ savePrefs({ preferences: true, analytics: true, marketing: true }); };
+  document.getElementById('bdg-cc-save').onclick = function(){
+    savePrefs({
+      preferences: document.getElementById('bdg-cc-pref').checked,
+      analytics: document.getElementById('bdg-cc-ana').checked,
+      marketing: document.getElementById('bdg-cc-mkt').checked
+    });
+  };
+})();
+</script>
 </body>
 </html>`;
 }
