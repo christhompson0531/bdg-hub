@@ -1008,7 +1008,7 @@ export function renderDashboardHtml(opts: {
     <header>
       <h1>Sites, Domains &amp; SSL Registry</h1>
       <div class="toolbar" style="margin:0">
-        <input type="search" autocomplete="off" class="search-box" id="sites-search" placeholder="Search domain, client, host..." oninput="filterTable('sites-body', 'sites-search')" />
+        <input type="search" autocomplete="off" class="search-box" id="sites-search" placeholder="Search domain, client, host..." oninput="renderSitesTable()" />
         <select id="sites-uptime-filter" onchange="renderSitesTable()">
           <option value="all">All Uptime</option>
           <option value="up">Online (Up)</option>
@@ -1024,17 +1024,15 @@ export function renderDashboardHtml(opts: {
         <select id="sites-client-filter" onchange="renderSitesTable()">
           <option value="all">All Clients</option>
         </select>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="toggleAllSiteGroups(true)">Expand All</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="toggleAllSiteGroups(false)">Collapse All</button>
+        ${canViewFinance ? '<button type="button" class="btn btn-sm btn-ghost" onclick="createSiteGroupPrompt()">+ New Group</button>' : ''}
         ${canViewFinance ? '<button class="btn" onclick="openSiteModal()">+ Add Site</button>' : ''}
         ${canViewVault ? '<button class="btn btn-ghost" onclick="navTo(\'vault\', null, null)">Open Secret Vault</button>' : ''}
       </div>
     </header>
     <div class="grid-4" id="sites-summary-cards"></div>
-    <div class="card" style="overflow-x:auto">
-      <table>
-        <thead><tr><th>Domain</th><th>Client</th><th>Host</th><th>Registrar</th><th>CDN</th><th>SSL</th><th>Uptime</th><th>Secrets</th><th>Actions</th></tr></thead>
-        <tbody id="sites-body"></tbody>
-      </table>
-    </div>
+    <div id="sites-groups" style="display:flex;flex-direction:column;gap:12px"></div>
   </section>
 
   <section id="tab-vault" class="tab">
@@ -3746,6 +3744,7 @@ let sitesList = [];
 async function loadSites() {
   const d = await fetch('/api/sites').then(r => r.json());
   sitesList = d.sites || [];
+  siteCustomGroups = d.customGroups || [];
   const cliSel = document.getElementById('sites-client-filter');
   const curCli = cliSel?.value || 'all';
   const cliNames = [...new Set(sitesList.map(s => s.client_name || 'BDG / Misc'))].sort();
@@ -3756,15 +3755,117 @@ async function loadSites() {
   renderSitesTable();
 }
 
+let siteCustomGroups = [];
+let siteExpandedGroups = new Set();
+
+function isSiteRowInactive(s) {
+  const cs = String(s.client_status || '').toLowerCase();
+  return Boolean(Number(s.is_inactive || 0)) || cs === 'archived' || cs === 'inactive';
+}
+
+function toggleSiteGroup(key) {
+  if (siteExpandedGroups.has(key)) siteExpandedGroups.delete(key);
+  else siteExpandedGroups.add(key);
+  renderSitesTable();
+}
+
+function toggleAllSiteGroups(expand) {
+  if (!expand) siteExpandedGroups.clear();
+  else {
+    sitesList.forEach(s => siteExpandedGroups.add(s.client_name || s.group_name || 'BDG / Misc'));
+    siteCustomGroups.forEach(cg => { if (cg.name) siteExpandedGroups.add(cg.name); });
+  }
+  renderSitesTable();
+}
+
+async function createSiteGroupPrompt() {
+  const name = prompt('Enter new Sites & SSL group name:');
+  if (!name || !name.trim()) return;
+  const res = await fetch('/api/sites/groups', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name.trim(), inactive: false }),
+  });
+  const d = await res.json();
+  if (!res.ok) return toast(d.error || 'Could not create group', false);
+  siteExpandedGroups.add(d.name);
+  toast('Created Sites group: ' + d.name);
+  await loadSites();
+}
+
+async function toggleSiteGroupStatus(groupKey, nextInactive) {
+  const res = await fetch('/api/sites/group-status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ groupKey, inactive: Boolean(nextInactive) }),
+  });
+  const d = await res.json();
+  if (!res.ok) return toast(d.error || 'Could not update group status', false);
+  toast(groupKey + ' marked ' + (d.inactive ? 'Inactive' : 'Active'));
+  await loadSites();
+}
+
+async function removeSiteGroup(groupKey, count) {
+  const cnt = Number(count || 0);
+  const msg = cnt > 0
+    ? 'Remove group "' + groupKey + '" AND delete its ' + cnt + ' site(s) from the registry?'
+    : 'Remove empty group "' + groupKey + '"?';
+  if (!confirm(msg)) return;
+  const res = await fetch('/api/sites/groups', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ groupKey, deleteSites: cnt > 0 }),
+  });
+  const d = await res.json();
+  if (!res.ok) return toast(d.error || 'Could not remove group', false);
+  siteExpandedGroups.delete(groupKey);
+  toast('Removed group "' + groupKey + '"');
+  await loadSites();
+}
+
+function renderSiteGroupCard(g, autoExpand) {
+  const isOpen = autoExpand || siteExpandedGroups.has(g.title);
+  const trs = g.items.map(s =>
+    '<tr><td><a href="https://' + esc(s.domain) + '" target="_blank" rel="noopener noreferrer" style="color:var(--text);text-decoration:none;font-weight:700">' + esc(s.domain) + ' &#8599;</a></td>' +
+    '<td>' + esc(s.host_provider) + '</td><td>' + esc(s.registrar) + '</td>' +
+    '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(fmtLabel(s.cdn_provider)) + '</span></td>' +
+    '<td>' + esc(fmtLabel(s.ssl_provider)) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(fmtLabel(s.uptime_status)) + '</span></td>' +
+    '<td>' + (CAN_VIEW_VAULT ? (s.secret_count ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's') + '</button>') : (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">+ Add</button>' : '<span style="color:var(--muted)">—</span>')) : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
+    '<td><div style="display:flex;gap:6px;white-space:nowrap;align-items:center">' +
+    (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openSiteModal(' + s.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteSite(' + s.id + ', this.dataset.domain)" data-domain="' + esc(s.domain) + '">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
+    '</div></td></tr>'
+  ).join('');
+  return '<div class="card' + (g.inactive ? ' vault-card-inactive' : '') + '" style="overflow-x:auto;padding:12px 16px">' +
+    '<div data-skey="' + esc(g.title) + '" onclick="toggleSiteGroup(this.dataset.skey)" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;user-select:none;' + (isOpen ? 'margin-bottom:10px' : '') + '">' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<span style="font-size:12px;color:var(--muted);width:14px;display:inline-block">' + (isOpen ? '&#9662;' : '&#9656;') + '</span>' +
+        '<strong style="font-size:15px">' + esc(g.title) + '</strong>' +
+        '<span class="badge b-archived">' + g.items.length + ' site' + (g.items.length === 1 ? '' : 's') + '</span>' +
+        (g.inactive ? '<span class="badge b-inactive">Inactive</span>' : '') +
+      '</div>' +
+      (CAN_VIEW_FINANCE ? '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<button class="btn btn-sm btn-ghost" data-skey="' + esc(g.title) + '" data-next="' + (g.inactive ? '0' : '1') + '" onclick="event.stopPropagation();toggleSiteGroupStatus(this.dataset.skey, this.dataset.next === &apos;1&apos;)">' + (g.inactive ? 'Mark Active' : 'Mark Inactive') + '</button>' +
+        '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();openSiteModal()">+ Add Site</button>' +
+        '<button class="btn btn-sm btn-ghost" style="color:var(--red)" data-skey="' + esc(g.title) + '" data-cnt="' + g.items.length + '" onclick="event.stopPropagation();removeSiteGroup(this.dataset.skey, this.dataset.cnt)">Remove</button>' +
+      '</div>' : '') +
+    '</div>' +
+    (isOpen ? (g.items.length ? '<table><thead><tr><th>Domain</th><th>Host</th><th>Registrar</th><th>CDN</th><th>SSL</th><th>Uptime</th><th>Secrets</th><th>Actions</th></tr></thead><tbody>' + trs + '</tbody></table>' : '<div style="font-size:12.5px;color:var(--muted);padding:6px 2px">No sites in this group yet. Click <strong>+ Add Site</strong> to add one.</div>') : '') +
+  '</div>';
+}
+
 function renderSitesTable() {
   const up = document.getElementById('sites-uptime-filter')?.value || 'all';
   const cdn = document.getElementById('sites-cdn-filter')?.value || 'all';
   const cli = document.getElementById('sites-client-filter')?.value || 'all';
-  const rows = sitesList.filter(s =>
-    (up === 'all' || s.uptime_status === up) &&
-    (cdn === 'all' || (s.cdn_provider || 'none') === cdn) &&
-    (cli === 'all' || (s.client_name || 'BDG / Misc') === cli)
-  );
+  const terms = (document.getElementById('sites-search')?.value || '').trim().toLowerCase().split(/\\s+/).filter(Boolean);
+  const rows = sitesList.filter(s => {
+    const gname = s.client_name || s.group_name || 'BDG / Misc';
+    const okF = (up === 'all' || s.uptime_status === up) && (cdn === 'all' || (s.cdn_provider || 'none') === cdn) && (cli === 'all' || gname === cli);
+    if (!okF) return false;
+    if (!terms.length) return true;
+    const hay = [s.domain, gname, s.host_provider, s.registrar, s.cdn_provider, s.ssl_provider, s.uptime_status].join(' ').toLowerCase();
+    return terms.every(t => hay.includes(t));
+  });
   const upCnt = rows.filter(s => s.uptime_status === 'up').length;
   const downCnt = rows.filter(s => s.uptime_status === 'down').length;
   const cfCnt = rows.filter(s => s.cdn_provider === 'cloudflare').length;
@@ -3775,16 +3876,43 @@ function renderSitesTable() {
     { l: 'Cloudflare CDN', v: cfCnt, s: 'Free edge SSL & caching', c: 'blue' },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
-  document.getElementById('sites-body').innerHTML = rows.map(s =>
-    '<tr><td><a href="https://' + esc(s.domain) + '" target="_blank" rel="noopener noreferrer" style="color:var(--text);text-decoration:none;font-weight:700">' + esc(s.domain) + ' &#8599;</a></td><td>' + esc(s.client_name || 'BDG / Misc') + '</td>' +
-    '<td>' + esc(s.host_provider) + '</td><td>' + esc(s.registrar) + '</td>' +
-    '<td><span class="badge b-' + esc(s.cdn_provider) + '">' + esc(fmtLabel(s.cdn_provider)) + '</span></td>' +
-    '<td>' + esc(fmtLabel(s.ssl_provider)) + '</td><td><span class="badge b-' + esc(s.uptime_status) + '">' + esc(fmtLabel(s.uptime_status)) + '</span></td>' +
-    '<td>' + (CAN_VIEW_VAULT ? (s.secret_count ? ('<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">' + s.secret_count + ' account' + (s.secret_count === 1 ? '' : 's') + '</button>') : (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" data-domain="' + esc(s.domain) + '" onclick="openDomainVault(this.dataset.domain)">+ Add</button>' : '<span style="color:var(--muted)">—</span>')) : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
-    '<td style="display:flex;gap:6px;white-space:nowrap">' +
-    (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openSiteModal(' + s.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteSite(' + s.id + ', this.dataset.domain)" data-domain="' + esc(s.domain) + '">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
-    '</td></tr>'
-  ).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No sites match these filters.</td></tr>';
+  const groups = new Map();
+  for (const s of rows) {
+    const key = s.client_name || s.group_name || 'BDG / Misc';
+    const inact = isSiteRowInactive(s);
+    if (!groups.has(key)) groups.set(key, { title: key, inactive: inact, items: [] });
+    else if (inact) groups.get(key).inactive = true;
+    groups.get(key).items.push(s);
+  }
+  for (const cg of siteCustomGroups) {
+    const cname = String(cg.name || '').trim();
+    if (!cname || groups.has(cname)) continue;
+    if (cli !== 'all' && cli !== cname) continue;
+    if (terms.length && !terms.every(t => cname.toLowerCase().includes(t))) continue;
+    groups.set(cname, { title: cname, inactive: Boolean(Number(cg.is_inactive || 0)), items: [] });
+  }
+
+  const wrap = document.getElementById('sites-groups');
+  if (!wrap) return;
+  if (groups.size === 0) {
+    wrap.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);padding:24px">No sites match these filters.</div>';
+    return;
+  }
+  const autoExpand = terms.length > 0;
+  const activeG = [];
+  const inactiveG = [];
+  for (const g of groups.values()) {
+    if (g.inactive) inactiveG.push(g);
+    else activeG.push(g);
+  }
+  let html = activeG.map(g => renderSiteGroupCard(g, autoExpand)).join('');
+  if (inactiveG.length) {
+    html += '<div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:10px">' +
+      '<div style="font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)">Inactive Clients &amp; Groups (' + inactiveG.length + ')</div>' +
+      inactiveG.map(g => renderSiteGroupCard(g, autoExpand)).join('') +
+    '</div>';
+  }
+  wrap.innerHTML = html;
 }
 
 async function openSiteModal(id) {

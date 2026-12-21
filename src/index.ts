@@ -3129,14 +3129,90 @@ app.post('/api/webhooks/payment', async (c) => {
 
 // === Sites, Domains & SSL Registry (NEED 2) ===
 app.get('/api/sites', async (c) => {
-  const { results } = await c.env.DB.prepare(`
-    SELECT s.*, c.name AS client_name,
-      (SELECT COUNT(*) FROM domain_secrets ds WHERE LOWER(ds.domain) = LOWER(s.domain) OR ds.site_id = s.id) AS secret_count
-    FROM sites s
-    LEFT JOIN clients c ON c.id = s.client_id
-    ORDER BY s.domain ASC
-  `).all();
-  return c.json({ sites: results });
+  const [sitesRes, groupsRes] = await Promise.all([
+    c.env.DB.prepare(`
+      SELECT s.*, c.name AS client_name, c.status AS client_status,
+        (SELECT COUNT(*) FROM domain_secrets ds WHERE LOWER(ds.domain) = LOWER(s.domain) OR ds.site_id = s.id) AS secret_count
+      FROM sites s
+      LEFT JOIN clients c ON c.id = s.client_id
+      ORDER BY COALESCE(c.name, NULLIF(s.group_name, ''), 'BDG / Misc') ASC, s.domain ASC
+    `).all(),
+    c.env.DB.prepare('SELECT id, name, is_inactive FROM site_groups ORDER BY name ASC').all().catch(() => ({ results: [] })),
+  ]);
+  return c.json({ sites: sitesRes.results || [], customGroups: groupsRes.results || [] });
+});
+
+app.post('/api/sites/groups', async (c) => {
+  const b = await c.req.json<{ name?: string; inactive?: boolean }>().catch(() => ({} as { name?: string; inactive?: boolean }));
+  const name = String(b.name || '').trim().slice(0, 80);
+  if (!name) return c.json({ error: 'Group name is required' }, 400);
+  const inactiveVal = b.inactive ? 1 : 0;
+  await c.env.DB.prepare(
+    'INSERT INTO site_groups (name, is_inactive) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET is_inactive = excluded.is_inactive'
+  )
+    .bind(name, inactiveVal)
+    .run();
+  return c.json({ ok: true, name, inactive: Boolean(inactiveVal) }, 201);
+});
+
+app.post('/api/sites/group-status', async (c) => {
+  const b = await c.req.json<{ groupKey?: string; inactive?: boolean }>().catch(() => ({} as { groupKey?: string; inactive?: boolean }));
+  const groupKey = String(b.groupKey || '').trim();
+  const inactiveVal = b.inactive ? 1 : 0;
+  if (!groupKey) return c.json({ error: 'groupKey is required' }, 400);
+
+  const res = await c.env.DB.prepare(
+    `UPDATE sites SET is_inactive = ?
+     WHERE LOWER(TRIM(COALESCE(
+       (SELECT c.name FROM clients c WHERE c.id = sites.client_id),
+       NULLIF(TRIM(sites.group_name), ''),
+       'BDG / Misc'
+     ))) = LOWER(TRIM(?))`
+  )
+    .bind(inactiveVal, groupKey)
+    .run();
+  await c.env.DB.prepare('UPDATE site_groups SET is_inactive = ? WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))')
+    .bind(inactiveVal, groupKey)
+    .run();
+  return c.json({ ok: true, groupKey, inactive: Boolean(inactiveVal), updated: res.meta.changes });
+});
+
+app.delete('/api/sites/groups', async (c) => {
+  const b = await c.req.json<{ groupKey?: string; deleteSites?: boolean }>().catch(() => ({} as { groupKey?: string; deleteSites?: boolean }));
+  const groupKey = String(b.groupKey || '').trim();
+  if (!groupKey) return c.json({ error: 'groupKey is required' }, 400);
+
+  const cntRow = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM sites
+     WHERE LOWER(TRIM(COALESCE(
+       (SELECT c.name FROM clients c WHERE c.id = sites.client_id),
+       NULLIF(TRIM(sites.group_name), ''),
+       'BDG / Misc'
+     ))) = LOWER(TRIM(?))`
+  )
+    .bind(groupKey)
+    .first<{ cnt: number }>();
+
+  const siteCount = cntRow?.cnt ?? 0;
+  if (siteCount > 0 && !b.deleteSites) {
+    return c.json({ error: `Group "${groupKey}" contains ${siteCount} site(s). Confirm deletion to remove them.`, siteCount, requiresConfirm: true }, 409);
+  }
+  let deletedSites = 0;
+  if (siteCount > 0) {
+    const del = await c.env.DB.prepare(
+      `DELETE FROM sites
+       WHERE LOWER(TRIM(COALESCE(
+         (SELECT c.name FROM clients c WHERE c.id = sites.client_id),
+         NULLIF(TRIM(sites.group_name), ''),
+         'BDG / Misc'
+       ))) = LOWER(TRIM(?))`
+    )
+      .bind(groupKey)
+      .run();
+    deletedSites = del.meta.changes;
+  }
+  await c.env.DB.prepare('DELETE FROM site_groups WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))').bind(groupKey).run();
+  return c.json({ ok: true, groupKey, deletedSites });
 });
 
 app.post('/api/sites', async (c) => {
