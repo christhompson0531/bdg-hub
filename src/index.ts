@@ -3069,7 +3069,7 @@ async function generateRecurringDraftInvoices(
       .run();
     await db
       .prepare(
-        `INSERT INTO audit_logs (actor, action, target, detail)
+        `INSERT INTO audit_logs (actor, action, target, details)
          VALUES ('system-cron', 'auto_recurring_invoice', ?, ?)`
       )
       .bind(invoiceNo, `client=${cl.name} total=${updatedInv?.payable_amount ?? cl.recurring_amount} passthrough=${ptCount} next=${nextDate}`)
@@ -3189,7 +3189,7 @@ app.post('/api/invoices/reconcile-payment', async (c) => {
   }
 
   await c.env.DB.prepare(
-    `INSERT INTO audit_logs (actor, action, target, detail)
+    `INSERT INTO audit_logs (actor, action, target, details)
      VALUES ('system-webhook', 'auto_reconcile_payment', ?, ?)`
   )
     .bind(target.invoice_no, `client=${target.client_name} amount=${target.payable_amount} source=${source} ref=${ref || 'n/a'}`)
