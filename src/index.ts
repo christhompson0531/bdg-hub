@@ -593,14 +593,14 @@ app.get('/login', async (c) => {
 
   const bodyHtml = `${stagingBanner}${banner}
 <div id="pane-password"${mode !== 'password' ? ' class="hidden"' : ''}>
-  <form method="POST" action="/login">
+  <form method="POST" action="/login" autocomplete="on">
     <input type="hidden" name="next" value="${escapeHtml(nextPath)}"/>
-    <label for="u">Username or Email</label><input id="u" name="username" placeholder="admin or you@company.com" required autocomplete="username"/>
+    <label for="u">Username or Email</label><input id="u" name="username" type="text" placeholder="admin or you@company.com" required autocomplete="username" autofocus/>
     <div class="lbl-row">
       <label for="p">Password</label>
       <button type="button" class="link" data-pane="reset">Forgot password?</button>
     </div>
-    <input id="p" name="password" type="password" required autocomplete="current-password" autofocus/>
+    <input id="p" name="password" type="password" required autocomplete="current-password"/>
     ${
       challenge
         ? `<div class="ch-box">
