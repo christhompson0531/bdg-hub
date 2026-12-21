@@ -992,7 +992,7 @@ export function renderDashboardHtml(opts: {
       <div class="card" style="overflow-x:auto;">
         <h3 style="font-size:15px;margin:0 0 10px;">Recent Outreach, Responses, Bounces &amp; Opt-Outs</h3>
         <table>
-          <thead><tr><th>Last Activity (UTC)</th><th>Prospect</th><th>Recipient</th><th>Attempts</th><th>Outcome / Signal</th><th>Details / Reply / Reason</th><th>Action</th></tr></thead>
+          <thead><tr><th>Last Activity (Local)</th><th>Prospect</th><th>Recipient</th><th>Attempts</th><th>Outcome / Signal</th><th>Details / Reply / Reason</th><th>Action</th></tr></thead>
           <tbody id="lead-summary-recent-body"></tbody>
         </table>
       </div>
@@ -2176,6 +2176,14 @@ export function renderDashboardHtml(opts: {
 <script${nonceAttr}>
 const fmt = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const fmtLocalTs = (ts) => {
+  if (!ts) return '—';
+  const raw = String(ts).trim();
+  const iso = /^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}/.test(raw) ? raw.replace(' ', 'T') + (raw.endsWith('Z') ? '' : 'Z') : raw;
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return raw.slice(0, 16);
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+};
 const LABEL_MAP = {
   ach: 'ACH', ssl: 'SSL', ai_software: 'AI / Software', client_payment: 'Client Payment',
   home_office: 'Home Office', ad_hoc: 'Ad-Hoc', every_4_months: 'Every 4 Months',
@@ -5065,7 +5073,7 @@ function renderLeadsSummarySubtab(sumRes) {
         ? ('Reply: ' + l.reply_snippet)
         : (l.unsubscribe_reason ? ('Opt-out (' + (l.unsubscribe_source || 'DNC') + '): ' + l.unsubscribe_reason) : (l.bounce_reason || '—'));
       return '<tr>' +
-        '<td style="white-space:nowrap;font-size:12px;"><code>' + esc(String(lastTs).slice(0, 16)) + '</code></td>' +
+        '<td style="white-space:nowrap;font-size:12px;"><code title="' + esc(lastTs ? String(lastTs) + ' UTC' : '') + '">' + esc(fmtLocalTs(lastTs)) + '</code></td>' +
         '<td><strong>' + esc(l.company_name || l.root_domain) + '</strong><div style="font-size:11px;color:var(--muted);">' + esc(l.root_domain) + ' · ' + esc(l.campaign) + '</div></td>' +
         '<td style="font-size:12px;"><code>' + esc(l.contact_email || '—') + '</code></td>' +
         '<td>' + (Number(l.outreach_count || (l.sent_at ? 1 : 0))) + '</td>' +
