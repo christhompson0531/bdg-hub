@@ -453,7 +453,9 @@ export function renderEmbeddedContactFormHtml(opts: {
   challengeToken: string;
   cspNonce: string;
   isStaging: boolean;
+  turnstileSitekey?: string;
 }): string {
+  const useTurnstile = Boolean(opts.turnstileSitekey && opts.turnstileSitekey.trim());
   const categoryOrder = ['Websites', 'Hosting', 'Software', 'Digital Marketing & Design', 'Security'];
   const grouped = new Map<string, PublicServiceItem[]>();
   for (const s of opts.services) {
@@ -528,10 +530,17 @@ export function renderEmbeddedContactFormHtml(opts: {
       </div>
     </div>
 
-    <div class="sec-box">
+    ${
+      useTurnstile
+        ? `<div class="sec-box" style="display:flex;align-items:center;justify-content:flex-start;min-height:68px;">
+      <div class="cf-turnstile" id="cf-turnstile-contact" data-sitekey="${esc(opts.turnstileSitekey!)}" data-action="contact" data-theme="auto"></div>
+    </div>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
+        : `<div class="sec-box">
       <label for="ch_answer" id="ch_label">Security check: ${esc(opts.challengeQuestion)} *</label>
       <input type="text" inputmode="numeric" id="ch_answer" name="ch_answer" required placeholder="Answer" autocomplete="off" />
-    </div>
+    </div>`
+    }
 
     <button type="submit" class="btn-submit" id="submit-btn">Submit Inquiry</button>
     <div id="form-alert" class="alert" role="status"></div>
@@ -555,10 +564,20 @@ document.getElementById('bdg-contact-form').addEventListener('submit', async fun
   var name = document.getElementById('name').value.trim();
   var email = document.getElementById('email').value.trim();
   var requirement = document.getElementById('requirement').value.trim();
-  var chAnswer = document.getElementById('ch_answer').value.trim();
-  if (!name || !email || !requirement || !chAnswer) {
+  var useTurnstile = ${useTurnstile ? 'true' : 'false'};
+  var chAnswerEl = document.getElementById('ch_answer');
+  var chAnswer = chAnswerEl ? chAnswerEl.value.trim() : '';
+  var tsEl = document.querySelector('input[name="cf-turnstile-response"]');
+  var tsToken = tsEl ? tsEl.value.trim() : '';
+  if (!name || !email || !requirement || (!useTurnstile && !chAnswer)) {
     alertEl.className = 'alert err';
-    alertEl.textContent = 'Please fill in all required fields and the security check.';
+    alertEl.textContent = 'Please fill in all required fields and complete the security check.';
+    notifyParentHeight();
+    return;
+  }
+  if (useTurnstile && !tsToken) {
+    alertEl.className = 'alert err';
+    alertEl.textContent = 'Please complete the security verification before submitting.';
     notifyParentHeight();
     return;
   }
@@ -566,37 +585,42 @@ document.getElementById('bdg-contact-form').addEventListener('submit', async fun
   btn.disabled = true;
   btn.textContent = 'Submitting...';
   try {
+    var payload = {
+      kind: 'inquiry',
+      name: name,
+      email: email,
+      phone: document.getElementById('phone').value.trim(),
+      services: checked,
+      requirement: requirement,
+      website_hp: document.querySelector('input[name="website_hp"]').value,
+      ch_token: document.getElementById('ch_token').value,
+      ch_answer: chAnswer
+    };
+    if (useTurnstile) payload['cf-turnstile-response'] = tsToken;
     var resp = await fetch('/api/public/inquiries', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'inquiry',
-        name: name,
-        email: email,
-        phone: document.getElementById('phone').value.trim(),
-        services: checked,
-        requirement: requirement,
-        website_hp: document.querySelector('input[name="website_hp"]').value,
-        ch_token: document.getElementById('ch_token').value,
-        ch_answer: chAnswer
-      })
+      body: JSON.stringify(payload)
     });
     var data = await resp.json().catch(function() { return {}; });
     if (resp.ok && data.ok) {
       document.getElementById('bdg-contact-form').reset();
-      if (data.nextChallenge) {
+      if (data.nextChallenge && document.getElementById('ch_label')) {
         document.getElementById('ch_token').value = data.nextChallenge.token;
         document.getElementById('ch_label').textContent = 'Security check: ' + data.nextChallenge.question + ' *';
       }
       alertEl.className = 'alert ok';
       alertEl.textContent = data.message || 'Thank you for your interest in Bootstrap Digital Group! We have received your inquiry and will respond within one business day.';
     } else {
-      if (data.nextChallenge) {
+      if (data.nextChallenge && document.getElementById('ch_label')) {
         document.getElementById('ch_token').value = data.nextChallenge.token;
         document.getElementById('ch_label').textContent = 'Security check: ' + data.nextChallenge.question + ' *';
       }
       alertEl.className = 'alert err';
       alertEl.textContent = data.error || 'Could not submit inquiry. Please try again.';
+    }
+    if (useTurnstile && window.turnstile && typeof window.turnstile.reset === 'function') {
+      try { window.turnstile.reset('#cf-turnstile-contact'); } catch (e) {}
     }
   } catch (err) {
     alertEl.className = 'alert err';

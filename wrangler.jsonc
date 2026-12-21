@@ -27,7 +27,9 @@
   // ],
   "vars": {
     "STAGING_MODE": "false",
-    "APP_BASE_URL": "https://cakeboot.bootstrapdigitalgroup.com"
+    "APP_BASE_URL": "https://cakeboot.bootstrapdigitalgroup.com",
+    "TURNSTILE_SITEKEY": "0x4AAAAAAG6CU5aIqGph91vE",
+    "TURNSTILE_HOSTNAMES": "cakeboot.bootstrapdigitalgroup.com"
   },
   "workers_dev": false,
   "preview_urls": false,
@@ -55,7 +57,9 @@
       ],
       "vars": {
         "STAGING_MODE": "true",
-        "APP_BASE_URL": "https://cakeboot-staging.bootstrapdigitalgroup.com"
+        "APP_BASE_URL": "https://cakeboot-staging.bootstrapdigitalgroup.com",
+        "TURNSTILE_SITEKEY": "0x4AAAAAAG6CU5aIqGph91vE",
+        "TURNSTILE_HOSTNAMES": "cakeboot-staging.bootstrapdigitalgroup.com"
       },
       "routes": [
         {

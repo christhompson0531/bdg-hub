@@ -31,6 +31,9 @@ type AppEnv = Env & {
   OUTREACH_SENDER_EMAIL?: string;
   N8N_SHEET_SYNC_WEBHOOK_URL?: string;
   BREVO_WEBHOOK_SECRET?: string;
+  TURNSTILE_SITEKEY?: string;
+  TURNSTILE_SECRET?: string;
+  TURNSTILE_HOSTNAMES?: string;
 };
 
 type AppVariables = {
@@ -84,15 +87,19 @@ app.use('*', async (c, next) => {
       p === '/logout' ||
       p === '/auth/verify' ||
       p === '/auth/reset';
-    const scriptPolicy = isAuthPage
-      ? `script-src 'self' 'nonce-${nonce}'`
-      : `script-src 'self' 'unsafe-inline'; script-src-elem 'self' 'nonce-${nonce}'`;
+    const scriptPolicy = isEmbedPage
+      ? `script-src 'self' 'nonce-${nonce}' https://challenges.cloudflare.com`
+      : isAuthPage
+        ? `script-src 'self' 'nonce-${nonce}'`
+        : `script-src 'self' 'unsafe-inline'; script-src-elem 'self' 'nonce-${nonce}'`;
+    const frameSrc = isEmbedPage ? `frame-src https://challenges.cloudflare.com; ` : '';
+    const connectSrc = isEmbedPage ? `connect-src 'self' https://challenges.cloudflare.com;` : `connect-src 'self';`;
     const frameAncestors = isEmbedPage
       ? "frame-ancestors 'self' https://bootstrapdigitalgroup.com https://*.bootstrapdigitalgroup.com https://cakeboot.com https://*.cakeboot.com"
       : "frame-ancestors 'none'";
     c.res.headers.set(
       'Content-Security-Policy',
-      `default-src 'self'; ${scriptPolicy}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self'; ${frameAncestors}; base-uri 'self'; form-action 'self'`
+      `default-src 'self'; ${scriptPolicy}; ${frameSrc}style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; ${connectSrc} ${frameAncestors}; base-uri 'self'; form-action 'self'`
     );
     if (!c.res.headers.has('Cache-Control')) {
       c.res.headers.set('Cache-Control', 'no-store');
@@ -6246,6 +6253,7 @@ app.get('/embed/contact', async (c) => {
       challengeToken: ch.token,
       cspNonce: c.get('cspNonce'),
       isStaging: c.env.STAGING_MODE === 'true',
+      turnstileSitekey: c.env.TURNSTILE_SITEKEY?.trim() && c.env.TURNSTILE_SECRET?.trim() ? c.env.TURNSTILE_SITEKEY.trim() : undefined,
     })
   );
 });
@@ -6306,6 +6314,7 @@ app.post('/api/public/inquiries', async (c) => {
       website_hp?: string;
       ch_token?: string;
       ch_answer?: string;
+      'cf-turnstile-response'?: string;
     }>()
     .catch(() => ({} as Record<string, unknown>));
 
@@ -6323,9 +6332,50 @@ app.post('/api/public/inquiries', async (c) => {
     return c.json({ error: 'Too many submissions from this network. Please try again in a few minutes.', nextChallenge }, 429);
   }
 
-  const chCheck = await verifyFormChallenge(formSecret, String(body.ch_token || ''), String(body.ch_answer || ''));
-  if (!chCheck.ok) {
-    return c.json({ error: chCheck.reason || 'Invalid security check.', nextChallenge }, 400);
+  const kindCheck: 'inquiry' | 'ticket' = body.kind === 'ticket' ? 'ticket' : 'inquiry';
+  const useTurnstile =
+    kindCheck === 'inquiry' &&
+    Boolean(c.env.TURNSTILE_SITEKEY?.trim()) &&
+    Boolean(c.env.TURNSTILE_SECRET?.trim());
+
+  if (useTurnstile) {
+    const token = String(body['cf-turnstile-response'] || '').trim();
+    const expectedAction = 'contact';
+    const expectedHostnames = new Set(
+      String(c.env.TURNSTILE_HOSTNAMES || '')
+        .split(',')
+        .map((h) => h.trim())
+        .filter(Boolean)
+    );
+    if (!token || token.length > 2048 || expectedHostnames.size === 0) {
+      return c.json({ error: 'Security verification failed. Please try again.' }, 403);
+    }
+    const clientIp = c.req.header('CF-Connecting-IP') || '';
+    let result: { success?: boolean; action?: string; hostname?: string } = {};
+    try {
+      const svResp = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        signal: AbortSignal.timeout(10_000),
+        body: new URLSearchParams({
+          secret: c.env.TURNSTILE_SECRET!.trim(),
+          response: token,
+          ...(clientIp ? { remoteip: clientIp } : {}),
+        }),
+      });
+      if (!svResp.ok) throw new Error(`siteverify ${svResp.status}`);
+      result = (await svResp.json()) as { success?: boolean; action?: string; hostname?: string };
+    } catch {
+      return c.json({ error: 'Security verification unavailable. Please try again.' }, 403);
+    }
+    if (!result.success || result.action !== expectedAction || !expectedHostnames.has(String(result.hostname || ''))) {
+      return c.json({ error: 'Security verification failed. Please try again.' }, 403);
+    }
+  } else {
+    const chCheck = await verifyFormChallenge(formSecret, String(body.ch_token || ''), String(body.ch_answer || ''));
+    if (!chCheck.ok) {
+      return c.json({ error: chCheck.reason || 'Invalid security check.', nextChallenge }, 400);
+    }
   }
 
   const name = String(body.name || '').trim().slice(0, 200);
@@ -6412,6 +6462,7 @@ app.post('/api/public/applicants', async (c) => {
       website_hp?: string;
       ch_token?: string;
       ch_answer?: string;
+      'cf-turnstile-response'?: string;
     }>()
     .catch(() => ({} as Record<string, unknown>));
 
