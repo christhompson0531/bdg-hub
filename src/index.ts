@@ -3100,6 +3100,114 @@ app.post('/api/invoices/generate-recurring', async (c) => {
   return c.json({ ok: true, ...res });
 });
 
+app.post('/api/invoices/reconcile-payment', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  const b = await c.req.json<{
+    amount: number;
+    sender?: string;
+    ref?: string;
+    txDate?: string;
+    source?: string;
+    description?: string;
+    dryRun?: boolean;
+  }>().catch(() => ({ amount: 0 } as { amount: number; sender?: string; ref?: string; txDate?: string; source?: string; description?: string; dryRun?: boolean }));
+
+  const amount = Number(b.amount || 0);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return c.json({ error: 'Positive numeric amount is required.' }, 400);
+  }
+  const sender = String(b.sender || '').trim();
+  const ref = String(b.ref || '').trim();
+  const txDate = (b.txDate && /^\d{4}-\d{2}-\d{2}$/.test(b.txDate)) ? b.txDate : new Date().toISOString().slice(0, 10);
+  const source = String(b.source || 'zelle').trim().toLowerCase();
+  const description = String(b.description || `${source.toUpperCase()} payment${sender ? ' from ' + sender : ''}${ref ? ' (Ref: ' + ref + ')' : ''}`).trim();
+
+  const matchesRes = await c.env.DB.prepare(
+    `SELECT i.id, i.invoice_no, i.client_id, i.payable_amount, i.status, c.name AS client_name, c.billing_email
+     FROM invoices i
+     JOIN clients c ON c.id = i.client_id
+     WHERE i.is_deleted = 0
+       AND i.status IN ('unpaid', 'closed', 'invoiced')
+       AND ABS(i.payable_amount - ?) < 0.01
+     ORDER BY i.invoice_date ASC, i.id ASC`
+  )
+    .bind(amount)
+    .all<{ id: number; invoice_no: string; client_id: number; payable_amount: number; status: string; client_name: string; billing_email: string }>();
+
+  let candidates = matchesRes.results || [];
+  if (candidates.length > 1 && (sender || description)) {
+    const hay = `${sender} ${description}`.toLowerCase();
+    const narrowed = candidates.filter((inv) => {
+      const nameParts = inv.client_name.toLowerCase().split(/\s+/).filter((w) => w.length >= 4);
+      const emailDomain = (inv.billing_email || '').toLowerCase().split('@')[1] || '';
+      return nameParts.some((w) => hay.includes(w)) || (emailDomain && hay.includes(emailDomain)) || hay.includes(inv.invoice_no.toLowerCase());
+    });
+    if (narrowed.length > 0) candidates = narrowed;
+  }
+
+  if (candidates.length === 0) {
+    return c.json({ ok: true, matched: false, status: 'no_match', amount, sender, ref });
+  }
+  if (candidates.length > 1) {
+    return c.json({
+      ok: true,
+      matched: false,
+      status: 'needs_review',
+      amount,
+      candidates: candidates.map((inv) => ({ id: inv.id, invoiceNo: inv.invoice_no, clientName: inv.client_name, amount: inv.payable_amount })),
+    });
+  }
+
+  const target = candidates[0];
+  if (b.dryRun) {
+    return c.json({ ok: true, matched: true, dryRun: true, invoiceId: target.id, invoiceNo: target.invoice_no, clientName: target.client_name, amount: target.payable_amount });
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE invoices
+     SET status = 'paid',
+         paid_at = datetime('now'),
+         payment_ref = CASE WHEN ? != '' THEN ? ELSE payment_ref END,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  )
+    .bind(ref || `${source}:${txDate}`, ref || `${source}:${txDate}`, target.id)
+    .run();
+
+  const extId = ref ? `pay:${source}:${ref}` : `pay:${source}:${target.invoice_no}:${txDate}`;
+  const existingTx = await c.env.DB.prepare('SELECT id FROM transactions WHERE external_source_id = ? LIMIT 1').bind(extId).first<{ id: number }>();
+  if (!existingTx) {
+    await c.env.DB.prepare(
+      `INSERT INTO transactions (tx_date, type, category, description, amount, client_id, invoice_id, payment_source, is_billable, external_source_id, notes)
+       VALUES (?, 'income', 'client_payment', ?, ?, ?, ?, ?, 0, ?, ?)`
+    )
+      .bind(txDate, description, target.payable_amount, target.client_id, target.id, source, extId, `Auto-reconciled against invoice #${target.invoice_no}`)
+      .run()
+      .catch(() => {});
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO audit_logs (actor, action, target, detail)
+     VALUES ('system-webhook', 'auto_reconcile_payment', ?, ?)`
+  )
+    .bind(target.invoice_no, `client=${target.client_name} amount=${target.payable_amount} source=${source} ref=${ref || 'n/a'}`)
+    .run()
+    .catch(() => {});
+
+  return c.json({
+    ok: true,
+    matched: true,
+    status: 'marked_paid',
+    invoiceId: target.id,
+    invoiceNo: target.invoice_no,
+    clientName: target.client_name,
+    amount: target.payable_amount,
+    paymentRef: ref || `${source}:${txDate}`,
+  });
+});
+
 app.post('/api/transactions/reconcile-passthrough', async (c) => {
   const b = await c.req.json<{ autoInvoice?: boolean; minDate?: string }>().catch(() => ({} as { autoInvoice?: boolean; minDate?: string }));
   const res = await reconcilePassThroughCharges(c.env.DB, {
@@ -5160,8 +5268,7 @@ async function runAutoSendBatch(
   }
 
   const limit = Math.max(1, Math.min(5, remaining, Math.round(Number(opts.maxToSend ?? 2))));
-  const { results } = await env.DB.prepare(
-    `SELECT * FROM leads
+  const selectReadySql = `SELECT * FROM leads
      WHERE campaign = ?
        AND status = 'qualified'
        AND COALESCE(outreach_count, 0) = 0
@@ -5174,10 +5281,33 @@ async function runAutoSendBatch(
             OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
        )
      ORDER BY revenue_score DESC, issue_count DESC, id ASC
-     LIMIT ?`
-  )
-    .bind(campaign, limit)
+     LIMIT ?`;
+
+  let effectiveCampaign = campaign;
+  let { results } = await env.DB.prepare(selectReadySql)
+    .bind(effectiveCampaign, limit)
     .all<Record<string, unknown>>();
+
+  // Auto-failover to another active outbound campaign if primary queue is empty
+  if (!results || results.length === 0) {
+    const fallbacks = await env.DB.prepare(
+      `SELECT slug FROM lead_campaigns
+       WHERE campaign_type = 'outbound_leads' AND status = 'active' AND slug != ?
+       ORDER BY id ASC`
+    )
+      .bind(campaign)
+      .all<{ slug: string }>();
+    for (const fb of fallbacks.results || []) {
+      const fbRes = await env.DB.prepare(selectReadySql)
+        .bind(fb.slug, limit)
+        .all<Record<string, unknown>>();
+      if (fbRes.results && fbRes.results.length > 0) {
+        effectiveCampaign = fb.slug;
+        results = fbRes.results;
+        break;
+      }
+    }
+  }
 
   const candidates = results || [];
   const sentLeads: Array<{ id: number; root_domain: string; email: string; messageId: string }> = [];
@@ -5209,7 +5339,7 @@ async function runAutoSendBatch(
   }
 
   return {
-    campaign,
+    campaign: effectiveCampaign,
     dailyCap,
     sentTodayBefore,
     sentNow: sentLeads.length,
@@ -5218,6 +5348,95 @@ async function runAutoSendBatch(
     errors,
   };
 }
+
+async function runAutoFollowUpBatch(
+  env: AppEnv,
+  opts: { maxToSend?: number; minDays?: number; dryRun?: boolean } = {}
+) {
+  if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) {
+    return { skipped: true, reason: 'staging_or_missing_key', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const cs = await getCompanySettings(env.DB, env);
+  if (!cs.outreach_auto_send_enabled) {
+    return { skipped: true, reason: 'disabled', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const maxToSend = Math.max(1, Math.min(10, Math.round(Number(opts.maxToSend ?? 5))));
+  const minDays = Math.max(3, Math.min(30, Math.round(Number(opts.minDays ?? 5))));
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM leads
+     WHERE status = 'sent'
+       AND COALESCE(outreach_count, 0) = 1
+       AND brevo_status IN ('delivered', 'opened', 'clicked')
+       AND replied_at IS NULL
+       AND unsubscribed_at IS NULL
+       AND bounced_at IS NULL
+       AND sent_at IS NOT NULL
+       AND sent_at <= datetime('now', ?)
+       AND COALESCE(contact_email, '') != ''
+       AND NOT EXISTS (
+         SELECT 1 FROM lead_do_not_contact d
+         WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+            OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+       )
+     ORDER BY (CASE WHEN brevo_status = 'clicked' THEN 0 WHEN brevo_status = 'opened' THEN 1 ELSE 2 END), sent_at ASC
+     LIMIT ?`
+  )
+    .bind(`-${minDays} days`, maxToSend)
+    .all<Record<string, unknown>>();
+
+  const candidates = results || [];
+  if (opts.dryRun) {
+    return {
+      dryRun: true,
+      candidates: candidates.map((l) => ({ id: Number(l.id), root_domain: String(l.root_domain || ''), email: String(l.contact_email || ''), brevo_status: String(l.brevo_status || '') })),
+    };
+  }
+
+  const reqUrl = env.APP_BASE_URL || 'https://cakeboot.bootstrapdigitalgroup.com';
+  const sentLeads: Array<{ id: number; root_domain: string; email: string; messageId: string }> = [];
+  const errors: Array<{ id: number; root_domain: string; error: string }> = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) await sleepMs(1500);
+    const lead = candidates[i];
+    const id = Number(lead.id);
+    const email = String(lead.contact_email || '').trim().toLowerCase();
+    const rootDomain = String(lead.root_domain || '');
+    const company = String(lead.company_name || rootDomain).trim();
+    const dnc = await lookupDncGuardrail(env.DB, email, rootDomain, id);
+    if (dnc.blocked) continue;
+
+    const origSubject = String(lead.draft_subject || `Quick heads-up on ${rootDomain}`).trim();
+    const subject = origSubject.toLowerCase().startsWith('re:') ? origSubject : `Re: ${origSubject}`;
+    const body = `Hi ${company} team,\n\nJust floating this back up in case it got buried — happy to send over the quick 2-minute breakdown for ${rootDomain} or take care of the fix this week if helpful.\n\nNo worries at all if it's not a priority right now.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
+
+    const res = await sendLeadOutreachEmail(env, reqUrl, lead, {
+      toEmail: email,
+      subject,
+      message: body,
+      testMode: false,
+      enforceDailyCap: false,
+    });
+    if (res.ok) {
+      sentLeads.push({ id, root_domain: rootDomain, email, messageId: res.messageId || '' });
+    } else {
+      errors.push({ id, root_domain: rootDomain, error: res.error || 'Unknown error' });
+      if (res.rateLimited) break;
+    }
+  }
+
+  return { sentNow: sentLeads.length, sentLeads, errors };
+}
+
+app.post('/api/leads/auto-followup', async (c) => {
+  const b = await c.req.json<{ maxToSend?: number; minDays?: number; dryRun?: boolean }>().catch(() => ({} as { maxToSend?: number; minDays?: number; dryRun?: boolean }));
+  const res = await runAutoFollowUpBatch(c.env, {
+    maxToSend: b.maxToSend,
+    minDays: b.minDays,
+    dryRun: Boolean(b.dryRun),
+  });
+  return c.json({ ok: true, ...res });
+});
 
 app.get('/api/leads/auto-send', async (c) => {
   const cs = await getCompanySettings(c.env.DB, c.env);
@@ -8719,6 +8938,14 @@ export default {
         }),
         generateRecurringDraftInvoices(env.DB).catch((err) => {
           console.error(JSON.stringify({ event: 'recurring_draft_invoice_error', error: String(err) }));
+        })
+      );
+    }
+    // Run daily Day-5 follow-up outreach (~10:00 AM PST / 18:00 UTC)
+    if (now.getUTCHours() === 18 && now.getUTCMinutes() < 15) {
+      tasks.push(
+        runAutoFollowUpBatch(env, { maxToSend: 5, minDays: 5 }).catch((err) => {
+          console.error(JSON.stringify({ event: 'outreach_auto_followup_error', error: String(err) }));
         })
       );
     }
