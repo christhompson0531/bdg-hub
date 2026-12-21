@@ -2938,6 +2938,168 @@ async function reconcilePassThroughCharges(
   return { scanned, tagged, matchedClients, internalCount, needsReviewCount, invoicedItems, createdInvoices, actions };
 }
 
+function advanceBillingDate(dateStr: string, cadence: string): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  if (cadence === 'monthly') d.setUTCMonth(d.getUTCMonth() + 1);
+  else if (cadence === 'quarterly') d.setUTCMonth(d.getUTCMonth() + 3);
+  else if (cadence === 'every_4_months') d.setUTCMonth(d.getUTCMonth() + 4);
+  else d.setUTCFullYear(d.getUTCFullYear() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function formatRecurringPeriod(startDate: string, cadence: string): string {
+  const start = new Date(`${startDate}T00:00:00Z`);
+  if (Number.isNaN(start.getTime())) return startDate;
+  const end = new Date(start.getTime());
+  if (cadence === 'monthly') end.setUTCMonth(end.getUTCMonth() + 1);
+  else if (cadence === 'quarterly') end.setUTCMonth(end.getUTCMonth() + 3);
+  else if (cadence === 'every_4_months') end.setUTCMonth(end.getUTCMonth() + 4);
+  else end.setUTCFullYear(end.getUTCFullYear() + 1);
+  end.setUTCDate(end.getUTCDate() - 1);
+  const fmt = (dt: Date) => dt.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return `${fmt(start)} - ${fmt(end)}`;
+}
+
+async function generateRecurringDraftInvoices(
+  db: D1Database,
+  opts: { asOfDate?: string; dryRun?: boolean } = {}
+) {
+  const asOf = opts.asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.asOfDate)
+    ? opts.asOfDate
+    : new Date().toISOString().slice(0, 10);
+  const dueClients = await db
+    .prepare(
+      `SELECT id, name, billing_cadence, recurring_amount, next_billing_date
+       FROM clients
+       WHERE status = 'active'
+         AND billing_cadence IN ('monthly', 'quarterly', 'every_4_months', 'annual', 'annual_dec')
+         AND COALESCE(recurring_amount, 0) > 0
+         AND next_billing_date IS NOT NULL
+         AND next_billing_date != ''
+         AND next_billing_date <= ?
+       ORDER BY next_billing_date ASC, id ASC`
+    )
+    .bind(asOf)
+    .all<{ id: number; name: string; billing_cadence: string; recurring_amount: number; next_billing_date: string }>();
+
+  const results: Array<{ clientId: number; name: string; status: string; invoiceNo?: string; total?: number; nextBillingDate?: string; passthroughCount?: number }> = [];
+  let created = 0;
+
+  for (const cl of dueClients.results || []) {
+    const openInv = await db
+      .prepare(
+        `SELECT id, invoice_no FROM invoices
+         WHERE client_id = ? AND is_deleted = 0 AND status IN ('unpaid', 'closed')
+         ORDER BY invoice_date DESC, id DESC LIMIT 1`
+      )
+      .bind(cl.id)
+      .first<{ id: number; invoice_no: string }>();
+
+    if (openInv) {
+      results.push({ clientId: cl.id, name: cl.name, status: 'skipped_open_invoice', invoiceNo: openInv.invoice_no });
+      continue;
+    }
+
+    const ym = cl.next_billing_date.slice(0, 7).replace('-', '');
+    const invoiceNo = `BDG-REC-${ym}-${cl.id}`;
+    const nextDate = advanceBillingDate(cl.next_billing_date, cl.billing_cadence);
+    const period = formatRecurringPeriod(cl.next_billing_date, cl.billing_cadence);
+
+    if (opts.dryRun) {
+      results.push({ clientId: cl.id, name: cl.name, status: 'would_create', invoiceNo, total: Number(cl.recurring_amount), nextBillingDate: nextDate });
+      continue;
+    }
+
+    const due = new Date(`${asOf}T00:00:00Z`);
+    due.setUTCDate(due.getUTCDate() + 30);
+    const dueStr = due.toISOString().slice(0, 10);
+
+    const ins = await db
+      .prepare(
+        `INSERT INTO invoices (client_id, invoice_no, invoice_date, due_date, subtotal, tax_rate, tax_amount, payable_amount, status, remark)
+         VALUES (?, ?, ?, ?, 0, 0, 0, 0, 'unpaid', ?)`
+      )
+      .bind(cl.id, invoiceNo, asOf, dueStr, 'Auto-drafted recurring invoice. Review before sending.')
+      .run();
+    const invoiceId = Number(ins.meta.last_row_id);
+
+    await db
+      .prepare(
+        `INSERT INTO invoice_items (invoice_id, entry_date, description, qty, unit_price, is_taxable, line_total)
+         VALUES (?, ?, ?, 1, ?, 0, ?)`
+      )
+      .bind(
+        invoiceId,
+        asOf,
+        `${cl.name} - Hosting, CDN, Maintenance, Security, Backup // ${period}`,
+        Number(cl.recurring_amount),
+        Number(cl.recurring_amount)
+      )
+      .run();
+
+    // Attach any unbilled pass-through expenses accrued for this client
+    const ptRows = await db
+      .prepare(
+        `SELECT id, tx_date, description, amount FROM transactions
+         WHERE client_id = ? AND is_billable = 1 AND billed_invoice_id IS NULL
+         ORDER BY tx_date ASC, id ASC`
+      )
+      .bind(cl.id)
+      .all<{ id: number; tx_date: string; description: string; amount: number }>();
+
+    let ptCount = 0;
+    for (const pt of ptRows.results || []) {
+      await db
+        .prepare(
+          `INSERT INTO invoice_items (invoice_id, entry_date, description, qty, unit_price, is_taxable, line_total, source_transaction_id)
+           VALUES (?, ?, ?, 1, ?, 0, ?, ?)`
+        )
+        .bind(invoiceId, pt.tx_date, `${pt.description} (pass-through from ${pt.tx_date})`, Number(pt.amount), Number(pt.amount), pt.id)
+        .run();
+      await db.prepare('UPDATE transactions SET billed_invoice_id = ? WHERE id = ?').bind(invoiceId, pt.id).run();
+      ptCount++;
+    }
+
+    await recalcInvoiceTotals(db, invoiceId);
+    const updatedInv = await db.prepare('SELECT payable_amount FROM invoices WHERE id = ?').bind(invoiceId).first<{ payable_amount: number }>();
+    await db
+      .prepare('UPDATE clients SET next_billing_date = ?, updated_at = datetime(\'now\') WHERE id = ?')
+      .bind(nextDate, cl.id)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO audit_logs (actor, action, target, detail)
+         VALUES ('system-cron', 'auto_recurring_invoice', ?, ?)`
+      )
+      .bind(invoiceNo, `client=${cl.name} total=${updatedInv?.payable_amount ?? cl.recurring_amount} passthrough=${ptCount} next=${nextDate}`)
+      .run()
+      .catch(() => {});
+
+    created++;
+    results.push({
+      clientId: cl.id,
+      name: cl.name,
+      status: 'created_draft',
+      invoiceNo,
+      total: Number(updatedInv?.payable_amount ?? cl.recurring_amount),
+      nextBillingDate: nextDate,
+      passthroughCount: ptCount,
+    });
+  }
+
+  return { asOf, checked: (dueClients.results || []).length, created, results };
+}
+
+app.post('/api/invoices/generate-recurring', async (c) => {
+  const b = await c.req.json<{ asOfDate?: string; dryRun?: boolean }>().catch(() => ({} as { asOfDate?: string; dryRun?: boolean }));
+  const res = await generateRecurringDraftInvoices(c.env.DB, {
+    asOfDate: b.asOfDate,
+    dryRun: Boolean(b.dryRun),
+  });
+  return c.json({ ok: true, ...res });
+});
+
 app.post('/api/transactions/reconcile-passthrough', async (c) => {
   const b = await c.req.json<{ autoInvoice?: boolean; minDate?: string }>().catch(() => ({} as { autoInvoice?: boolean; minDate?: string }));
   const res = await reconcilePassThroughCharges(c.env.DB, {
@@ -8549,11 +8711,14 @@ export default {
         console.error(JSON.stringify({ event: 'spam_buyer_auto_send_error', error: String(err) }));
       }),
     ];
-    // Run pass-through registrar charge reconciliation once per night (~01:00 AM PST / 09:00 UTC)
+    // Run nightly billing automation (~01:00 AM PST / 09:00 UTC)
     if (now.getUTCHours() === 9 && now.getUTCMinutes() < 15) {
       tasks.push(
         reconcilePassThroughCharges(env.DB, { autoInvoice: true, minDate: '2026-09-01' }).catch((err) => {
           console.error(JSON.stringify({ event: 'passthrough_reconcile_error', error: String(err) }));
+        }),
+        generateRecurringDraftInvoices(env.DB).catch((err) => {
+          console.error(JSON.stringify({ event: 'recurring_draft_invoice_error', error: String(err) }));
         })
       );
     }
