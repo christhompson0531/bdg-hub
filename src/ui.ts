@@ -518,6 +518,7 @@ export function renderDashboardHtml(opts: {
           <option value="paid">Paid</option>
         </select>
         <button class="btn btn-ghost" onclick="exportTableCsv('invoices-body', 'bdg-invoices.csv')">Export CSV</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="inv-privacy-btn" onclick="toggleDashPrivacy()" aria-pressed="false" title="Hide or show financial figures" style="display:inline-flex;align-items:center;gap:6px"></button>
         <button class="btn" onclick="openNewInvoiceModal()">+ New Invoice</button>
       </div>
     </header>
@@ -574,6 +575,7 @@ export function renderDashboardHtml(opts: {
           <input type="checkbox" id="tx-billable-only" onchange="loadTransactions()" /> Unbilled Only
         </label>
         <button class="btn btn-ghost" id="btn-reconcile-pt" onclick="reconcilePassThroughs()" title="Identify Namecheap/DreamHost/GoDaddy charges, tag pass-throughs, and add recent ones to open invoices">Reconcile Pass-Throughs</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="tx-privacy-btn" onclick="toggleDashPrivacy()" aria-pressed="false" title="Hide or show financial figures" style="display:inline-flex;align-items:center;gap:6px"></button>
         <button class="btn btn-ghost" onclick="exportTxCsv()">Export CSV</button>
         <button class="btn" onclick="openTxModal()">+ Add Entry</button>
       </div>
@@ -809,6 +811,7 @@ export function renderDashboardHtml(opts: {
           <option value="partner">Partners</option>
           <option value="associate">Associates</option>
         </select>
+        <button type="button" class="btn btn-sm btn-ghost" id="emp-privacy-btn" onclick="toggleDashPrivacy()" aria-pressed="false" title="Hide or show financial figures" style="display:inline-flex;align-items:center;gap:6px"></button>
         <button class="btn btn-ghost" onclick="navTo('team', null, null)">Full Roster Table</button>
         <button class="btn" onclick="openTeamModal()">+ Add Member</button>
       </div>
@@ -2200,6 +2203,7 @@ export function renderDashboardHtml(opts: {
 <div id="app-tooltip" role="tooltip"></div>
 <script${nonceAttr}>
 const fmt = (n) => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtVis = (n) => isDashHidden() ? '••••••' : fmt(n);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const fmtLocalTs = (ts) => {
   if (!ts) return '—';
@@ -2761,7 +2765,7 @@ function updateDashPrivacyBtn() {
   const html = hidden
     ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg><span>Show Figures</span>'
     : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span>Hide Figures</span>';
-  ['dash-privacy-btn', 'clients-privacy-btn', 'eco-privacy-btn'].forEach(id => {
+  ['dash-privacy-btn', 'clients-privacy-btn', 'eco-privacy-btn', 'inv-privacy-btn', 'tx-privacy-btn', 'emp-privacy-btn'].forEach(id => {
     const btn = document.getElementById(id);
     if (!btn) return;
     btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
@@ -2788,6 +2792,16 @@ function toggleDashPrivacy() {
   }
   if (typeof lastEcoData !== 'undefined' && lastEcoData && document.getElementById('eco-svg-container')) {
     document.getElementById('eco-svg-container').innerHTML = renderFlowSvg(lastEcoData.liveTelemetry || {}, lastEcoData.autonomy || {});
+  }
+  if (typeof renderInvoicesView === 'function' && lastInvData) {
+    renderInvoicesView();
+  }
+  if (typeof renderTxSummary === 'function' && lastTxSummary) {
+    renderTxSummary();
+    renderTransactionsTable();
+  }
+  if (typeof renderEmpView === 'function' && lastEmpData) {
+    renderEmpView();
   }
 }
 async function goToClientFromOverview(id, name) {
@@ -2905,7 +2919,7 @@ async function openClientOverview(id) {
       '<td style="font-size:12px;white-space:nowrap">' + esc(t.tx_date) + '</td>' +
       '<td><span class="badge b-' + (t.type === 'revenue' ? 'paid' : 'closed') + '">' + esc(fmtLabel(t.type)) + '</span></td>' +
       '<td style="font-size:12px">' + esc(t.description) + '</td>' +
-      '<td><strong>' + fmt(t.amount) + '</strong></td>' +
+      '<td><strong>' + fmtVis(t.amount) + '</strong></td>' +
       '<td style="font-size:11.5px">' + (t.is_billable ? (t.billed_invoice_id ? '<span class="badge b-paid">Billed</span>' : '<span class="badge b-invoiced">Unbilled</span>') : '—') + '</td>' +
       '</tr>'
     ).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">No linked ledger entries yet.</td></tr>';
@@ -3160,21 +3174,31 @@ async function loadInvoices() {
   document.getElementById('inv-heading').textContent = 'Invoices' + (clientLabel ? ' — ' + clientLabel : '') + ' (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
 
   const s = d.summary || { totalBilled: 0, paidTotal: 0, paidCount: 0, openTotal: 0, openCount: 0, count: 0 };
+  lastInvData = { summary: s, invoices: d.invoices || [] };
+  renderInvoicesView();
+}
+
+let lastInvData = null;
+function renderInvoicesView() {
+  if (!lastInvData) return;
+  updateDashPrivacyBtn();
+  const s = lastInvData.summary;
+  const hidden = isDashHidden();
   document.getElementById('inv-summary-cards').innerHTML = [
-    { l: 'Total Billed', v: fmt(s.totalBilled), s: s.count + ' matching invoice(s)', c: 'blue' },
-    { l: 'Paid', v: fmt(s.paidTotal), s: s.paidCount + ' paid invoice(s)', c: 'green' },
-    { l: 'Open / Outstanding', v: fmt(s.openTotal), s: s.openCount + ' unpaid/closed/invoiced', c: s.openCount ? 'amber' : 'green' },
-    { l: 'Collection Rate', v: (s.totalBilled > 0 ? ((s.paidTotal / s.totalBilled) * 100).toFixed(1) : '0.0') + '%', s: 'For selected filters', c: 'blue' },
+    { l: 'Total Billed', v: fmtVis(s.totalBilled), s: s.count + ' matching invoice(s)', c: 'blue' },
+    { l: 'Paid', v: fmtVis(s.paidTotal), s: s.paidCount + ' paid invoice(s)', c: 'green' },
+    { l: 'Open / Outstanding', v: fmtVis(s.openTotal), s: s.openCount + ' unpaid/closed/invoiced', c: s.openCount ? 'amber' : 'green' },
+    { l: 'Collection Rate', v: hidden ? '••••' : ((s.totalBilled > 0 ? ((s.paidTotal / s.totalBilled) * 100).toFixed(1) : '0.0') + '%'), s: hidden ? 'Hidden' : 'For selected filters', c: 'blue' },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
   const statuses = ['unpaid', 'closed', 'invoiced', 'paid'];
-  document.getElementById('invoices-body').innerHTML = (d.invoices || []).map(inv => {
-    const optsHtml = statuses.map(s =>
-      '<option value="' + s + '"' + (inv.status === s ? ' selected' : '') + '>' + s.charAt(0).toUpperCase() + s.slice(1) + '</option>'
+  document.getElementById('invoices-body').innerHTML = (lastInvData.invoices || []).map(inv => {
+    const optsHtml = statuses.map(stOpt =>
+      '<option value="' + stOpt + '"' + (inv.status === stOpt ? ' selected' : '') + '>' + stOpt.charAt(0).toUpperCase() + stOpt.slice(1) + '</option>'
     ).join('');
     const canSend = inv.status === 'closed';
     return '<tr><td style="white-space:nowrap">' + esc(inv.invoice_date) + '</td><td><code>' + esc(inv.invoice_no) + '</code></td><td><strong>' + esc(inv.client_name) + '</strong></td>' +
-      '<td>' + fmt(inv.payable_amount) + '</td>' +
+      '<td>' + fmtVis(inv.payable_amount) + '</td>' +
       '<td><select class="status-select b-' + esc(inv.status) + '" onchange="updateInvoiceStatus(' + inv.id + ', this.value)">' + optsHtml + '</select></td>' +
       '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
       '<button class="btn btn-sm btn-ghost" onclick="openViewInvoiceModal(' + inv.id + ')">View</button>' +
@@ -3527,7 +3551,7 @@ function renderTransactionsTable() {
     '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(fmtLabel(t.type)) + '</span>' +
     (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
     '<td>' + esc(fmtLabel(t.category)) + '</td><td>' + esc(t.description) + '</td><td>' + esc(fmtLabel(t.payment_source)) + '</td>' +
-    '<td><strong>' + fmt(t.amount) + '</strong></td>' +
+    '<td><strong>' + fmtVis(t.amount) + '</strong></td>' +
     '<td style="display:flex;gap:6px;white-space:nowrap">' +
     '<button class="btn btn-sm btn-ghost" onclick="openTxModal(' + t.id + ')">Edit</button>' +
     '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteTx(' + t.id + ')">Delete</button>' +
@@ -3588,16 +3612,26 @@ async function loadTransactions() {
 
   const s = d.summary || { revenue: 0, expenses: 0, net: 0, count: 0 };
   const margin = s.revenue > 0 ? ((s.net / s.revenue) * 100).toFixed(1) : '0.0';
-  document.getElementById('tx-summary-cards').innerHTML = [
-    { l: 'Filtered Revenue', v: fmt(s.revenue), s: year === 'all' ? 'All selected years' : year + monthName, c: 'green' },
-    { l: 'Filtered Expenses', v: fmt(s.expenses), s: cat === 'all' ? 'All categories' : 'Category: ' + cat, c: 'amber' },
-    { l: 'Filtered Net', v: fmt(s.net), s: 'Margin: ' + margin + '%', c: s.net >= 0 ? 'blue' : 'red' },
-    { l: 'Entries Shown', v: s.count, s: 'Use search or month/year to narrow', c: 'blue' },
-  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+  lastTxSummary = { s, margin, year, monthName, cat };
+  renderTxSummary();
 
   txRowsCache = d.transactions || [];
   txPage = 1;
   renderTransactionsTable();
+}
+
+let lastTxSummary = null;
+function renderTxSummary() {
+  if (!lastTxSummary) return;
+  updateDashPrivacyBtn();
+  const { s, margin, year, monthName, cat } = lastTxSummary;
+  const hidden = isDashHidden();
+  document.getElementById('tx-summary-cards').innerHTML = [
+    { l: 'Filtered Revenue', v: fmtVis(s.revenue), s: hidden ? 'Hidden' : (year === 'all' ? 'All selected years' : year + monthName), c: 'green' },
+    { l: 'Filtered Expenses', v: fmtVis(s.expenses), s: hidden ? 'Hidden' : (cat === 'all' ? 'All categories' : 'Category: ' + cat), c: 'amber' },
+    { l: 'Filtered Net', v: fmtVis(s.net), s: hidden ? 'Hidden' : ('Margin: ' + margin + '%'), c: s.net >= 0 ? 'blue' : 'red' },
+    { l: 'Entries Shown', v: s.count, s: 'Use search or month/year to narrow', c: 'blue' },
+  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 }
 
 async function submitTx() {
@@ -6345,11 +6379,19 @@ function renderEmpRoster() {
 async function loadEmployees() {
   const d = await fetch('/api/employee-dashboard?year=' + encodeURIComponent(CURRENT_YEAR)).then(r => r.json());
   lastEmpData = d;
+  renderEmpView();
+}
+
+function renderEmpView() {
+  if (!lastEmpData) return;
+  updateDashPrivacyBtn();
+  const d = lastEmpData;
   const k = d.kpis || {};
   const rc = k.roleCounts || {};
+  const hidden = isDashHidden();
   const empCards = [
     { l: 'Active Team', v: k.activeTeam || 0, s: (rc.director || 0) + ' Director · ' + (rc.partner || 0) + ' Partners · ' + (rc.associate || 0) + ' Associates · ' + (k.inactiveTeam || 0) + ' Inactive', c: 'blue' },
-    ...(d.canViewFinance ? [{ l: CURRENT_YEAR + ' Contractor Spend', v: fmt(k.contractorTotal), s: (k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of ' + CURRENT_YEAR + ' rev', c: 'amber' }] : []),
+    ...(d.canViewFinance ? [{ l: CURRENT_YEAR + ' Contractor Spend', v: fmtVis(k.contractorTotal), s: hidden ? 'Hidden' : ((k.contractorPayoutCount || 0) + ' payouts · ' + (k.contractorPctOfRev || 0) + '% of ' + CURRENT_YEAR + ' rev'), c: 'amber' }] : []),
     { l: 'Hiring Pipeline', v: k.realApplicants || 0, s: (k.applicantsNew || 0) + ' new · ' + (k.applicantsReviewing || 0) + ' reviewing · ' + (k.applicantsHired || 0) + ' hired', c: 'green' },
     { l: 'Managed Workload', v: (k.activeClients || 0) + ' Clients', s: (k.sitesUp || 0) + '/' + (k.sitesTotal || 0) + ' sites up' + (k.sitesDown ? ' · ' + k.sitesDown + ' down' : ''), c: k.sitesDown ? 'amber' : 'green' },
   ];
@@ -6360,7 +6402,7 @@ async function loadEmployees() {
   const payoutsEl = document.getElementById('emp-payouts-body');
   if (payoutsEl) {
     payoutsEl.innerHTML = (d.contractorPayouts || []).map(p =>
-      '<tr><td style="white-space:nowrap">' + esc(p.tx_date) + '</td><td>' + esc(p.description) + '</td><td>' + esc(fmtLabel(p.payment_source)) + '</td><td><strong>' + fmt(p.amount) + '</strong></td></tr>'
+      '<tr><td style="white-space:nowrap">' + esc(p.tx_date) + '</td><td>' + esc(p.description) + '</td><td>' + esc(fmtLabel(p.payment_source)) + '</td><td><strong>' + fmtVis(p.amount) + '</strong></td></tr>'
     ).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:16px">No contractor payouts logged for 2026.</td></tr>';
   }
 
@@ -6371,7 +6413,7 @@ async function loadEmployees() {
   ).join('') || '<tr><td colspan="3" style="text-align:center;color:var(--muted);padding:16px">No active applicants.</td></tr>';
 
   const clientsHtml = (d.activeClients || []).map(cl =>
-    '<span class="chip"><strong>' + esc(cl.name) + '</strong>' + (cl.recurring_amount ? ' · ' + fmt(cl.recurring_amount) : '') + '</span>'
+    '<span class="chip"><strong>' + esc(cl.name) + '</strong>' + (cl.recurring_amount ? ' · ' + fmtVis(cl.recurring_amount) : '') + '</span>'
   ).join('');
   const svcHtml = (d.serviceCoverage || []).map(s =>
     '<span class="chip">' + esc(s.category_name) + ' (' + s.cnt + ')</span>'
