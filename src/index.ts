@@ -2860,6 +2860,31 @@ async function reconcilePassThroughCharges(
         else if (/\bthe\s*core\s*compan|\bcore\s*compan/.test(low)) matchedClientId = 3;
         else if (/\bfastvpn\b/.test(low)) isInternal = true;
       }
+      // Prior-year anniversary fallback: match unlabeled registrar renewals (e.g., "NAME-CHEAP.COM* H5F9")
+      // against unique client registrar charges from ~1 year earlier (±5 days, similar amount).
+      if (!matchedClientId && !isInternal && info.domains.length === 0 && /^\d{4}-\d{2}-\d{2}$/.test(tx.tx_date)) {
+        const dt = new Date(`${tx.tx_date}T00:00:00Z`);
+        const pyStart = new Date(dt);
+        pyStart.setUTCFullYear(pyStart.getUTCFullYear() - 1);
+        pyStart.setUTCDate(pyStart.getUTCDate() - 5);
+        const pyEnd = new Date(dt);
+        pyEnd.setUTCFullYear(pyEnd.getUTCFullYear() - 1);
+        pyEnd.setUTCDate(pyEnd.getUTCDate() + 5);
+        const hist = await db
+          .prepare(
+            `SELECT DISTINCT client_id FROM transactions
+             WHERE client_id IS NOT NULL
+               AND type = 'expense'
+               AND category IN ('domain', 'ssl', 'hosting')
+               AND tx_date BETWEEN ? AND ?
+               AND ABS(amount - ?) <= 5.0`
+          )
+          .bind(pyStart.toISOString().slice(0, 10), pyEnd.toISOString().slice(0, 10), Number(tx.amount || 0))
+          .all<{ client_id: number }>();
+        if ((hist.results || []).length === 1) {
+          matchedClientId = Number(hist.results[0].client_id);
+        }
+      }
     }
 
     const domLabel = info.domains.length ? ` · ${info.domains.join(', ')}` : '';
