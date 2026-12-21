@@ -3200,7 +3200,7 @@ function renderInvoicesView() {
     return '<tr><td style="white-space:nowrap">' + esc(inv.invoice_date) + '</td><td><code>' + esc(inv.invoice_no) + '</code></td><td><strong>' + esc(inv.client_name) + '</strong></td>' +
       '<td>' + fmtVis(inv.payable_amount) + '</td>' +
       '<td><select class="status-select b-' + esc(inv.status) + '" onchange="updateInvoiceStatus(' + inv.id + ', this.value)">' + optsHtml + '</select></td>' +
-      '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
+      '<td><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' +
       '<button class="btn btn-sm btn-ghost" onclick="openViewInvoiceModal(' + inv.id + ')">View</button>' +
       '<button class="btn btn-sm btn-ghost" onclick="openEditInvoiceModal(' + inv.id + ')">Edit</button>' +
       '<a class="btn btn-sm btn-ghost" href="/api/invoices/' + inv.id + '/pdf?download=1" title="Download PDF">Download</a>' +
@@ -3210,7 +3210,7 @@ function renderInvoicesView() {
       (inv.share_token ? '<button class="btn btn-sm btn-ghost" data-tok="' + esc(inv.share_token) + '" onclick="copyInvoiceShareLink(this.dataset.tok)" title="Copy Cloudflare invoice share link">Copy Link</button>' : '') +
       (inv.status !== 'paid' ? '<button class="btn btn-sm btn-ghost" onclick="markPaid(' + inv.id + ')">Mark Paid</button>' : '') +
       '<button class="btn btn-sm btn-ghost" style="color:var(--red)" data-no="' + esc(inv.invoice_no) + '" onclick="deleteInvoice(' + inv.id + ', this.dataset.no)">Delete</button>' +
-      '</td></tr>';
+      '</div></td></tr>';
   }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No invoices match these filters.</td></tr>';
 }
 
@@ -3552,10 +3552,10 @@ function renderTransactionsTable() {
     (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
     '<td>' + esc(fmtLabel(t.category)) + '</td><td>' + esc(t.description) + '</td><td>' + esc(fmtLabel(t.payment_source)) + '</td>' +
     '<td><strong>' + fmtVis(t.amount) + '</strong></td>' +
-    '<td style="display:flex;gap:6px;white-space:nowrap">' +
+    '<td><div style="display:flex;gap:6px;white-space:nowrap;align-items:center">' +
     '<button class="btn btn-sm btn-ghost" onclick="openTxModal(' + t.id + ')">Edit</button>' +
     '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteTx(' + t.id + ')">Delete</button>' +
-    '</td></tr>'
+    '</div></td></tr>'
   ).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No transactions match these filters.</td></tr>';
   renderPager('tx-pager', rows.length, txPage, txPerPage, 'setTxPage', 'setTxPerPage');
 }
@@ -4792,14 +4792,14 @@ function renderLeadsTable() {
       (l.reply_snippet ? '<div style="font-size:10.5px;color:var(--green);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.reply_snippet) + '">Reply: ' + esc(l.reply_snippet) + '</div>' : '') +
       (l.unsubscribe_reason && l.status === 'do_not_contact' ? '<div style="font-size:10.5px;color:var(--red);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.unsubscribe_reason) + '">Opt-out (' + esc(l.unsubscribe_source || 'DNC') + '): ' + esc(l.unsubscribe_reason) + '</div>' : '') +
       '</td>' +
-      '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+      '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
       '<button class="btn btn-sm btn-green" onclick="openLeadModal(' + l.id + ')">Review</button>' +
       (l.status === 'sent' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'replied\\')" title="Mark prospect responded">Responded</button>' : '') +
       (l.status !== 'dismissed' && l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'dismissed\\')">Skip</button>' : '') +
       (l.status !== 'do_not_contact' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'do_not_contact\\')" title="Add email &amp; domain to Do-Not-Contact guardrails">DNC</button>' : '') +
       (l.status === 'replied' || l.status === 'sent' ? '<button class="btn btn-sm" onclick="convertLead(' + l.id + ')">Won → Client</button>' : '') +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteLead(' + l.id + ')">Delete</button>' : '') +
-      '</td></tr>';
+      '</div></td></tr>';
   }).join('');
   renderPager('leads-pager', leads.length, leadsPage, leadsPerPage, 'setLeadsPage', 'setLeadsPerPage');
 }
@@ -4911,7 +4911,7 @@ async function loadCampaigns() {
         '<td>' + (st.replied || 0) + '</td>' +
         '<td><strong>' + (st.won || 0) + '</strong>' + (Number(st.revenue_earned || 0) > 0 ? '<div style="font-size:10.5px;color:var(--green)">' + fmt(st.revenue_earned) + '</div>' : '') + '</td>' +
         '<td><span class="badge b-' + (cm.status === 'active' ? 'up' : cm.status === 'paused' ? 'invoiced' : 'none') + '">' + esc(fmtLabel(cm.status)) + '</span></td>' +
-        '<td style="display:flex;gap:5px;flex-wrap:wrap">' + openBtn + (CAN_VIEW_FINANCE ? '<button type="button" class="btn btn-sm btn-ghost" onclick="openCampaignModal(' + cm.id + ')">Edit</button>' : '') + '</td>' +
+        '<td><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' + openBtn + (CAN_VIEW_FINANCE ? '<button type="button" class="btn btn-sm btn-ghost" onclick="openCampaignModal(' + cm.id + ')">Edit</button>' : '') + '</div></td>' +
         '</tr>';
     }).join('') || '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:18px">No campaigns created yet.</td></tr>';
   }
@@ -5750,10 +5750,10 @@ async function loadMonetize() {
         '<td><span class="badge b-invoiced">' + (l.issue_count || 0) + ' bug(s)</span></td>' +
         '<td><strong>' + (l.revenue_score || 0) + '</strong></td>' +
         '<td style="font-size:12px;white-space:nowrap"><code>' + esc(String(l.bdg_first_look_until || '').slice(0, 10) || '+21d') + '</code></td>' +
-        '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
         '<button type="button" class="btn btn-sm" onclick="inspectFirstLookLead(' + l.id + ')">Pitch as BDG</button>' +
         '<button type="button" class="btn btn-sm btn-ghost" onclick="releaseFirstLookLead(' + l.id + ')">Release to Pool</button>' +
-        '</td></tr>';
+        '</div></td></tr>';
     }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:16px">No BDG First-Look leads pending right now.</td></tr>';
   }
 }
@@ -6175,11 +6175,11 @@ function renderServicesTable() {
     const nextSt = s.status === 'active' ? 'inactive' : 'active';
     return '<tr><td><strong>' + esc(s.category_name) + '</strong></td><td>' + esc(s.name) + '</td>' +
       '<td><span class="badge b-' + esc(s.status) + '">' + esc(fmtLabel(s.status)) + '</span></td>' +
-      '<td style="display:flex;gap:6px">' +
+      '<td><div style="display:flex;gap:6px;align-items:center">' +
       '<button class="btn btn-sm btn-ghost" onclick="openServiceModal(' + s.id + ')">Edit</button>' +
       '<button class="btn btn-sm btn-ghost" onclick="toggleService(' + s.id + ', \\'' + nextSt + '\\')">' + (s.status === 'active' ? 'Deactivate' : 'Activate') + '</button>' +
       '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteService(' + s.id + ')">Delete</button>' +
-      '</td></tr>';
+      '</div></td></tr>';
   }).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px;">No services match these filters.</td></tr>';
 }
 
@@ -6690,12 +6690,12 @@ async function loadInquiries() {
     '<td><strong>' + esc(q.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(q.email) + (q.phone ? ' · ' + esc(q.phone) : '') + '</div></td>' +
     '<td style="max-width:420px;font-size:12px;color:var(--text-soft)">' + esc((q.requirement || '').slice(0, 180)) + ((q.requirement || '').length > 180 ? '…' : '') + '</td>' +
     '<td><span class="badge b-' + (q.status === 'spam' ? 'unpaid' : q.status === 'reviewed' ? 'up' : 'sent') + '">' + esc(fmtLabel(q.status)) + '</span></td>' +
-    '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+    '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
     '<button class="btn btn-sm btn-ghost" onclick="viewInquiry(' + q.id + ')">View</button>' +
     (q.status !== 'reviewed' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'reviewed\\')">Reviewed</button>' : '') +
     (q.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'spam\\')">Spam</button>' : '') +
     (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteInquiry(' + q.id + ')">Delete</button>' : '') +
-    '</td></tr>';
+    '</div></td></tr>';
   }).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">No inquiries match this filter.</td></tr>';
   if (deepId > 0 && inquiriesCache[deepId]) {
     deepLinkHandled = true;
@@ -6746,13 +6746,13 @@ async function loadApplicants() {
     '<td style="font-size:12px">' + esc([a.city, a.state].filter(Boolean).join(', ') || '—') + '<div style="font-size:11px;color:var(--muted)">' + esc(a.schedule || '') + '</div></td>' +
     '<td style="max-width:340px;font-size:12px;color:var(--text-soft)">' + esc((a.comment || '').slice(0, 140)) + (safeUrl(a.profile_link) ? '<div><a href="' + esc(safeUrl(a.profile_link)) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Profile &#8599;</a></div>' : '') + '</td>' +
     '<td><span class="badge b-' + (a.status === 'spam' ? 'unpaid' : a.status === 'hired' ? 'up' : 'sent') + '">' + esc(fmtLabel(a.status)) + '</span></td>' +
-    '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+    '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
     '<button class="btn btn-sm btn-ghost" onclick="viewApplicant(' + a.id + ')">View</button>' +
     (a.status !== 'reviewing' && a.status !== 'hired' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'reviewing\\')">Review</button>' : '') +
     (IS_ADMIN && a.status !== 'hired' && a.status !== 'spam' ? '<button class="btn btn-sm btn-green" onclick="hireApplicant(' + a.id + ')">Hire &rarr; Team</button>' : '') +
     (a.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'spam\\')">Spam</button>' : '') +
     (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteApplicant(' + a.id + ')">Delete</button>' : '') +
-    '</td></tr>';
+    '</div></td></tr>';
   }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No applicants match this filter.</td></tr>';
   if (deepId > 0 && applicantsCache[deepId]) {
     deepLinkHandled = true;
