@@ -128,6 +128,11 @@ export function renderDashboardHtml(opts: {
   .foot-btn { width: 27px; height: 27px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; cursor: pointer; flex-shrink: 0; transition: all .15s; position: relative; }
   .foot-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border); }
   .foot-btn.logout-btn:hover { background: rgba(239,68,68,.14); color: var(--red); border-color: rgba(239,68,68,.3); }
+  .sidebar-meta-links { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 2px 0; font-size: 11px; color: var(--muted); }
+  .sidebar-meta-link { display: inline-flex; align-items: center; gap: 4px; background: none; border: none; padding: 2px 4px; border-radius: 5px; font: inherit; font-size: 11px; color: var(--muted); text-decoration: none; cursor: pointer; transition: color .12s, background .12s; }
+  .sidebar-meta-link:hover { color: var(--text); background: var(--surface-2); }
+  .sidebar-meta-link svg { width: 11px; height: 11px; flex-shrink: 0; opacity: .85; }
+  .sidebar-meta-dot { opacity: .45; user-select: none; }
   .tip { position: relative; }
   #app-tooltip { position: fixed; top: 0; left: 0; z-index: 9999; pointer-events: none; max-width: 250px; padding: 7px 11px; border-radius: 8px; background: #020617; color: #f8fafc; border: 1px solid #475569; font-size: 12px; font-weight: 500; line-height: 1.4; white-space: normal; box-shadow: 0 10px 28px rgba(0,0,0,.6); opacity: 0; visibility: hidden; transition: opacity .1s ease; }
   #app-tooltip.show { opacity: 1; visibility: visible; }
@@ -343,6 +348,14 @@ export function renderDashboardHtml(opts: {
           </button>
         </form>
       </div>
+    </div>
+    <div class="sidebar-meta-links">
+      <button type="button" id="bdg-cc-trigger" class="sidebar-meta-link" aria-label="Open cookie preferences">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/></svg>
+        Cookie Preferences
+      </button>
+      <span class="sidebar-meta-dot" aria-hidden="true">·</span>
+      <a class="sidebar-meta-link" href="https://bootstrapdigitalgroup.com/privacy-policy/" target="_blank" rel="noopener">Privacy</a>
     </div>
   </div>
 </aside>
@@ -6798,26 +6811,25 @@ if (_denied === 'finance') {
 }
 </script>
 <style>
-#bdg-cc-banner{position:fixed;left:16px;right:16px;bottom:16px;max-width:960px;margin:0 auto;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:14px;padding:14px 18px;box-shadow:0 18px 45px rgba(2,6,23,.45);z-index:9990;display:none;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:13px;line-height:1.45;}
-#bdg-cc-banner a{color:#60a5fa;text-decoration:underline;}
+#bdg-cc-banner{position:fixed;left:16px;right:16px;bottom:16px;max-width:960px;margin:0 auto;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:14px;padding:14px 18px;box-shadow:0 18px 45px rgba(2,6,23,.4);z-index:9990;display:none;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:13px;line-height:1.45;}
+#bdg-cc-banner a{color:var(--accent);text-decoration:underline;}
 #bdg-cc-banner .bdg-cc-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
-.bdg-cc-btn{border:1px solid #475569;background:#1e293b;color:#f8fafc;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:600;cursor:pointer;}
-.bdg-cc-btn:hover{background:#334155;}
+.bdg-cc-btn{border:1px solid var(--border);background:var(--surface-2);color:var(--text);border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:600;cursor:pointer;transition:filter .12s,background .12s;}
+.bdg-cc-btn:hover{filter:brightness(1.08);}
 .bdg-cc-btn-primary{background:#2563eb;border-color:#2563eb;color:#fff;}
-.bdg-cc-btn-primary:hover{background:#1d4ed8;}
-#bdg-cc-pill{position:fixed;left:14px;bottom:12px;z-index:9980;background:rgba(15,23,42,.88);color:#e2e8f0;border:1px solid #334155;border-radius:999px;padding:5px 11px;font-size:11.5px;font-weight:600;cursor:pointer;display:none;}
-#bdg-cc-modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.65);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px;}
-#bdg-cc-modal{background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:14px;max-width:520px;width:100%;padding:20px;box-shadow:0 24px 60px rgba(2,6,23,.6);}
-#bdg-cc-modal h3{margin:0 0 6px;font-size:17px;color:#fff;}
-#bdg-cc-modal p{margin:0 0 12px;font-size:12.5px;color:#cbd5e1;line-height:1.45;}
-.bdg-cc-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 0;border-top:1px solid #1e293b;}
-.bdg-cc-row strong{display:block;font-size:13px;color:#fff;margin-bottom:2px;}
-.bdg-cc-row span{display:block;font-size:12px;color:#94a3b8;line-height:1.4;}
-#bdg-cc-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid #1e293b;}
+.bdg-cc-btn-primary:hover{background:#1d4ed8;filter:none;}
+#bdg-cc-modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.65);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(2px);}
+#bdg-cc-modal{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:14px;max-width:520px;width:100%;padding:20px;box-shadow:0 24px 60px rgba(2,6,23,.55);}
+#bdg-cc-modal h3{margin:0 0 6px;font-size:17px;color:var(--text);}
+#bdg-cc-modal p{margin:0 0 12px;font-size:12.5px;color:var(--muted);line-height:1.45;}
+.bdg-cc-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:10px 0;border-top:1px solid var(--border);}
+.bdg-cc-row strong{display:block;font-size:13px;color:var(--text);margin-bottom:2px;}
+.bdg-cc-row span{display:block;font-size:12px;color:var(--muted);line-height:1.4;}
+#bdg-cc-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);}
 </style>
 <div id="bdg-cc-banner" role="dialog" aria-label="Cookie preferences">
   <div style="flex:1 1 320px;">
-    <strong style="display:block;margin-bottom:2px;font-size:13.5px;color:#fff;">Your Cookie Preferences</strong>
+    <strong style="display:block;margin-bottom:2px;font-size:13.5px;color:var(--text);">Your Cookie Preferences</strong>
     Cakeboot uses strictly necessary cookies for authentication and security, plus optional cookies for UI preferences and analytics. See our <a href="https://bootstrapdigitalgroup.com/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a>.
   </div>
   <div class="bdg-cc-btns">
@@ -6826,11 +6838,10 @@ if (_denied === 'finance') {
     <button type="button" class="bdg-cc-btn bdg-cc-btn-primary" id="bdg-cc-accept">Accept All</button>
   </div>
 </div>
-<button type="button" id="bdg-cc-pill" aria-label="Open cookie preferences">Cookie Preferences</button>
 <div id="bdg-cc-modal-bg" role="dialog" aria-modal="true" aria-label="Manage cookie preferences">
   <div id="bdg-cc-modal">
     <h3>Cookie Preferences</h3>
-    <p>Choose which cookie categories you allow in Cakeboot. You can update these anytime from the <strong>Cookie Preferences</strong> pill.</p>
+    <p>Choose which cookie categories you allow in Cakeboot. You can update these anytime from <strong>Cookie Preferences</strong> in the sidebar footer.</p>
     <div class="bdg-cc-row">
       <div><strong>Strictly Necessary</strong><span>Required for sign-in, session security, CSRF protection, and saving your cookie choice. Always active.</span></div>
       <input type="checkbox" checked disabled style="margin-top:4px;width:18px;height:18px;" />
@@ -6857,6 +6868,7 @@ if (_denied === 'finance') {
 <script${nonceAttr}>
 (function(){
   var COOKIE = 'bdg_cookie_prefs';
+  var modalBg = document.getElementById('bdg-cc-modal-bg');
   function readPrefs(){
     try {
       var m = document.cookie.match(/(?:^|;\s*)bdg_cookie_prefs=([^;]+)/);
@@ -6874,24 +6886,26 @@ if (_denied === 'finance') {
     document.cookie = COOKIE + '=' + v + '; Path=/; Max-Age=15552000; SameSite=Lax' + sec;
     try { localStorage.setItem(COOKIE, JSON.stringify(p)); } catch (e) {}
     document.getElementById('bdg-cc-banner').style.display = 'none';
-    document.getElementById('bdg-cc-modal-bg').style.display = 'none';
-    document.getElementById('bdg-cc-pill').style.display = 'inline-flex';
+    modalBg.style.display = 'none';
   }
   function openModal(){
     var p = readPrefs() || { preferences: true, analytics: true, marketing: false };
     document.getElementById('bdg-cc-pref').checked = !!p.preferences;
     document.getElementById('bdg-cc-ana').checked = !!p.analytics;
     document.getElementById('bdg-cc-mkt').checked = !!p.marketing;
-    document.getElementById('bdg-cc-modal-bg').style.display = 'flex';
+    modalBg.style.display = 'flex';
   }
+  function closeModal(){ modalBg.style.display = 'none'; }
   var existing = readPrefs();
   if (!existing) document.getElementById('bdg-cc-banner').style.display = 'flex';
-  else document.getElementById('bdg-cc-pill').style.display = 'inline-flex';
   document.getElementById('bdg-cc-accept').onclick = function(){ savePrefs({ preferences: true, analytics: true, marketing: true }); };
   document.getElementById('bdg-cc-essential').onclick = function(){ savePrefs({ preferences: false, analytics: false, marketing: false }); };
   document.getElementById('bdg-cc-manage').onclick = openModal;
-  document.getElementById('bdg-cc-pill').onclick = openModal;
-  document.getElementById('bdg-cc-modal-close').onclick = function(){ document.getElementById('bdg-cc-modal-bg').style.display = 'none'; };
+  var trigger = document.getElementById('bdg-cc-trigger');
+  if (trigger) trigger.onclick = openModal;
+  document.getElementById('bdg-cc-modal-close').onclick = closeModal;
+  modalBg.addEventListener('click', function(e){ if (e.target === modalBg) closeModal(); });
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape' && modalBg.style.display === 'flex') closeModal(); });
   document.getElementById('bdg-cc-modal-accept').onclick = function(){ savePrefs({ preferences: true, analytics: true, marketing: true }); };
   document.getElementById('bdg-cc-save').onclick = function(){
     savePrefs({
