@@ -4670,8 +4670,14 @@ app.get('/api/leads', async (c) => {
     binds.push(campaign);
   }
   if (status && status !== 'all') {
-    clauses.push('status = ?');
-    binds.push(status);
+    if (status === 'contacted') {
+      clauses.push("(sent_at IS NOT NULL OR COALESCE(outreach_count, 0) > 0 OR status IN ('sent', 'replied', 'won'))");
+    } else if (status === 'dnc_won') {
+      clauses.push("status IN ('won', 'do_not_contact')");
+    } else {
+      clauses.push('status = ?');
+      binds.push(status);
+    }
   }
   if (minIssues > 0) {
     clauses.push('issue_count >= ?');

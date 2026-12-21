@@ -935,10 +935,12 @@ export function renderDashboardHtml(opts: {
           <option value="all">All Statuses</option>
           <option value="new">New (No Email/Issues)</option>
           <option value="sent">Sent</option>
+          <option value="contacted">All Messages Sent (Incl. Replied/Won)</option>
           <option value="replied">Replied / Responded</option>
           <option value="won">Won</option>
           <option value="dismissed">Dismissed</option>
           <option value="do_not_contact">Request No Contact (DNC)</option>
+          <option value="dnc_won">No Contact / Won</option>
         </select>
         <select id="lead-contact-filter" onchange="loadLeads()">
           <option value="all">Email or Form</option>
@@ -5348,6 +5350,21 @@ async function runAutoSendNow() {
   }
 }
 
+function drillLeadTile(statusVal) {
+  switchLeadsSubtab('queue');
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('leads-search', '');
+  setVal('lead-campaign-filter', 'all');
+  setVal('lead-contact-filter', 'all');
+  setVal('lead-brevo-filter', 'all');
+  setVal('lead-status-filter', statusVal);
+  if (statusVal === 'contacted') {
+    leadsSortCol = 'last_action';
+    leadsSortDir = 'desc';
+  }
+  loadLeads();
+}
+
 async function loadLeads() {
   loadAutoSendStatus();
   const camp = document.getElementById('lead-campaign-filter').value;
@@ -5361,11 +5378,14 @@ async function loadLeads() {
   ]);
   const s = sumRes.summary || {};
   document.getElementById('lead-kpi-cards').innerHTML = [
-    { l: 'Audited Domains', v: s.total || 0, s: 'Zero duplicates (UNIQUE domain)', c: 'blue' },
-    { l: 'Qualified Leads', v: s.qualified || 0, s: (s.ready_email || 0) + ' MX-verified email · ' + (s.form_only || 0) + ' form-only', c: 'green' },
-    { l: 'Messages Sent', v: s.total_messages_sent || s.sent || 0, s: (s.delivered || 0) + ' delivered · ' + (s.opened || 0) + ' opened · ' + (s.bounced_total || s.hard_bounced || 0) + ' bounced · ' + (s.responded || s.replied || 0) + ' responded', c: 'amber' },
-    { l: 'No Contact / Won', v: (s.won || 0) + ' Won', s: (s.dnc_total || 0) + ' request no contact · View Campaign Summary tab for full analytics', c: 'green' },
-  ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
+    { l: 'Audited Domains', v: s.total || 0, s: 'Zero duplicates (UNIQUE domain)', c: 'blue', act: '' },
+    { l: 'Qualified Leads', v: s.qualified || 0, s: (s.ready_email || 0) + ' MX-verified email · ' + (s.form_only || 0) + ' form-only · Click to review', c: 'green', act: "drillLeadTile('qualified')" },
+    { l: 'Messages Sent', v: s.total_messages_sent || s.sent || 0, s: (s.delivered || 0) + ' delivered · ' + (s.opened || 0) + ' opened · ' + (s.bounced_total || s.hard_bounced || 0) + ' bounced · ' + (s.responded || s.replied || 0) + ' responded', c: 'amber', act: "drillLeadTile('contacted')" },
+    { l: 'No Contact / Won', v: (s.won || 0) + ' Won', s: (s.dnc_total || 0) + ' request no contact · Click to view list', c: 'green', act: "drillLeadTile('dnc_won')" },
+  ].map(c => c.act
+    ? '<div class="card" role="button" tabindex="0" style="cursor:pointer;transition:border-color .15s,transform .12s;" onclick="' + c.act + '" onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\'){event.preventDefault();' + c.act + '}" title="Click to filter matching leads"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>'
+    : '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>'
+  ).join('');
 
   currentLeadsCache = {};
   leadsRowsCache = listRes.leads || [];
