@@ -198,8 +198,14 @@ export function renderDashboardHtml(opts: {
   .b-archived, .b-inactive, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
   .vault-card-inactive { opacity: .62; background: rgba(148,163,184,.06); transition: opacity .15s ease; }
   .vault-card-inactive:hover { opacity: .92; }
-  .row-inactive { opacity: .58; transition: opacity .15s ease; }
-  .row-inactive:hover { opacity: .9; }
+  .row-inactive { opacity: .42; filter: grayscale(.85); background: rgba(148,163,184,.05); transition: opacity .15s ease, filter .15s ease, background .15s ease; }
+  .row-inactive td:first-child { box-shadow: inset 3px 0 0 rgba(148,163,184,.45); }
+  .row-inactive td:first-child strong { color: var(--muted) !important; text-decoration: line-through; text-decoration-color: rgba(148,163,184,.55); }
+  .row-inactive:hover { opacity: .88; filter: grayscale(.15); background: rgba(148,163,184,.09); }
+  [data-theme="light"] .row-inactive { background: rgba(100,116,139,.06); }
+  [data-theme="light"] .row-inactive:hover { background: rgba(100,116,139,.11); }
+  .row-section-divider td { padding: 8px 12px; font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); background: rgba(148,163,184,.07); border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); cursor: default; }
+  .row-section-divider:hover td { background: rgba(148,163,184,.07); }
   .status-select { padding: 4px 8px; font-size: 12px; font-weight: 600; border-radius: 999px; cursor: pointer; }
   .btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
   .b-revenue { background: rgba(16,185,129,.15); color: #34d399; }
@@ -3638,7 +3644,9 @@ function renderClientsTable() {
     return ai - bi;
   });
 
-  document.getElementById('clients-body').innerHTML = sortedRows.map(c => {
+  const activeRows = sortedRows.filter(c => !(c.status === 'archived' || c.status === 'inactive'));
+  const inactiveRows = sortedRows.filter(c => (c.status === 'archived' || c.status === 'inactive'));
+  const renderClientRow = (c) => {
     const isInact = c.status === 'archived' || c.status === 'inactive';
     return '<tr class="' + (isInact ? 'row-inactive' : '') + '" style="cursor:pointer" title="Open ' + esc(c.name) + ' overview" onclick="openClientOverview(' + c.id + ')">' +
       '<td><strong style="color:var(--accent)">' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform || '') + '</div></td>' +
@@ -3650,12 +3658,16 @@ function renderClientsTable() {
       '<td onclick="event.stopPropagation()"><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' +
       '<button class="btn btn-sm" onclick="openClientOverview(' + c.id + ')" title="Open full Project / Client Overview page">Overview</button>' +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="viewClientInvoices(' + c.id + ')" title="View all historical invoices for this project">Invoices</button>' : '') +
-      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-green" onclick="openNewInvoiceModal(' + c.id + ')" title="Create new invoice for this project">+ Invoice</button>' : '') +
+      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm ' + (isInact ? 'btn-ghost' : 'btn-green') + '" onclick="openNewInvoiceModal(' + c.id + ')" title="Create new invoice for this project">+ Invoice</button>' : '') +
       '<button class="btn btn-sm btn-ghost" onclick="openClientNotes(' + c.id + ')">Notes' + (c.note_count ? ' (' + c.note_count + ')' : '') + '</button>' +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button>' : '') +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteClient(' + c.id + ')">Delete</button>' : '') +
       '</div></td></tr>';
-  }).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No clients match these filters.</td></tr>';
+  };
+  const dividerHtml = (activeRows.length > 0 && inactiveRows.length > 0)
+    ? '<tr class="row-section-divider"><td colspan="9">Archived / Inactive (' + inactiveRows.length + ')</td></tr>'
+    : '';
+  document.getElementById('clients-body').innerHTML = (activeRows.map(renderClientRow).join('') + dividerHtml + inactiveRows.map(renderClientRow).join('')) || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No clients match these filters.</td></tr>';
 }
 
 function viewClientInvoices(clientId) {
