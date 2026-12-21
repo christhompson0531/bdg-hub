@@ -5065,14 +5065,31 @@ app.delete('/api/leads/:id', async (c) => {
   return c.json({ ok: true, id });
 });
 
+async function getLiveOutreachSentTodayBreakdown(db: D1Database): Promise<{ initial: number; followUps: number; total: number }> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN LOWER(TRIM(subject)) LIKE 're:%' THEN 1 ELSE 0 END) AS follow_ups
+       FROM lead_outreach_attempts
+       WHERE is_test_mode = 0 AND date(sent_at) = date('now')`
+    )
+    .first<{ total: number; follow_ups: number }>()
+    .catch(() => null);
+  if (!row) {
+    const fallback = await db
+      .prepare("SELECT COUNT(*) as cnt FROM leads WHERE status = 'sent' AND date(sent_at) = date('now')")
+      .first<{ cnt: number }>();
+    const n = Number(fallback?.cnt || 0);
+    return { initial: n, followUps: 0, total: n };
+  }
+  const total = Number(row.total || 0);
+  const followUps = Number(row.follow_ups || 0);
+  return { initial: Math.max(0, total - followUps), followUps, total };
+}
+
 async function countLiveOutreachSentToday(db: D1Database): Promise<number> {
-  const sentToday = await db
-    .prepare("SELECT COUNT(*) as cnt FROM lead_outreach_attempts WHERE is_test_mode = 0 AND date(sent_at) = date('now')")
-    .first<{ cnt: number }>()
-    .catch(() =>
-      db.prepare("SELECT COUNT(*) as cnt FROM leads WHERE status = 'sent' AND date(sent_at) = date('now')").first<{ cnt: number }>()
-    );
-  return sentToday?.cnt ?? 0;
+  const b = await getLiveOutreachSentTodayBreakdown(db);
+  return b.initial;
 }
 
 async function getAutoSendReadyCount(db: D1Database, campaign: string): Promise<number> {
@@ -5495,8 +5512,8 @@ app.post('/api/leads/auto-followup', async (c) => {
 app.get('/api/leads/auto-send', async (c) => {
   const cs = await getCompanySettings(c.env.DB, c.env);
   const campaign = cs.outreach_auto_send_campaign || 'bdg-local';
-  const [sentToday, readyCount] = await Promise.all([
-    countLiveOutreachSentToday(c.env.DB),
+  const [breakdown, readyCount] = await Promise.all([
+    getLiveOutreachSentTodayBreakdown(c.env.DB),
     getAutoSendReadyCount(c.env.DB, campaign),
   ]);
   return c.json({
@@ -5504,8 +5521,10 @@ app.get('/api/leads/auto-send', async (c) => {
     dailyCap: cs.outreach_auto_send_daily_cap,
     manualDailyCap: cs.outreach_daily_cap,
     campaign,
-    sentToday,
-    remainingToday: Math.max(0, cs.outreach_auto_send_daily_cap - sentToday),
+    sentToday: breakdown.initial,
+    followUpsToday: breakdown.followUps,
+    totalSentToday: breakdown.total,
+    remainingToday: Math.max(0, cs.outreach_auto_send_daily_cap - breakdown.initial),
     readyCount,
     stagingMode: c.env.STAGING_MODE === 'true',
   });

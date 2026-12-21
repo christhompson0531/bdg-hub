@@ -5275,7 +5275,10 @@ async function loadAutoSendStatus() {
       badge.textContent = 'PAUSED';
     }
     if (meta) {
-      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 10) + ' sent today · ' + (d.readyCount || 0) + ' ready (' + (d.campaign || 'bdg-local') + ') · paced every 15 min';
+      const fuPart = (d.followUpsToday || 0) > 0
+        ? ' · ' + d.followUpsToday + ' follow-up' + (d.followUpsToday === 1 ? '' : 's') + ' · ' + (d.totalSentToday || d.sentToday || 0) + ' total'
+        : '';
+      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 15) + ' new today' + fuPart + ' · ' + (d.readyCount || 0) + ' ready (' + (d.campaign || 'bdg-local') + ') · paced every 15 min';
     }
     if (capEl && document.activeElement !== capEl) capEl.value = String(d.dailyCap || 10);
     if (togBtn) {
