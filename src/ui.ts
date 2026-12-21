@@ -1044,6 +1044,8 @@ export function renderDashboardHtml(opts: {
           <option value="client" selected>Group by Client / Project</option>
           <option value="domain">Group by Domain</option>
         </select>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="toggleAllVaultGroups(true)">Expand All</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="toggleAllVaultGroups(false)">Collapse All</button>
         <select id="vault-client-filter" onchange="loadVault()">
           <option value="all">All Clients</option>
         </select>
@@ -3965,6 +3967,94 @@ function formatPaymentHealthHtml(it) {
   return '<span class="badge b-up" title="' + valid.length + ' valid payment method(s)' + (ph.expired_card_count > 0 ? ', ' + ph.expired_card_count + ' old expired on file' : '') + (it.payment_verified_at ? ' · verified ' + esc(it.payment_verified_at) : '') + '">' + cardTxt + extra + '</span>';
 }
 
+let vaultExpandedGroups = new Set();
+const VAULT_INACTIVE_GROUP_RE = /\b(amioco|aimco|bluefin)\b/i;
+
+function toggleVaultGroup(key) {
+  if (vaultExpandedGroups.has(key)) vaultExpandedGroups.delete(key);
+  else vaultExpandedGroups.add(key);
+  renderVaultGroups();
+}
+
+function toggleAllVaultGroups(expand) {
+  if (!expand) {
+    vaultExpandedGroups.clear();
+  } else {
+    const mode = document.getElementById('vault-group-by').value || 'domain';
+    vaultRows.forEach(r => {
+      const key = mode === 'client' ? (r.client_name || r.customer_group || 'BDG / Internal') : r.domain;
+      vaultExpandedGroups.add(key);
+    });
+  }
+  renderVaultGroups();
+}
+
+function renderVaultGroupCard(g, mode, autoExpand) {
+  const isOpen = autoExpand || vaultExpandedGroups.has(g.title);
+  const trs = g.items.map(it => {
+    const linkHref = safeUrl(it.login_url);
+    const linkHtml = linkHref
+      ? ' <a href="' + esc(linkHref) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;font-size:11px">&#8599;</a>'
+      : (it.login_url ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.login_url) + '</div>' : '');
+    const domTag = mode === 'client'
+      ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.domain === 'client-wide' ? 'Client-wide / Unmanaged portal' : it.domain) + '</div>'
+      : '';
+    const userCell = it.username
+      ? '<code style="font-size:12px">' + esc(it.username) + '</code> <button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-val="' + esc(it.username) + '" onclick="copyText(this.dataset.val, \\'Username\\')">Copy</button>'
+      : '<span style="color:var(--muted)">—</span>';
+    const canRev = it.can_reveal !== false;
+    const lockTip = esc(it.access_denied_reason || 'Restricted: You are not assigned to this client. Ask Admin to add it under Clients Managed.');
+    const pwCell = it.has_password
+      ? (canRev
+          ? '<span id="vpw-' + it.id + '" style="font-family:ui-monospace,monospace;letter-spacing:.1em;color:var(--muted)">••••••••</span> ' +
+            '<button class="btn btn-sm btn-ghost" id="vrev-' + it.id + '" style="padding:2px 7px;font-size:11px" onclick="toggleReveal(' + it.id + ')">Reveal</button> ' +
+            '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="copyVaultPassword(' + it.id + ')">Copy</button>'
+          : '<span class="badge b-unpaid tip tip-c" data-tip="' + lockTip + '" title="' + lockTip + '" style="cursor:not-allowed">Locked (Not Assigned)</span>')
+      : '<span style="color:var(--muted)">—</span>';
+    const secParts = [];
+    if (it.has_totp) {
+      secParts.push(canRev
+        ? '<span id="vtotp-' + it.id + '" style="display:inline-flex;align-items:center;gap:4px"><button class="btn btn-sm btn-green" style="padding:2px 8px;font-size:11px" onclick="showTotpCode(' + it.id + ')">2FA Code</button></span>'
+        : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">2FA Locked</span>');
+    }
+    if (it.has_backup_codes) {
+      secParts.push(canRev
+        ? '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="revealVaultBackup(' + it.id + ')">Backup Codes</button>'
+        : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">Codes Locked</span>');
+    }
+    const payHtml = formatPaymentHealthHtml(it);
+    if (payHtml) secParts.push(payHtml);
+    if (it.twofa_hint) secParts.push('<span class="badge b-invoiced">' + esc(it.twofa_hint) + '</span>');
+    if (it.has_notes) secParts.push(canRev
+      ? '<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="revealVaultNotes(' + it.id + ')">Notes</button>'
+      : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">Notes Locked</span>');
+    return '<tr>' +
+      '<td><strong>' + esc(it.account_label) + '</strong>' + linkHtml + domTag + '</td>' +
+      '<td><span class="badge b-closed">' + esc(VAULT_CAT_LABELS[it.category] || it.category) + '</span></td>' +
+      '<td>' + userCell + '</td>' +
+      '<td style="white-space:nowrap">' + pwCell + '</td>' +
+      '<td><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' + (secParts.join('') || '<span style="color:var(--muted)">—</span>') + '</div></td>' +
+      (CAN_VIEW_VAULT ? '<td style="white-space:nowrap"><div style="display:flex;gap:6px;align-items:center">' +
+        (canRev ? '<button class="btn btn-sm btn-ghost" onclick="openVaultModal(' + it.id + ')">Edit</button>' : '<button class="btn btn-sm btn-ghost" disabled title="' + lockTip + '" style="opacity:.45;cursor:not-allowed">Edit</button>') +
+        (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteVaultSecret(' + it.id + ')">Delete</button>' : '') +
+      '</div></td>' : '') + '</tr>';
+  }).join('');
+
+  return '<div class="card" style="overflow-x:auto;padding:12px 16px">' +
+    '<div data-vkey="' + esc(g.title) + '" onclick="toggleVaultGroup(this.dataset.vkey)" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;user-select:none;' + (isOpen ? 'margin-bottom:10px' : '') + '">' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<span style="font-size:12px;color:var(--muted);width:14px;display:inline-block">' + (isOpen ? '&#9662;' : '&#9656;') + '</span>' +
+        '<strong style="font-size:15px">' + esc(g.title) + '</strong>' +
+        (g.sub ? ' <span style="font-size:12px;color:var(--muted)">· ' + esc(g.sub) + '</span>' : '') +
+        ' <span class="badge b-archived">' + g.items.length + ' account' + (g.items.length === 1 ? '' : 's') + '</span>' +
+        (g.inactive ? ' <span class="badge b-inactive">Inactive</span>' : '') +
+      '</div>' +
+      (CAN_VIEW_VAULT ? '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="event.stopPropagation();openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' : '') +
+    '</div>' +
+    (isOpen ? '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th>' + (CAN_VIEW_VAULT ? '<th>Actions</th>' : '') + '</tr></thead><tbody>' + trs + '</tbody></table>' : '') +
+  '</div>';
+}
+
 function renderVaultGroups() {
   const mode = document.getElementById('vault-group-by').value || 'domain';
   const terms = (document.getElementById('vault-search')?.value || '').trim().toLowerCase().split(/\\s+/).filter(Boolean);
@@ -3978,6 +4068,7 @@ function renderVaultGroups() {
   const groups = new Map();
   for (const r of filteredRows) {
     const key = mode === 'client' ? (r.client_name || r.customer_group || 'BDG / Internal') : r.domain;
+    const isInactive = VAULT_INACTIVE_GROUP_RE.test(key) || VAULT_INACTIVE_GROUP_RE.test(r.customer_group || '') || VAULT_INACTIVE_GROUP_RE.test(r.domain || '');
     if (!groups.has(key)) {
       groups.set(key, {
         title: key,
@@ -3985,6 +4076,7 @@ function renderVaultGroups() {
         presetDomain: mode === 'domain' ? r.domain : '',
         presetClientId: mode === 'client' ? (r.client_id || '') : (r.client_id || ''),
         presetCustomer: r.client_name || r.customer_group || '',
+        inactive: isInactive,
         items: [],
       });
     }
@@ -3997,65 +4089,22 @@ function renderVaultGroups() {
     return;
   }
 
-  document.getElementById('vault-groups').innerHTML = [...groups.values()].map(g => {
-    const trs = g.items.map(it => {
-      const linkHref = safeUrl(it.login_url);
-      const linkHtml = linkHref
-        ? ' <a href="' + esc(linkHref) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none;font-size:11px">&#8599;</a>'
-        : (it.login_url ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.login_url) + '</div>' : '');
-      const domTag = mode === 'client'
-        ? '<div style="font-size:11px;color:var(--muted)">' + esc(it.domain === 'client-wide' ? 'Client-wide / Unmanaged portal' : it.domain) + '</div>'
-        : '';
-      const userCell = it.username
-        ? '<code style="font-size:12px">' + esc(it.username) + '</code> <button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" data-val="' + esc(it.username) + '" onclick="copyText(this.dataset.val, \\'Username\\')">Copy</button>'
-        : '<span style="color:var(--muted)">—</span>';
-      const canRev = it.can_reveal !== false;
-      const lockTip = esc(it.access_denied_reason || 'Restricted: You are not assigned to this client. Ask Admin to add it under Clients Managed.');
-      const pwCell = it.has_password
-        ? (canRev
-            ? '<span id="vpw-' + it.id + '" style="font-family:ui-monospace,monospace;letter-spacing:.1em;color:var(--muted)">••••••••</span> ' +
-              '<button class="btn btn-sm btn-ghost" id="vrev-' + it.id + '" style="padding:2px 7px;font-size:11px" onclick="toggleReveal(' + it.id + ')">Reveal</button> ' +
-              '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="copyVaultPassword(' + it.id + ')">Copy</button>'
-            : '<span class="badge b-unpaid tip tip-c" data-tip="' + lockTip + '" title="' + lockTip + '" style="cursor:not-allowed">Locked (Not Assigned)</span>')
-        : '<span style="color:var(--muted)">—</span>';
-      const secParts = [];
-      if (it.has_totp) {
-        secParts.push(canRev
-          ? '<span id="vtotp-' + it.id + '" style="display:inline-flex;align-items:center;gap:4px"><button class="btn btn-sm btn-green" style="padding:2px 8px;font-size:11px" onclick="showTotpCode(' + it.id + ')">2FA Code</button></span>'
-          : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">2FA Locked</span>');
-      }
-      if (it.has_backup_codes) {
-        secParts.push(canRev
-          ? '<button class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px" onclick="revealVaultBackup(' + it.id + ')">Backup Codes</button>'
-          : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">Codes Locked</span>');
-      }
-      const payHtml = formatPaymentHealthHtml(it);
-      if (payHtml) secParts.push(payHtml);
-      if (it.twofa_hint) secParts.push('<span class="badge b-invoiced">' + esc(it.twofa_hint) + '</span>');
-      if (it.has_notes) secParts.push(canRev
-        ? '<button class="btn btn-sm btn-ghost" style="padding:2px 6px;font-size:11px" onclick="revealVaultNotes(' + it.id + ')">Notes</button>'
-        : '<span class="badge b-archived" title="' + lockTip + '" style="cursor:not-allowed">Notes Locked</span>');
-      return '<tr>' +
-        '<td><strong>' + esc(it.account_label) + '</strong>' + linkHtml + domTag + '</td>' +
-        '<td><span class="badge b-closed">' + esc(VAULT_CAT_LABELS[it.category] || it.category) + '</span></td>' +
-        '<td>' + userCell + '</td>' +
-        '<td style="white-space:nowrap">' + pwCell + '</td>' +
-        '<td><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' + (secParts.join('') || '<span style="color:var(--muted)">—</span>') + '</div></td>' +
-        (CAN_VIEW_VAULT ? '<td style="white-space:nowrap;display:flex;gap:6px">' +
-          (canRev ? '<button class="btn btn-sm btn-ghost" onclick="openVaultModal(' + it.id + ')">Edit</button>' : '<button class="btn btn-sm btn-ghost" disabled title="' + lockTip + '" style="opacity:.45;cursor:not-allowed">Edit</button>') +
-          (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteVaultSecret(' + it.id + ')">Delete</button>' : '') +
-        '</td>' : '') + '</tr>';
-    }).join('');
-    return '<div class="card" style="overflow-x:auto">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap">' +
-        '<div><strong style="font-size:15px">' + esc(g.title) + '</strong>' +
-          (g.sub ? ' <span style="font-size:12px;color:var(--muted)">· ' + esc(g.sub) + '</span>' : '') +
-          ' <span class="badge b-archived" style="margin-left:6px">' + g.items.length + ' account' + (g.items.length === 1 ? '' : 's') + '</span></div>' +
-        (CAN_VIEW_VAULT ? '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' : '') +
-      '</div>' +
-      '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th>' + (CAN_VIEW_VAULT ? '<th>Actions</th>' : '') + '</tr></thead><tbody>' + trs + '</tbody></table>' +
+  const autoExpand = terms.length > 0;
+  const activeGroups = [];
+  const inactiveGroups = [];
+  for (const g of groups.values()) {
+    if (g.inactive) inactiveGroups.push(g);
+    else activeGroups.push(g);
+  }
+
+  let html = activeGroups.map(g => renderVaultGroupCard(g, mode, autoExpand)).join('');
+  if (inactiveGroups.length) {
+    html += '<div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:10px">' +
+      '<div style="font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)">Inactive Clients (' + inactiveGroups.length + ')</div>' +
+      inactiveGroups.map(g => renderVaultGroupCard(g, mode, autoExpand)).join('') +
     '</div>';
-  }).join('');
+  }
+  document.getElementById('vault-groups').innerHTML = html;
 }
 
 async function copyText(val, label) {
