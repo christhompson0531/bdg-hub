@@ -1257,8 +1257,7 @@ app.use('*', async (c, next) => {
     p === '/api/settings' ||
     p === '/api/audit-logs' ||
     p.startsWith('/api/auth/totp/') ||
-    (m === 'POST' && p.startsWith('/api/applicants/') && p.endsWith('/hire')) ||
-    ((p === '/api/team' || p.startsWith('/api/team/')) && m !== 'GET');
+    (m === 'POST' && p.startsWith('/api/applicants/') && p.endsWith('/hire'));
 
   const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem' || p === '/monetize';
   const isSpamBuyerUpsertWebhook = m === 'POST' && p === '/api/spam-buyers/upsert';
@@ -1279,6 +1278,7 @@ app.use('*', async (c, next) => {
     ((p === '/api/clients' || p.startsWith('/api/clients/')) && m !== 'GET' && !isClientNotePost) ||
     ((p === '/api/sites' || p.startsWith('/api/sites/')) && m !== 'GET' && !isSiteHealthWebhook) ||
     ((p === '/api/services' || p.startsWith('/api/services/')) && m !== 'GET') ||
+    ((p === '/api/team' || p.startsWith('/api/team/')) && m !== 'GET') ||
     (m === 'DELETE' && (p.startsWith('/api/leads/') || p.startsWith('/api/inquiries/') || p.startsWith('/api/applicants/'))) ||
     (m === 'POST' && p.endsWith('/reply') && (p.startsWith('/api/inquiries/') || p.startsWith('/api/applicants/'))) ||
     (m === 'POST' && (p.endsWith('/send') || p.endsWith('/convert')) && p.startsWith('/api/leads/')) ||

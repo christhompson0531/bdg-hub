@@ -6136,9 +6136,9 @@ async function loadTeam() {
       '<td>' + esc(m.email || '—') + '</td><td>' + esc(m.mobile || '—') + '</td>' +
       '<td>' + esc([m.city, m.state].filter(Boolean).join(', ') || '—') + '</td>' +
       '<td><span class="badge b-' + esc(m.status) + '">' + esc(fmtLabel(m.status)) + '</span></td>' +
-      '<td style="display:flex;gap:6px">' +
-      (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteTeamMember(' + m.id + ')">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
-      '</td></tr>';
+      '<td><div style="display:flex;gap:6px;align-items:center">' +
+      (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openTeamModal(' + m.id + ')">Edit</button><button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteTeamMember(' + m.id + ')">Delete</button>' : '<span style="color:var(--muted)">—</span>') +
+      '</div></td></tr>';
   }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No team members match these filters.</td></tr>';
 }
 
