@@ -186,6 +186,10 @@ export function renderDashboardHtml(opts: {
   th.sort-desc::after { content: ' ▼'; opacity: 1; }
   td { padding: 10px 12px; border-bottom: 1px solid rgba(38,51,72,.55); vertical-align: middle; }
   tr:hover td { background: var(--row-hover); }
+  .camp-perf-table th, .camp-perf-table td { padding: 9px 7px; }
+  .camp-perf-table th { white-space: normal; line-height: 1.25; font-size: 10.5px; }
+  .camp-perf-table th:not(:first-child), .camp-perf-table td:not(:first-child) { text-align: center; }
+  .camp-perf-table th:first-child, .camp-perf-table td:first-child { padding-left: 10px; white-space: nowrap; }
   .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: capitalize; }
   .b-paid, .b-up, .b-active, .b-cloudflare { background: rgba(16,185,129,.15); color: #34d399; }
   .b-unpaid, .b-down, .b-expense { background: rgba(239,68,68,.15); color: #f87171; }
@@ -984,8 +988,21 @@ export function renderDashboardHtml(opts: {
           <h3 style="font-size:15px;margin:0;">Campaign Performance Breakdown</h3>
           <span style="font-size:12px;color:var(--muted);">Click any metric card above to drill into matching prospects</span>
         </div>
-        <table>
-          <thead><tr><th>Campaign</th><th>Audited</th><th>Qualified</th><th>Prospects Contacted</th><th>Messages Sent</th><th>Delivered</th><th>Opened</th><th>Clicked</th><th>Responded</th><th>Bounced</th><th>Request No Contact</th><th>Won</th></tr></thead>
+        <table class="camp-perf-table">
+          <thead><tr>
+            <th>Campaign</th>
+            <th>Audited</th>
+            <th>Qualified</th>
+            <th title="Prospects Contacted">Contacted</th>
+            <th title="Messages Sent">Sent</th>
+            <th>Delivered</th>
+            <th>Opened</th>
+            <th>Clicked</th>
+            <th title="Responded">Replied</th>
+            <th>Bounced</th>
+            <th title="Request No Contact">Opt-Out</th>
+            <th>Won</th>
+          </tr></thead>
           <tbody id="lead-summary-campaigns-body"></tbody>
         </table>
       </div>
