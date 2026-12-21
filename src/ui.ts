@@ -187,6 +187,10 @@ export function renderDashboardHtml(opts: {
   .b-invoiced, .b-retiring, .b-billable, .b-sent { background: rgba(245,158,11,.15); color: #fbbf24; }
   .b-closed { background: rgba(59,130,246,.18); color: #60a5fa; }
   .b-archived, .b-inactive, .b-unknown, .b-none { background: rgba(148,163,184,.15); color: #cbd5e1; }
+  .vault-card-inactive { opacity: .62; background: rgba(148,163,184,.06); transition: opacity .15s ease; }
+  .vault-card-inactive:hover { opacity: .92; }
+  .row-inactive { opacity: .58; transition: opacity .15s ease; }
+  .row-inactive:hover { opacity: .9; }
   .status-select { padding: 4px 8px; font-size: 12px; font-weight: 600; border-radius: 999px; cursor: pointer; }
   .btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
   .b-revenue { background: rgba(16,185,129,.15); color: #34d399; }
@@ -3591,23 +3595,30 @@ function renderClientsTable() {
     { l: 'Vault Accounts', v: rows.reduce((a, c) => a + Number(c.secret_count || 0), 0), s: 'Encrypted credentials linked', c: 'blue' },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
-  document.getElementById('clients-body').innerHTML = rows.map(c =>
-    '<tr style="cursor:pointer" title="Open ' + esc(c.name) + ' overview" onclick="openClientOverview(' + c.id + ')">' +
+  const sortedRows = [...rows].sort((a, b) => {
+    const ai = (a.status === 'archived' || a.status === 'inactive') ? 1 : 0;
+    const bi = (b.status === 'archived' || b.status === 'inactive') ? 1 : 0;
+    return ai - bi;
+  });
+
+  document.getElementById('clients-body').innerHTML = sortedRows.map(c => {
+    const isInact = c.status === 'archived' || c.status === 'inactive';
+    return '<tr class="' + (isInact ? 'row-inactive' : '') + '" style="cursor:pointer" title="Open ' + esc(c.name) + ' overview" onclick="openClientOverview(' + c.id + ')">' +
       '<td><strong style="color:var(--accent)">' + esc(c.name) + '</strong><div style="font-size:11px;color:var(--muted)">' + esc(c.platform || '') + '</div></td>' +
       '<td><span class="badge b-' + esc(c.status) + '">' + esc(fmtLabel(c.status)) + '</span></td>' +
       '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(fmtLabel(c.payment_method)) + '</td><td>' + esc(fmtLabel(c.billing_cadence)) + '</td>' +
       '<td>' + (CAN_VIEW_FINANCE && c.invoice_count ? ('<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();viewClientInvoices(' + c.id + ')">' + c.invoice_count + ' inv</button>') : esc(String(c.invoice_count || 0))) + '</td>' +
       '<td>' + fmt(c.open_balance) + '</td>' +
       '<td>' + (CAN_VIEW_VAULT ? (c.secret_count ? ('<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();openClientVault(' + c.id + ')">' + c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's') + '</button>') : (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();openClientVault(' + c.id + ')">+ Add</button>' : '<span style="color:var(--muted)">—</span>')) : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
-      '<td style="display:flex;gap:5px;flex-wrap:wrap" onclick="event.stopPropagation()">' +
+      '<td onclick="event.stopPropagation()"><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' +
       '<button class="btn btn-sm" onclick="openClientOverview(' + c.id + ')" title="Open full Project / Client Overview page">Overview</button>' +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="viewClientInvoices(' + c.id + ')" title="View all historical invoices for this project">Invoices</button>' : '') +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-green" onclick="openNewInvoiceModal(' + c.id + ')" title="Create new invoice for this project">+ Invoice</button>' : '') +
       '<button class="btn btn-sm btn-ghost" onclick="openClientNotes(' + c.id + ')">Notes' + (c.note_count ? ' (' + c.note_count + ')' : '') + '</button>' +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" onclick="openClientModal(' + c.id + ')">Edit</button>' : '') +
       (CAN_VIEW_FINANCE ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deleteClient(' + c.id + ')">Delete</button>' : '') +
-      '</td></tr>'
-  ).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No clients match these filters.</td></tr>';
+      '</div></td></tr>';
+  }).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No clients match these filters.</td></tr>';
 }
 
 function viewClientInvoices(clientId) {
@@ -3968,7 +3979,27 @@ function formatPaymentHealthHtml(it) {
 }
 
 let vaultExpandedGroups = new Set();
-const VAULT_INACTIVE_GROUP_RE = /\b(amioco|aimco|bluefin)\b/i;
+
+function isVaultRowInactive(r) {
+  const cs = String(r.client_status || '').toLowerCase();
+  return Boolean(Number(r.is_inactive || 0)) || cs === 'archived' || cs === 'inactive';
+}
+
+async function toggleVaultGroupStatus(groupKey, mode, nextInactive) {
+  try {
+    const res = await fetch('/api/vault/group-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ groupKey, mode, inactive: Boolean(nextInactive) }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not update group status', false);
+    toast(groupKey + ' marked ' + (d.inactive ? 'Inactive' : 'Active') + ' (' + (d.updated || 0) + ' account(s))');
+    await loadVault();
+  } catch (err) {
+    toast('Error updating group status: ' + err, false);
+  }
+}
 
 function toggleVaultGroup(key) {
   if (vaultExpandedGroups.has(key)) vaultExpandedGroups.delete(key);
@@ -4040,7 +4071,7 @@ function renderVaultGroupCard(g, mode, autoExpand) {
       '</div></td>' : '') + '</tr>';
   }).join('');
 
-  return '<div class="card" style="overflow-x:auto;padding:12px 16px">' +
+  return '<div class="card' + (g.inactive ? ' vault-card-inactive' : '') + '" style="overflow-x:auto;padding:12px 16px">' +
     '<div data-vkey="' + esc(g.title) + '" onclick="toggleVaultGroup(this.dataset.vkey)" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;user-select:none;' + (isOpen ? 'margin-bottom:10px' : '') + '">' +
       '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
         '<span style="font-size:12px;color:var(--muted);width:14px;display:inline-block">' + (isOpen ? '&#9662;' : '&#9656;') + '</span>' +
@@ -4049,7 +4080,10 @@ function renderVaultGroupCard(g, mode, autoExpand) {
         ' <span class="badge b-archived">' + g.items.length + ' account' + (g.items.length === 1 ? '' : 's') + '</span>' +
         (g.inactive ? ' <span class="badge b-inactive">Inactive</span>' : '') +
       '</div>' +
-      (CAN_VIEW_VAULT ? '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="event.stopPropagation();openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' : '') +
+      (CAN_VIEW_VAULT ? '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<button class="btn btn-sm btn-ghost" data-vkey="' + esc(g.title) + '" data-mode="' + esc(mode) + '" data-next="' + (g.inactive ? '0' : '1') + '" onclick="event.stopPropagation();toggleVaultGroupStatus(this.dataset.vkey, this.dataset.mode, this.dataset.next === \\'1\\')">' + (g.inactive ? 'Mark Active' : 'Mark Inactive') + '</button>' +
+        '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="event.stopPropagation();openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' +
+      '</div>' : '') +
     '</div>' +
     (isOpen ? '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th>' + (CAN_VIEW_VAULT ? '<th>Actions</th>' : '') + '</tr></thead><tbody>' + trs + '</tbody></table>' : '') +
   '</div>';
@@ -4068,7 +4102,7 @@ function renderVaultGroups() {
   const groups = new Map();
   for (const r of filteredRows) {
     const key = mode === 'client' ? (r.client_name || r.customer_group || 'BDG / Internal') : r.domain;
-    const isInactive = VAULT_INACTIVE_GROUP_RE.test(key) || VAULT_INACTIVE_GROUP_RE.test(r.customer_group || '') || VAULT_INACTIVE_GROUP_RE.test(r.domain || '');
+    const isInactive = isVaultRowInactive(r);
     if (!groups.has(key)) {
       groups.set(key, {
         title: key,
@@ -4079,6 +4113,8 @@ function renderVaultGroups() {
         inactive: isInactive,
         items: [],
       });
+    } else if (isInactive) {
+      groups.get(key).inactive = true;
     }
     groups.get(key).items.push(r);
   }
@@ -4099,8 +4135,8 @@ function renderVaultGroups() {
 
   let html = activeGroups.map(g => renderVaultGroupCard(g, mode, autoExpand)).join('');
   if (inactiveGroups.length) {
-    html += '<div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:10px">' +
-      '<div style="font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)">Inactive Clients (' + inactiveGroups.length + ')</div>' +
+    html += '<div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:10px">' +
+      '<div style="font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)">Inactive Clients &amp; Groups (' + inactiveGroups.length + ')</div>' +
       inactiveGroups.map(g => renderVaultGroupCard(g, mode, autoExpand)).join('') +
     '</div>';
   }

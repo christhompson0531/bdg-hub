@@ -1246,6 +1246,7 @@ app.use('*', async (c, next) => {
     (m === 'POST' && /^\/api\/vault\/\d+\/(reveal|totp)$/.test(p));
   const isVaultWriteApi =
     (p === '/api/vault' && m === 'POST') ||
+    (p === '/api/vault/group-status' && m === 'POST') ||
     (m === 'PATCH' && /^\/api\/vault\/\d+$/.test(p));
 
   const isAdminPage = p === '/settings';
@@ -7723,6 +7724,50 @@ async function getManagedClientScope(
   }
 }
 
+app.post('/api/vault/group-status', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const b = await c.req.json<{ groupKey?: string; mode?: string; inactive?: boolean }>().catch(() => ({} as { groupKey?: string; mode?: string; inactive?: boolean }));
+  const groupKey = String(b.groupKey || '').trim();
+  const mode = b.mode === 'domain' ? 'domain' : 'client';
+  const inactiveVal = b.inactive ? 1 : 0;
+  if (!groupKey) return c.json({ error: 'groupKey is required' }, 400);
+
+  const scope = await getManagedClientScope(c.env.DB, ctx);
+  if (ctx.effectiveRole === 'partner' && !scope.isAll) {
+    return c.json({ error: 'Only Admin, Director, or all-client Partners can change group active status.' }, 403);
+  }
+
+  let res;
+  if (mode === 'domain') {
+    res = await c.env.DB.prepare(
+      "UPDATE domain_secrets SET is_inactive = ?, updated_at = datetime('now') WHERE LOWER(TRIM(domain)) = LOWER(TRIM(?))"
+    )
+      .bind(inactiveVal, groupKey)
+      .run();
+  } else {
+    res = await c.env.DB.prepare(
+      `UPDATE domain_secrets
+       SET is_inactive = ?, updated_at = datetime('now')
+       WHERE LOWER(TRIM(COALESCE(
+         (SELECT cl.name FROM clients cl WHERE cl.id = domain_secrets.client_id),
+         NULLIF(TRIM(domain_secrets.customer_group), ''),
+         'BDG / Internal'
+       ))) = LOWER(TRIM(?))`
+    )
+      .bind(inactiveVal, groupKey)
+      .run();
+  }
+
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: 'vault.group_status',
+    target: `${mode}:${groupKey}`,
+    details: `inactive=${inactiveVal},updated=${res.meta.changes}`,
+  });
+  return c.json({ ok: true, groupKey, mode, inactive: Boolean(inactiveVal), updated: res.meta.changes });
+});
+
 app.get('/api/vault', async (c) => {
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   const isVaultAdmin = ctx.effectiveRole === 'admin';
@@ -7792,7 +7837,7 @@ app.get('/api/vault', async (c) => {
   const [rowsRes, domRes, sitesRes, clientsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT ds.id, ds.site_id, ds.client_id, cl.name AS client_name, cl.status AS client_status, ds.domain, ds.customer_group,
-              ds.account_label, ds.category, ds.login_url, ds.username,
+              ds.account_label, ds.category, ds.login_url, ds.username, ds.is_inactive,
               ds.has_password, ds.has_notes, ds.has_totp, ds.has_backup_codes, ds.twofa_hint,
               ds.billing_monitored, ds.payment_cards_json, ds.payment_verified_at,
               ds.created_at, ds.updated_at
