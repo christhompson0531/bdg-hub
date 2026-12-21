@@ -3181,7 +3181,7 @@ app.post('/api/invoices/reconcile-payment', async (c) => {
   if (!existingTx) {
     await c.env.DB.prepare(
       `INSERT INTO transactions (tx_date, type, category, description, amount, client_id, invoice_id, payment_source, is_billable, external_source_id, notes)
-       VALUES (?, 'income', 'client_payment', ?, ?, ?, ?, ?, 0, ?, ?)`
+       VALUES (?, 'revenue', 'client_payment', ?, ?, ?, ?, ?, 0, ?, ?) ON CONFLICT(external_source_id) DO NOTHING`
     )
       .bind(txDate, description, target.payable_amount, target.client_id, target.id, source, extId, `Auto-reconciled against invoice #${target.invoice_no}`)
       .run()
@@ -3367,13 +3367,24 @@ app.post('/api/webhooks/payment', async (c) => {
   const amt = Number(amount || 0);
   if (!amt) return c.json({ error: 'amount is required' }, 400);
 
-  const { results: matches } = await c.env.DB.prepare(
-    `SELECT i.id, i.invoice_no, i.client_id, i.payable_amount, c.name AS client_name
+  const { results: rawMatches } = await c.env.DB.prepare(
+    `SELECT i.id, i.invoice_no, i.client_id, i.payable_amount, c.name AS client_name, c.billing_email
      FROM invoices i JOIN clients c ON c.id = i.client_id
      WHERE i.is_deleted = 0 AND i.status IN ('unpaid', 'closed', 'invoiced') AND ABS(i.payable_amount - ?) < 0.01`
   )
     .bind(amt)
-    .all<{ id: number; invoice_no: string; client_id: number; payable_amount: number; client_name: string }>();
+    .all<{ id: number; invoice_no: string; client_id: number; payable_amount: number; client_name: string; billing_email: string }>();
+
+  let matches = rawMatches || [];
+  if (matches.length > 1 && payer) {
+    const hay = payer.toLowerCase();
+    const narrowed = matches.filter((inv) => {
+      const nameParts = inv.client_name.toLowerCase().split(/\s+/).filter((w) => w.length >= 4);
+      const emailDomain = (inv.billing_email || '').toLowerCase().split('@')[1] || '';
+      return nameParts.some((w) => hay.includes(w)) || (emailDomain && hay.includes(emailDomain)) || hay.includes(inv.invoice_no.toLowerCase());
+    });
+    if (narrowed.length > 0) matches = narrowed;
+  }
 
   const dateStr = tx_date || new Date().toISOString().slice(0, 10);
   const extId = external_source_id || `pay-${dateStr}-${amt}-${crypto.randomUUID().slice(0, 8)}`;
