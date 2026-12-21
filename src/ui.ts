@@ -980,7 +980,7 @@ export function renderDashboardHtml(opts: {
       <div class="grid-4" id="lead-kpi-cards"></div>
       <div class="card" style="overflow-x:auto">
         <table>
-          <thead><tr><th>Business &amp; Location</th><th>Score</th><th>Verified Website Bugs</th><th>Contact</th><th>Status &amp; Brevo</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Business &amp; Location</th><th>Score</th><th>Verified Website Bugs</th><th>Contact</th><th class="sortable" onclick="toggleLeadsSort('status')" title="Click to sort by Status &amp; Brevo">Status &amp; Brevo <span id="leads-sort-status"></span></th><th class="sortable" onclick="toggleLeadsSort('last_action')" title="Click to sort by Last Action Date">Last Action &amp; Date <span id="leads-sort-last_action"></span></th><th>Actions</th></tr></thead>
           <tbody id="leads-body"></tbody>
         </table>
         <div class="pager" id="leads-pager"></div>
@@ -4721,18 +4721,63 @@ let currentLeadsCache = {};
 let leadsRowsCache = [];
 let leadsPage = 1;
 let leadsPerPage = '50';
+let leadsSortCol = '';
+let leadsSortDir = 'desc';
 
 function setLeadsPage(p) { leadsPage = p; renderLeadsTable(); }
 function setLeadsPerPage(sz) { leadsPerPage = sz; leadsPage = 1; renderLeadsTable(); }
+function toggleLeadsSort(col) {
+  if (leadsSortCol === col) {
+    leadsSortDir = leadsSortDir === 'asc' ? 'desc' : 'asc';
+  } else {
+    leadsSortCol = col;
+    leadsSortDir = col === 'last_action' ? 'desc' : 'asc';
+  }
+  leadsPage = 1;
+  renderLeadsTable();
+}
+function getLeadLastAction(l) {
+  const candidates = [
+    { label: 'Replied', ts: l.replied_at },
+    { label: l.brevo_status === 'spam' ? 'Spam Complaint' : 'Unsubscribed', ts: l.unsubscribed_at },
+    { label: l.brevo_status ? fmtLabel(l.brevo_status) : 'Bounced', ts: l.bounced_at },
+    { label: 'Clicked', ts: l.clicked_at },
+    { label: l.brevo_status === 'proxy_opened' ? 'Opened (Proxy)' : 'Opened', ts: l.opened_at },
+    { label: 'Delivered', ts: l.delivered_at },
+    { label: 'Sent', ts: l.sent_at },
+    { label: 'Audited', ts: l.audited_at },
+  ].filter(c => c.ts);
+  if (!candidates.length) return { label: '—', ts: '', ms: 0 };
+  const toMs = (raw) => {
+    const s = String(raw || '').trim();
+    const iso = /^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}/.test(s) ? s.replace(' ', 'T') + (s.endsWith('Z') ? '' : 'Z') : s;
+    const t = Date.parse(iso);
+    return Number.isNaN(t) ? 0 : t;
+  };
+  candidates.forEach(c => { c.ms = toMs(c.ts); });
+  candidates.sort((a, b) => b.ms - a.ms);
+  return candidates[0];
+}
 
 function getFilteredLeadsRows() {
   const q = (document.getElementById('leads-search')?.value || '').trim().toLowerCase();
   const terms = q ? q.split(/\\s+/).filter(Boolean) : [];
-  if (!terms.length) return leadsRowsCache;
-  return leadsRowsCache.filter(l => {
+  let rows = !terms.length ? leadsRowsCache : leadsRowsCache.filter(l => {
     const hay = [l.company_name, l.root_domain, l.city, l.state, l.category, l.contact_email, l.issues_json, l.status, l.brevo_status, l.bounce_reason, l.brevo_message_id].join(' ').toLowerCase();
     return terms.every(w => hay.includes(w));
   });
+  if (leadsSortCol) {
+    const dir = leadsSortDir === 'asc' ? 1 : -1;
+    rows = [...rows].sort((a, b) => {
+      if (leadsSortCol === 'last_action') {
+        return (getLeadLastAction(a).ms - getLeadLastAction(b).ms) * dir;
+      }
+      const sa = String(a.status || '') + '|' + String(a.brevo_status || '');
+      const sb = String(b.status || '') + '|' + String(b.brevo_status || '');
+      return sa.localeCompare(sb) * dir;
+    });
+  }
+  return rows;
 }
 
 function renderBrevoSignalHtml(l, compact) {
@@ -4792,9 +4837,13 @@ function renderBrevoSignalHtml(l, compact) {
 }
 
 function renderLeadsTable() {
+  ['status', 'last_action'].forEach(col => {
+    const el = document.getElementById('leads-sort-' + col);
+    if (el) el.textContent = leadsSortCol === col ? (leadsSortDir === 'asc' ? '▲' : '▼') : '';
+  });
   const leads = getFilteredLeadsRows();
   if (leads.length === 0) {
-    document.getElementById('leads-body').innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">No leads match this filter yet.</td></tr>';
+    document.getElementById('leads-body').innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px;">No leads match this filter yet.</td></tr>';
     renderPager('leads-pager', 0, 1, leadsPerPage, 'setLeadsPage', 'setLeadsPerPage');
     return;
   }
@@ -4818,6 +4867,7 @@ function renderLeadsTable() {
       ? '<div><code>' + esc(l.contact_email) + '</code> ' + (l.mx_valid ? '<span class="badge b-up">MX</span>' : '') + '</div>'
       : (formHref ? '<a href="' + esc(formHref) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Contact Form &#8599;</a>' : '<span style="color:var(--muted)">None</span>');
 
+    const lastAct = getLeadLastAction(l);
     return '<tr>' +
       '<td>' + (siteHref ? '<a href="' + esc(siteHref) + '" target="_blank" rel="noopener noreferrer" style="color:var(--text);text-decoration:none;font-weight:600">' + esc(l.company_name || l.root_domain) + '</a>' : '<strong>' + esc(l.company_name || l.root_domain) + '</strong>') +
       '<div style="font-size:11px;color:var(--muted)">' + esc(l.root_domain) + (l.city ? ' · ' + esc(l.city) + (l.state ? ', ' + esc(l.state) : '') : '') + (l.category ? ' · ' + esc(l.category) : '') + '</div></td>' +
@@ -4826,10 +4876,12 @@ function renderLeadsTable() {
       (detailTxt ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">' + detailTxt + '</div>' : '') + '</td>' +
       '<td>' + contactHtml + (Number(l.outreach_count || 0) > 0 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px;">' + Number(l.outreach_count) + ' attempt' + (Number(l.outreach_count) === 1 ? '' : 's') + ' sent</div>' : '') + '</td>' +
       '<td><div><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' || l.status === 'replied' ? 'paid' : l.status === 'do_not_contact' ? 'unpaid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(fmtLabel(l.status)) + '</span></div>' +
-      (l.brevo_status || l.sent_at ? '<div style="margin-top:5px">' + renderBrevoSignalHtml(l, true) + '</div>' : '') +
+      (l.brevo_status || l.sent_at ? '<div style="margin-top:5px">' + renderBrevoSignalHtml(l, false) + '</div>' : '') +
+      (l.bounce_reason && (l.brevo_status === 'hard_bounce' || l.brevo_status === 'soft_bounce' || l.brevo_status === 'invalid' || l.brevo_status === 'blocked' || l.brevo_status === 'error') ? '<div style="font-size:10.5px;color:var(--red);margin-top:2px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(l.bounce_reason) + '">' + esc(l.bounce_reason) + '</div>' : '') +
       (l.reply_snippet ? '<div style="font-size:10.5px;color:var(--green);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.reply_snippet) + '">Reply: ' + esc(l.reply_snippet) + '</div>' : '') +
       (l.unsubscribe_reason && l.status === 'do_not_contact' ? '<div style="font-size:10.5px;color:var(--red);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.unsubscribe_reason) + '">Opt-out (' + esc(l.unsubscribe_source || 'DNC') + '): ' + esc(l.unsubscribe_reason) + '</div>' : '') +
       '</td>' +
+      '<td style="white-space:nowrap;font-size:12px;">' + (lastAct.ts ? ('<div style="font-weight:600;color:var(--text)">' + esc(lastAct.label) + '</div><div style="font-size:11px;color:var(--muted);margin-top:2px;" title="' + esc(String(lastAct.ts) + ' UTC') + '">' + esc(fmtLocalTs(lastAct.ts)) + '</div>') : '<span style="color:var(--muted)">—</span>') + '</td>' +
       '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
       '<button class="btn btn-sm btn-green" onclick="openLeadModal(' + l.id + ')">Review</button>' +
       (l.status === 'sent' ? '<button class="btn btn-sm btn-ghost" onclick="setLeadStatus(' + l.id + ', \\'replied\\')" title="Mark prospect responded">Responded</button>' : '') +
