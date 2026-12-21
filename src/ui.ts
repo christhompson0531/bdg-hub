@@ -306,7 +306,7 @@ export function renderDashboardHtml(opts: {
       <a class="nav-btn" href="/inquiries" data-tab="inquiries" onclick="return navTo('inquiries', this, event)">Inquiries</a>
       <a class="nav-btn" href="/applicants" data-tab="applicants" onclick="return navTo('applicants', this, event)">Applicants</a>
       <a class="nav-btn" href="/employees" data-tab="employees" onclick="return navTo('employees', this, event)">Employee Dashboard</a>
-      <a class="nav-btn" href="/team" data-tab="team" onclick="return navTo('team', this, event)">Partners &amp; Team</a>
+      <a class="nav-btn" href="/team" data-tab="team" onclick="return navTo('team', this, event)">Company Team</a>
       <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
     </div>
   </div>
@@ -791,7 +791,7 @@ export function renderDashboardHtml(opts: {
     <div class="grid-4" id="emp-kpi-cards"></div>
     <div class="card" style="overflow-x:auto;margin-bottom:16px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-        <h3 style="font-size:15px">Team Directory <span style="font-size:12px;font-weight:500;color:var(--muted)">· Live from Partners &amp; Team</span></h3>
+        <h3 style="font-size:15px">Team Directory <span style="font-size:12px;font-weight:500;color:var(--muted)">· Live from Company Team</span></h3>
       </div>
       <table>
         <thead><tr><th>Member</th><th>Role</th><th>Contact</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead>
@@ -2470,7 +2470,7 @@ const VALID_TABS = {
   inquiries: 'Inquiries',
   applicants: 'Applicants',
   employees: 'Employee Dashboard',
-  team: 'Partners & Team',
+  team: 'Company Team',
   services: 'Services',
   sites: 'Sites & SSL Registry',
   ...(CAN_VIEW_VAULT ? { vault: 'Secret Vault' } : {}),
@@ -6663,13 +6663,13 @@ function viewApplicant(id) {
 
 async function hireApplicant(id) {
   const a = applicantsCache[id];
-  if (!confirm('Hire "' + (a ? a.name : ('#' + id)) + '" and add them to Partners & Team as an Associate?')) return;
+  if (!confirm('Hire "' + (a ? a.name : ('#' + id)) + '" and add them to Company Team as an Associate?')) return;
   const res = await fetch('/api/applicants/' + id + '/hire', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ role: 'associate' }),
   });
   const d = await res.json().catch(() => ({}));
-  if (res.ok) { toast(d.note || 'Applicant hired and added to Partners & Team!'); loadApplicants(); }
+  if (res.ok) { toast(d.note || 'Applicant hired and added to Company Team!'); loadApplicants(); }
   else toast(d.error || 'Failed to hire applicant', false);
 }
 
