@@ -615,6 +615,7 @@ export function renderDashboardHtml(opts: {
           <option value="ad_hoc">Ad-Hoc</option>
           <option value="none">None</option>
         </select>
+        <button type="button" class="btn btn-sm btn-ghost" id="clients-privacy-btn" onclick="toggleDashPrivacy()" aria-pressed="false" title="Hide or show financial figures" style="display:inline-flex;align-items:center;gap:6px"></button>
         <button class="btn btn-ghost" onclick="exportTableCsv('clients-body', 'bdg-clients.csv')">Export CSV</button>
         <button class="btn" onclick="openClientModal()">+ Add Project / Client</button>
       </div>
@@ -2755,14 +2756,17 @@ function isDashHidden() {
   try { return localStorage.getItem('bdg_hide_kpis') === '1'; } catch { return false; }
 }
 function updateDashPrivacyBtn() {
-  const btn = document.getElementById('dash-privacy-btn');
-  if (!btn) return;
   const hidden = isDashHidden();
-  btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
-  btn.setAttribute('title', hidden ? 'Show financial figures' : 'Hide financial figures');
-  btn.innerHTML = hidden
+  const html = hidden
     ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg><span>Show Figures</span>'
     : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span>Hide Figures</span>';
+  ['dash-privacy-btn', 'clients-privacy-btn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+    btn.setAttribute('title', hidden ? 'Show financial figures' : 'Hide financial figures');
+    btn.innerHTML = html;
+  });
 }
 function renderDashKpis() {
   updateDashPrivacyBtn();
@@ -2778,6 +2782,12 @@ function renderDashKpis() {
 function toggleDashPrivacy() {
   try { localStorage.setItem('bdg_hide_kpis', isDashHidden() ? '0' : '1'); } catch {}
   renderDashKpis();
+  if (typeof renderClientsTable === 'function' && Array.isArray(clientsList) && clientsList.length) {
+    renderClientsTable();
+  }
+  if (typeof lastEcoData !== 'undefined' && lastEcoData && document.getElementById('eco-svg-container')) {
+    document.getElementById('eco-svg-container').innerHTML = renderFlowSvg(lastEcoData.liveTelemetry || {}, lastEcoData.autonomy || {});
+  }
 }
 async function goToClientFromOverview(id, name) {
   if (id) {
@@ -3631,10 +3641,12 @@ function renderClientsTable() {
   const activeCnt = rows.filter(c => c.status === 'active').length;
   const openSum = rows.reduce((a, c) => a + Number(c.open_balance || 0), 0);
   const recSum = rows.reduce((a, c) => a + Number(c.recurring_amount || 0), 0);
+  updateDashPrivacyBtn();
+  const hiddenFigs = isDashHidden();
   document.getElementById('clients-summary-cards').innerHTML = [
     { l: 'Clients Shown', v: rows.length, s: activeCnt + ' active in selection', c: 'blue' },
-    { l: 'Open Balances', v: fmt(openSum), s: 'Across filtered clients', c: openSum > 0 ? 'amber' : 'green' },
-    { l: 'Recurring Cycle Sum', v: fmt(recSum), s: 'Per billing cadence', c: 'green' },
+    { l: 'Open Balances', v: hiddenFigs ? '••••••' : fmt(openSum), s: hiddenFigs ? 'Hidden' : 'Across filtered clients', c: openSum > 0 ? 'amber' : 'green' },
+    { l: 'Recurring Cycle Sum', v: hiddenFigs ? '••••••' : fmt(recSum), s: hiddenFigs ? 'Hidden' : 'Per billing cadence', c: 'green' },
     { l: 'Vault Accounts', v: rows.reduce((a, c) => a + Number(c.secret_count || 0), 0), s: 'Encrypted credentials linked', c: 'blue' },
   ].map(c => '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + c.v + '</div><div class="kpi-sub">' + c.s + '</div></div>').join('');
 
@@ -3653,7 +3665,7 @@ function renderClientsTable() {
       '<td><span class="badge b-' + esc(c.status) + '">' + esc(fmtLabel(c.status)) + '</span></td>' +
       '<td>' + esc(c.billing_email || '—') + '</td><td>' + esc(fmtLabel(c.payment_method)) + '</td><td>' + esc(fmtLabel(c.billing_cadence)) + '</td>' +
       '<td>' + (CAN_VIEW_FINANCE && c.invoice_count ? ('<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();viewClientInvoices(' + c.id + ')">' + c.invoice_count + ' inv</button>') : esc(String(c.invoice_count || 0))) + '</td>' +
-      '<td>' + fmt(c.open_balance) + '</td>' +
+      '<td>' + (hiddenFigs ? '••••••' : fmt(c.open_balance)) + '</td>' +
       '<td>' + (CAN_VIEW_VAULT ? (c.secret_count ? ('<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();openClientVault(' + c.id + ')">' + c.secret_count + ' account' + (c.secret_count === 1 ? '' : 's') + '</button>') : (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();openClientVault(' + c.id + ')">+ Add</button>' : '<span style="color:var(--muted)">—</span>')) : '<span style="color:var(--muted)">Restricted</span>') + '</td>' +
       '<td onclick="event.stopPropagation()"><div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">' +
       '<button class="btn btn-sm" onclick="openClientOverview(' + c.id + ')" title="Open full Project / Client Overview page">Overview</button>' +
@@ -5977,7 +5989,7 @@ function renderFlowSvg(t, a) {
     arrow('M 677 65 L 715 65', '#10b981', 'won', 696, 58) +
     box(717, 28, 200, 74, 'Clients & Edge Invoices', 'Unpaid→Closed→Invoiced→Paid', '#10b981', (t.activeClients || 0) + ' clients · ' + (t.invoicesTotal || 0) + ' inv') +
     arrow('M 917 65 L 955 65', '#10b981', 'pay', 936, 58) +
-    box(957, 28, 210, 74, 'Bank & Revenue Ledger', 'Citi · Zelle · Mercury/Relay ACH', '#10b981', '2026 Rev: ' + fmt(t.revenue2026)) +
+    box(957, 28, 210, 74, 'Bank & Revenue Ledger', 'Citi · Zelle · Mercury/Relay ACH', '#10b981', '2026 Rev: ' + (isDashHidden() ? '••••••' : fmt(t.revenue2026))) +
 
     // Track 2: Expenses & Pass-Through Loop (AMBER)
     '<text x="12" y="142" fill="#f59e0b" font-size="11" font-weight="700" letter-spacing="0.06em">2. EXPENSES, PASS-THROUGHS &amp; TAX LEDGER LOOP</text>' +
@@ -5985,7 +5997,7 @@ function renderFlowSvg(t, a) {
     arrow('M 222 189 L 270 189', '#f59e0b', 'parse', 246, 182) +
     box(272, 152, 210, 74, 'Finance Bridge (bootpie)', 'n8n 10:30 PM + $27.25/mo Home', '#f59e0b', 'Deduplicated API') +
     arrow('M 482 189 L 530 189', '#f59e0b', 'POST', 506, 182) +
-    box(532, 152, 210, 74, 'BDG Hub D1 Ledger', 'Single Source of Truth', '#f59e0b', '2026 Exp: ' + fmt(t.expenses2026)) +
+    box(532, 152, 210, 74, 'BDG Hub D1 Ledger', 'Single Source of Truth', '#f59e0b', '2026 Exp: ' + (isDashHidden() ? '••••••' : fmt(t.expenses2026))) +
     arrow('M 742 189 L 790 189', '#f59e0b', 'flag', 766, 182) +
     box(792, 152, 180, 74, 'Billable Pass-Throughs', 'Client Domains & SSLs', '#f59e0b', (t.unbilledPassThroughs || 0) + ' queued to bill') +
     // Feedback arrow from Billable Pass-Throughs UP into Clients & Edge Invoices!
@@ -5997,11 +6009,11 @@ function renderFlowSvg(t, a) {
     '<text x="12" y="268" fill="#3b82f6" font-size="11" font-weight="700" letter-spacing="0.06em">3. SITES, HOSTING, SSL &amp; UPTIME AUTOPILOT</text>' +
     box(12, 278, 235, 74, '22 Maintained Domains', '17 Namecheap cPanel · 3 Core · 2 App', '#3b82f6', (t.sitesUp || 0) + ' up · ' + (t.sitesDown || 0) + ' legacy/down') +
     arrow('M 247 315 L 295 315', '#3b82f6', '5m / 6h', 271, 308) +
-    box(297, 278, 235, 74, 'Uptime & SSL Auto-Renew', "bootpie n8n + Free Let's Encrypt", '#3b82f6', 'Saves ~$130/yr SSLs') +
+    box(297, 278, 235, 74, 'Uptime & SSL Auto-Renew', "bootpie n8n + Free Let's Encrypt", '#3b82f6', isDashHidden() ? 'Saves ••••••/yr SSLs' : 'Saves ~$130/yr SSLs') +
     arrow('M 532 315 L 580 315', '#3b82f6', 'PATCH', 556, 308) +
     box(582, 278, 250, 74, 'BDG Hub Sites Registry', 'Live Status · TLS Expiry · CDN', '#3b82f6', 'Auto-updated 6h') +
     arrow('M 832 315 L 880 315', '#3b82f6', 'Phase 3', 856, 308) +
-    box(882, 278, 285, 74, 'AI Incident & Koushik Handoff', 'Cloudflare CDN · Speed · Imunify360', '#3b82f6', 'Target: +$3k/yr profit') +
+    box(882, 278, 285, 74, 'AI Incident & Koushik Handoff', 'Cloudflare CDN · Speed · Imunify360', '#3b82f6', isDashHidden() ? 'Target: •••••• profit' : 'Target: +$3k/yr profit') +
 
     // Track 4: Inbox Spam, Backups & AI Context Vault (PURPLE)
     '<text x="12" y="394" fill="#a855f7" font-size="11" font-weight="700" letter-spacing="0.06em">4. INBOX TRIAGE, SECURITY &amp; SELF-UPDATING AI BRAIN</text>' +
