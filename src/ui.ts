@@ -428,6 +428,7 @@ export function renderDashboardHtml(opts: {
         <h1>Company Ecosystem Map <span style="font-size:13px;font-weight:500;color:var(--muted)">· Live Auto-Updating 1-Page Overview</span></h1>
       </div>
       <div class="toolbar no-print" style="margin:0">
+        <button type="button" class="btn btn-sm btn-ghost" id="eco-privacy-btn" onclick="toggleDashPrivacy()" aria-pressed="false" title="Hide or show financial figures" style="display:inline-flex;align-items:center;gap:6px"></button>
         <button class="btn btn-ghost" id="btn-eco-flow" onclick="setEcoView('flow')">Data Flow Diagram (Arrows)</button>
         <button class="btn btn-ghost" id="btn-eco-cards" onclick="setEcoView('cards')">Department Cards</button>
         <button class="btn btn-ghost" onclick="copyEcosystemBrief()">Copy AI Context Brief</button>
@@ -2760,7 +2761,7 @@ function updateDashPrivacyBtn() {
   const html = hidden
     ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg><span>Show Figures</span>'
     : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span>Hide Figures</span>';
-  ['dash-privacy-btn', 'clients-privacy-btn'].forEach(id => {
+  ['dash-privacy-btn', 'clients-privacy-btn', 'eco-privacy-btn'].forEach(id => {
     const btn = document.getElementById(id);
     if (!btn) return;
     btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
@@ -6028,6 +6029,7 @@ function renderFlowSvg(t, a) {
 }
 
 async function loadEcosystem() {
+  updateDashPrivacyBtn();
   const d = await fetch('/api/ecosystem').then(r => r.json());
   lastEcoData = d;
   const a = d.autonomy || {};
