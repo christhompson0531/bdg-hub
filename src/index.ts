@@ -1247,6 +1247,7 @@ app.use('*', async (c, next) => {
   const isVaultWriteApi =
     (p === '/api/vault' && m === 'POST') ||
     (p === '/api/vault/group-status' && m === 'POST') ||
+    (p === '/api/vault/groups' && m === 'POST') ||
     (m === 'PATCH' && /^\/api\/vault\/\d+$/.test(p));
 
   const isAdminPage = p === '/settings';
@@ -7724,6 +7725,97 @@ async function getManagedClientScope(
   }
 }
 
+app.post('/api/vault/groups', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  const scope = await getManagedClientScope(c.env.DB, ctx);
+  if (ctx.effectiveRole === 'partner' && !scope.isAll) {
+    return c.json({ error: 'Only Admin, Director, or all-client Partners can create Vault groups.' }, 403);
+  }
+  const b = await c.req.json<{ name?: string; inactive?: boolean }>().catch(() => ({} as { name?: string; inactive?: boolean }));
+  const name = String(b.name || '').trim().slice(0, 80);
+  if (!name) return c.json({ error: 'Group name is required' }, 400);
+  const inactiveVal = b.inactive ? 1 : 0;
+  await c.env.DB.prepare(
+    'INSERT INTO vault_groups (name, is_inactive) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET is_inactive = excluded.is_inactive'
+  )
+    .bind(name, inactiveVal)
+    .run();
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: 'vault.group_create',
+    target: name,
+  });
+  return c.json({ ok: true, name, inactive: Boolean(inactiveVal) }, 201);
+});
+
+app.delete('/api/vault/groups', async (c) => {
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  if (ctx.effectiveRole !== 'admin') {
+    return c.json({ error: 'Access denied: Admin role required to remove Vault groups.' }, 403);
+  }
+  const b = await c.req.json<{ groupKey?: string; mode?: string; deleteAccounts?: boolean }>().catch(() => ({} as { groupKey?: string; mode?: string; deleteAccounts?: boolean }));
+  const groupKey = String(b.groupKey || '').trim();
+  const mode = b.mode === 'domain' ? 'domain' : 'client';
+  if (!groupKey) return c.json({ error: 'groupKey is required' }, 400);
+
+  let countRow: { cnt: number } | null;
+  if (mode === 'domain') {
+    countRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM domain_secrets WHERE LOWER(TRIM(domain)) = LOWER(TRIM(?))'
+    )
+      .bind(groupKey)
+      .first<{ cnt: number }>();
+  } else {
+    countRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM domain_secrets
+       WHERE LOWER(TRIM(COALESCE(
+         (SELECT cl.name FROM clients cl WHERE cl.id = domain_secrets.client_id),
+         NULLIF(TRIM(domain_secrets.customer_group), ''),
+         'BDG / Internal'
+       ))) = LOWER(TRIM(?))`
+    )
+      .bind(groupKey)
+      .first<{ cnt: number }>();
+  }
+
+  const accountCount = countRow?.cnt ?? 0;
+  if (accountCount > 0 && !b.deleteAccounts) {
+    return c.json(
+      { error: `Group "${groupKey}" contains ${accountCount} account(s). Confirm deletion to remove them.`, accountCount, requiresConfirm: true },
+      409
+    );
+  }
+
+  let deletedAccounts = 0;
+  if (accountCount > 0) {
+    const delRes = mode === 'domain'
+      ? await c.env.DB.prepare('DELETE FROM domain_secrets WHERE LOWER(TRIM(domain)) = LOWER(TRIM(?))').bind(groupKey).run()
+      : await c.env.DB.prepare(
+          `DELETE FROM domain_secrets
+           WHERE LOWER(TRIM(COALESCE(
+             (SELECT cl.name FROM clients cl WHERE cl.id = domain_secrets.client_id),
+             NULLIF(TRIM(domain_secrets.customer_group), ''),
+             'BDG / Internal'
+           ))) = LOWER(TRIM(?))`
+        ).bind(groupKey).run();
+    deletedAccounts = delRes.meta.changes;
+  }
+
+  if (mode === 'client') {
+    await c.env.DB.prepare('DELETE FROM vault_groups WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))').bind(groupKey).run();
+  }
+
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: 'vault.group_delete',
+    target: `${mode}:${groupKey}`,
+    details: `deletedAccounts=${deletedAccounts}`,
+  });
+  return c.json({ ok: true, groupKey, deletedAccounts });
+});
+
 app.post('/api/vault/group-status', async (c) => {
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   const b = await c.req.json<{ groupKey?: string; mode?: string; inactive?: boolean }>().catch(() => ({} as { groupKey?: string; mode?: string; inactive?: boolean }));
@@ -7754,6 +7846,12 @@ app.post('/api/vault/group-status', async (c) => {
          'BDG / Internal'
        ))) = LOWER(TRIM(?))`
     )
+      .bind(inactiveVal, groupKey)
+      .run();
+  }
+
+  if (mode === 'client') {
+    await c.env.DB.prepare('UPDATE vault_groups SET is_inactive = ? WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))')
       .bind(inactiveVal, groupKey)
       .run();
   }
@@ -7834,7 +7932,7 @@ app.get('/api/vault', async (c) => {
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const nonAdminScope = isVaultAdmin ? '' : "WHERE category != 'registrar'";
   const clientCountFilter = isVaultAdmin ? '' : "AND ds.category != 'registrar'";
-  const [rowsRes, domRes, sitesRes, clientsRes] = await Promise.all([
+  const [rowsRes, domRes, sitesRes, clientsRes, customGroupsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT ds.id, ds.site_id, ds.client_id, cl.name AS client_name, cl.status AS client_status, ds.domain, ds.customer_group,
               ds.account_label, ds.category, ds.login_url, ds.username, ds.is_inactive,
@@ -7861,6 +7959,7 @@ app.get('/api/vault', async (c) => {
               (SELECT COUNT(*) FROM domain_secrets ds WHERE ds.client_id = c.id ${clientCountFilter}) AS secret_count
        FROM clients c ORDER BY c.name ASC`
     ).all(),
+    c.env.DB.prepare('SELECT id, name, is_inactive FROM vault_groups ORDER BY name ASC').all().catch(() => ({ results: [] })),
   ]);
 
   const enriched = (rowsRes.results || []).map((row) => {
@@ -7910,6 +8009,7 @@ app.get('/api/vault', async (c) => {
     domains: domRes.results || [],
     knownSites: sitesRes.results || [],
     clients: clientsRes.results || [],
+    customGroups: isPartnerOnly ? [] : (customGroupsRes.results || []),
   });
 });
 

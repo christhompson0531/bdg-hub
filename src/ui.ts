@@ -1050,6 +1050,7 @@ export function renderDashboardHtml(opts: {
         </select>
         <button type="button" class="btn btn-sm btn-ghost" onclick="toggleAllVaultGroups(true)">Expand All</button>
         <button type="button" class="btn btn-sm btn-ghost" onclick="toggleAllVaultGroups(false)">Collapse All</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="createVaultGroupPrompt()">+ New Group</button>
         <select id="vault-client-filter" onchange="loadVault()">
           <option value="all">All Clients</option>
         </select>
@@ -3924,6 +3925,7 @@ async function loadVault() {
   dl.innerHTML = uniqSites.map(dm => '<option value="' + esc(dm) + '"></option>').join('');
 
   vaultRows = d.secrets || [];
+  vaultCustomGroups = d.customGroups || [];
   vaultCache = {};
   let withPw = 0, withTotp = 0, withBackup = 0, monitoredCnt = 0, healthyBilling = 0, warnBilling = 0, critBilling = 0;
   for (const r of vaultRows) {
@@ -3978,11 +3980,53 @@ function formatPaymentHealthHtml(it) {
   return '<span class="badge b-up" title="' + valid.length + ' valid payment method(s)' + (ph.expired_card_count > 0 ? ', ' + ph.expired_card_count + ' old expired on file' : '') + (it.payment_verified_at ? ' · verified ' + esc(it.payment_verified_at) : '') + '">' + cardTxt + extra + '</span>';
 }
 
+let vaultCustomGroups = [];
 let vaultExpandedGroups = new Set();
 
 function isVaultRowInactive(r) {
   const cs = String(r.client_status || '').toLowerCase();
   return Boolean(Number(r.is_inactive || 0)) || cs === 'archived' || cs === 'inactive';
+}
+
+async function createVaultGroupPrompt() {
+  const name = prompt('Enter new Secret Vault group name:');
+  if (!name || !name.trim()) return;
+  try {
+    const res = await fetch('/api/vault/groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name.trim(), inactive: false }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not create group', false);
+    vaultExpandedGroups.add(d.name);
+    toast('Created Vault group: ' + d.name);
+    await loadVault();
+  } catch (err) {
+    toast('Error creating group: ' + err, false);
+  }
+}
+
+async function removeVaultGroup(groupKey, mode, count) {
+  const cnt = Number(count || 0);
+  const msg = cnt > 0
+    ? 'Remove group "' + groupKey + '" AND permanently delete its ' + cnt + ' saved account(s)? This cannot be undone.'
+    : 'Remove empty group "' + groupKey + '"?';
+  if (!confirm(msg)) return;
+  try {
+    const res = await fetch('/api/vault/groups', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ groupKey, mode, deleteAccounts: cnt > 0 }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not remove group', false);
+    vaultExpandedGroups.delete(groupKey);
+    toast('Removed group "' + groupKey + '"' + (d.deletedAccounts ? ' (' + d.deletedAccounts + ' account(s) deleted)' : ''));
+    await loadVault();
+  } catch (err) {
+    toast('Error removing group: ' + err, false);
+  }
 }
 
 async function toggleVaultGroupStatus(groupKey, mode, nextInactive) {
@@ -4083,9 +4127,10 @@ function renderVaultGroupCard(g, mode, autoExpand) {
       (CAN_VIEW_VAULT ? '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
         '<button class="btn btn-sm btn-ghost" data-vkey="' + esc(g.title) + '" data-mode="' + esc(mode) + '" data-next="' + (g.inactive ? '0' : '1') + '" onclick="event.stopPropagation();toggleVaultGroupStatus(this.dataset.vkey, this.dataset.mode, this.dataset.next === \\'1\\')">' + (g.inactive ? 'Mark Active' : 'Mark Inactive') + '</button>' +
         '<button class="btn btn-sm btn-ghost" data-domain="' + esc(g.presetDomain) + '" data-customer="' + esc(g.presetCustomer) + '" data-client="' + esc(String(g.presetClientId || '')) + '" onclick="event.stopPropagation();openVaultModal(null, this.dataset.domain, this.dataset.customer, this.dataset.client)">+ Add Account</button>' +
+        (IS_ADMIN ? '<button class="btn btn-sm btn-ghost" style="color:var(--red)" data-vkey="' + esc(g.title) + '" data-mode="' + esc(mode) + '" data-cnt="' + g.items.length + '" onclick="event.stopPropagation();removeVaultGroup(this.dataset.vkey, this.dataset.mode, this.dataset.cnt)">Remove</button>' : '') +
       '</div>' : '') +
     '</div>' +
-    (isOpen ? '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th>' + (CAN_VIEW_VAULT ? '<th>Actions</th>' : '') + '</tr></thead><tbody>' + trs + '</tbody></table>' : '') +
+    (isOpen ? (g.items.length ? '<table><thead><tr><th>Account</th><th>Type</th><th>Username</th><th>Password</th><th>2FA &amp; Notes</th>' + (CAN_VIEW_VAULT ? '<th>Actions</th>' : '') + '</tr></thead><tbody>' + trs + '</tbody></table>' : '<div style="font-size:12.5px;color:var(--muted);padding:6px 2px">No accounts in this group yet. Click <strong>+ Add Account</strong> to add one.</div>') : '') +
   '</div>';
 }
 
@@ -4117,6 +4162,24 @@ function renderVaultGroups() {
       groups.get(key).inactive = true;
     }
     groups.get(key).items.push(r);
+  }
+
+  // Include persistent empty custom groups in client mode
+  if (mode === 'client' && vaultCustomGroups.length) {
+    for (const cg of vaultCustomGroups) {
+      const cname = String(cg.name || '').trim();
+      if (!cname || groups.has(cname)) continue;
+      if (terms.length && !terms.every(t => cname.toLowerCase().includes(t))) continue;
+      groups.set(cname, {
+        title: cname,
+        sub: 'Custom Group',
+        presetDomain: '',
+        presetClientId: '',
+        presetCustomer: cname,
+        inactive: Boolean(Number(cg.is_inactive || 0)),
+        items: [],
+      });
+    }
   }
 
   if (groups.size === 0) {
