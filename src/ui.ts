@@ -2189,6 +2189,12 @@ export function renderDashboardHtml(opts: {
       <div class="form-group"><label>Payment Source</label><input id="tx-source" placeholder="chase_visa, citibank, starone, zelle" /></div>
     </div>
     <div class="form-group">
+      <label>Assigned To (Customer / BDG)</label>
+      <select id="tx-client" onchange="onTxClientChange()">
+        <option value="">BDG (Internal Expense — no customer)</option>
+      </select>
+    </div>
+    <div class="form-group">
       <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
         <input type="checkbox" id="tx-billable" style="width:auto" /> Billable pass-through (queue for next client invoice)
       </label>
@@ -2694,7 +2700,29 @@ window.addEventListener('popstate', () => {
 });
 
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
-function openTxModal(txId) {
+async function ensureTxClientsLoaded() {
+  if (Array.isArray(clientsList) && clientsList.length) return clientsList;
+  try {
+    const d = await fetch('/api/clients').then(r => r.json());
+    if (Array.isArray(d.clients)) clientsList = d.clients;
+  } catch {}
+  return clientsList || [];
+}
+function populateTxClientSelect(selectedId) {
+  const sel = document.getElementById('tx-client');
+  if (!sel) return;
+  const rows = [...(clientsList || [])].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  sel.innerHTML = '<option value="">BDG (Internal Expense — no customer)</option>' +
+    rows.map(c => '<option value="' + c.id + '"' + (String(selectedId || '') === String(c.id) ? ' selected' : '') + '>' + esc(c.name) + (c.status && c.status !== 'active' ? ' (' + esc(fmtLabel(c.status)) + ')' : '') + '</option>').join('');
+}
+function onTxClientChange() {
+  const cid = document.getElementById('tx-client')?.value || '';
+  const type = document.getElementById('tx-type')?.value || 'expense';
+  const billEl = document.getElementById('tx-billable');
+  if (!billEl || type !== 'expense') return;
+  billEl.checked = Boolean(cid);
+}
+async function openTxModal(txId) {
   const t = txId ? txRowsCache.find(x => x.id === txId) : null;
   document.getElementById('tx-modal-title').textContent = t ? 'Edit Ledger Transaction' : 'Log Ledger Transaction';
   document.getElementById('tx-id').value = t ? t.id : '';
@@ -2704,6 +2732,8 @@ function openTxModal(txId) {
   document.getElementById('tx-amt').value = t ? t.amount : '';
   document.getElementById('tx-desc').value = t ? (t.description || '') : '';
   document.getElementById('tx-source').value = t ? (t.payment_source || '') : '';
+  await ensureTxClientsLoaded();
+  populateTxClientSelect(t && t.client_id ? t.client_id : '');
   document.getElementById('tx-billable').checked = Boolean(t && t.is_billable);
   document.getElementById('tx-modal').classList.add('open');
 }
@@ -3160,6 +3190,7 @@ async function loadInvoices() {
   }
   const url = '/api/invoices?year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month) + '&client_id=' + encodeURIComponent(clientId) + '&status=' + encodeURIComponent(st);
   const d = await fetch(url).then(r => r.json());
+  await ensureTxClientsLoaded();
   if (d.availableYears) populateYearSelect('inv-year-filter', d.availableYears, year);
   const cliSel = document.getElementById('inv-client-filter');
   let clientLabel = '';
@@ -3550,7 +3581,11 @@ function renderTransactionsTable() {
   document.getElementById('tx-body').innerHTML = slice.map(t =>
     '<tr><td style="white-space:nowrap">' + esc(t.tx_date) + '</td><td><span class="badge b-' + esc(t.type) + '">' + esc(fmtLabel(t.type)) + '</span>' +
     (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
-    '<td>' + esc(fmtLabel(t.category)) + '</td><td>' + esc(t.description) + '</td><td>' + esc(fmtLabel(t.payment_source)) + '</td>' +
+    '<td>' + esc(fmtLabel(t.category)) + '</td><td>' + esc(t.description) +
+    (t.type === 'expense'
+      ? ('<div style="font-size:11px;color:var(--muted);margin-top:2px;">Assigned: ' + (t.client_id ? ('<strong style="color:var(--accent)">' + esc(t.client_name || ((clientsList || []).find(c => Number(c.id) === Number(t.client_id))?.name) || ('Client #' + t.client_id)) + '</strong>') : 'BDG') + '</div>')
+      : '') +
+    '</td><td>' + esc(fmtLabel(t.payment_source)) + '</td>' +
     '<td><strong>' + fmtVis(t.amount) + '</strong></td>' +
     '<td><div style="display:flex;gap:6px;white-space:nowrap;align-items:center">' +
     '<button class="btn btn-sm btn-ghost" onclick="openTxModal(' + t.id + ')">Edit</button>' +
@@ -3606,6 +3641,7 @@ async function loadTransactions() {
   const bill = document.getElementById('tx-billable-only').checked ? '&billable=1' : '';
   const url = '/api/transactions?year=' + encodeURIComponent(year) + '&month=' + encodeURIComponent(month) + '&category=' + encodeURIComponent(cat) + '&type=' + encodeURIComponent(type) + bill;
   const d = await fetch(url).then(r => r.json());
+  await ensureTxClientsLoaded();
   if (d.availableYears) populateYearSelect('tx-year-filter', d.availableYears, year);
   const monthName = month === 'all' ? '' : (' · ' + document.getElementById('tx-month-filter').selectedOptions[0].textContent);
   document.getElementById('ledger-heading').textContent = 'Financial Ledger (' + (year === 'all' ? 'All Years' : year) + monthName + ')';
@@ -3645,6 +3681,7 @@ async function submitTx() {
       amount: Number(document.getElementById('tx-amt').value),
       description: document.getElementById('tx-desc').value,
       payment_source: document.getElementById('tx-source').value.trim() || 'other',
+      client_id: document.getElementById('tx-client')?.value ? Number(document.getElementById('tx-client').value) : null,
       is_billable: document.getElementById('tx-billable').checked,
     })
   });
@@ -4125,6 +4162,7 @@ async function loadVault() {
   const billing = document.getElementById('vault-billing-filter')?.value || 'all';
   const url = '/api/vault?domain=' + encodeURIComponent(domain) + '&client_id=' + encodeURIComponent(clientId) + '&category=' + encodeURIComponent(cat) + '&billing=' + encodeURIComponent(billing);
   const d = await fetch(url).then(r => r.json());
+  await ensureTxClientsLoaded();
 
   const curDom = domSel.value || 'all';
   const allDoms = d.domains || [];

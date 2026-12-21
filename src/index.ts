@@ -3350,6 +3350,8 @@ app.post('/api/transactions', async (c) => {
 app.patch('/api/transactions/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const b = await c.req.json<Record<string, unknown>>();
+  const hasClientId = Object.prototype.hasOwnProperty.call(b, 'client_id');
+  const nextClientId = hasClientId ? (b.client_id ? Number(b.client_id) : null) : null;
   await c.env.DB.prepare(
     `UPDATE transactions SET
       tx_date = COALESCE(NULLIF(?, ''), tx_date),
@@ -3357,6 +3359,7 @@ app.patch('/api/transactions/:id', async (c) => {
       category = COALESCE(NULLIF(?, ''), category),
       description = COALESCE(NULLIF(?, ''), description),
       amount = COALESCE(?, amount),
+      client_id = CASE WHEN ? = 1 THEN ? ELSE client_id END,
       payment_source = COALESCE(NULLIF(?, ''), payment_source),
       is_billable = COALESCE(?, is_billable),
       notes = COALESCE(?, notes)
@@ -3368,6 +3371,8 @@ app.patch('/api/transactions/:id', async (c) => {
       b.category !== undefined ? String(b.category).trim() : null,
       b.description !== undefined ? String(b.description).trim() : null,
       b.amount !== undefined ? Number(b.amount) : null,
+      hasClientId ? 1 : 0,
+      nextClientId,
       b.payment_source !== undefined ? String(b.payment_source).trim() : null,
       b.is_billable !== undefined ? (b.is_billable ? 1 : 0) : null,
       b.notes !== undefined ? String(b.notes).trim() : null,
