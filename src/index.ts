@@ -2077,6 +2077,133 @@ app.post('/api/clients', async (c) => {
   return c.json({ ok: true, id: res.meta.last_row_id }, 201);
 });
 
+function parseHubCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQ = false;
+  const s = String(text || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (s[i + 1] === '"') { field += '"'; i++; }
+        else inQ = false;
+      } else field += ch;
+    } else if (ch === '"') {
+      inQ = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && s[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some((cell) => cell !== '')) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((cell) => cell !== '')) rows.push(row);
+  }
+  return rows;
+}
+
+function findHubCsvCol(headers: string[], candidates: string[]): number {
+  const norm = headers.map((h) => h.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim());
+  for (const cand of candidates) {
+    const idx = norm.findIndex((h) => h === cand || h.includes(cand));
+    if (idx >= 0) return idx;
+  }
+  return -1;
+}
+
+app.post('/api/leads/import-csv', async (c) => {
+  const b = await c.req.json<{ csv?: string; campaign?: string }>().catch(() => ({ csv: '', campaign: 'bdg-local' }));
+  const rows = parseHubCsv(b.csv || '');
+  if (rows.length < 2) return c.json({ error: 'CSV must include a header row and at least 1 data row.' }, 400);
+  const hdr = rows[0];
+  const iComp = findHubCsvCol(hdr, ['company name', 'company', 'business', 'organization', 'name']);
+  const iEmail = findHubCsvCol(hdr, ['contact email', 'email', 'e-mail']);
+  const iDom = findHubCsvCol(hdr, ['root domain', 'domain', 'website', 'url']);
+  const iCity = findHubCsvCol(hdr, ['city', 'location']);
+  const iPhone = findHubCsvCol(hdr, ['phone', 'telephone']);
+  const iIssues = findHubCsvCol(hdr, ['notes', 'issues', 'summary', 'description']);
+  if (iComp < 0 && iEmail < 0 && iDom < 0) return c.json({ error: 'CSV header must include Company, Email, or Website/Domain.' }, 400);
+
+  const campaign = String(b.campaign || 'bdg-local').trim() || 'bdg-local';
+  let imported = 0;
+  let skipped = 0;
+  for (const r of rows.slice(1, 501)) {
+    const comp = (iComp >= 0 ? r[iComp] : '') || '';
+    const email = (iEmail >= 0 ? r[iEmail] : '').toLowerCase();
+    let dom = (iDom >= 0 ? r[iDom] : '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0].trim();
+    if (!dom && email.includes('@')) dom = email.split('@')[1];
+    if (!dom && comp) dom = comp.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.csv-lead';
+    if (!comp && !email && !dom) { skipped++; continue; }
+    const res = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO leads (root_domain, website_url, company_name, contact_email, contact_phone, city, campaign, source, status, score, issues_summary)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'csv_import', 'qualified', 65, ?)`
+    )
+      .bind(
+        dom.slice(0, 140),
+        dom.includes('.') && !dom.endsWith('.csv-lead') ? `https://${dom}` : '',
+        (comp || dom).slice(0, 160),
+        email.slice(0, 160),
+        (iPhone >= 0 ? r[iPhone] || '' : '').slice(0, 40),
+        (iCity >= 0 ? r[iCity] || '' : '').slice(0, 80),
+        campaign,
+        (iIssues >= 0 ? r[iIssues] || '' : 'Imported via CSV').slice(0, 500)
+      )
+      .run();
+    if (Number(res.meta.changes || 0) > 0) imported++;
+    else skipped++;
+  }
+  return c.json({ ok: true, imported, skipped });
+});
+
+app.post('/api/clients/import-csv', async (c) => {
+  const b = await c.req.json<{ csv?: string }>().catch(() => ({ csv: '' }));
+  const rows = parseHubCsv(b.csv || '');
+  if (rows.length < 2) return c.json({ error: 'CSV must include a header row and at least 1 data row.' }, 400);
+  const hdr = rows[0];
+  const iName = findHubCsvCol(hdr, ['client name', 'client', 'project', 'company', 'name']);
+  const iEmail = findHubCsvCol(hdr, ['billing email', 'email']);
+  const iPay = findHubCsvCol(hdr, ['payment method', 'payment']);
+  const iCad = findHubCsvCol(hdr, ['billing cadence', 'cadence', 'frequency']);
+  const iAmt = findHubCsvCol(hdr, ['recurring amount', 'recurring', 'amount', 'retainer']);
+  const iPlat = findHubCsvCol(hdr, ['platform', 'stack', 'cms']);
+  const iNotes = findHubCsvCol(hdr, ['notes', 'note']);
+  if (iName < 0) return c.json({ error: 'CSV header must include a Client or Name column.' }, 400);
+
+  let imported = 0;
+  let skipped = 0;
+  for (const r of rows.slice(1, 501)) {
+    const name = (r[iName] || '').trim();
+    if (!name) { skipped++; continue; }
+    const rawAmt = (iAmt >= 0 ? r[iAmt] || '0' : '0').replace(/[^0-9.-]/g, '');
+    await c.env.DB.prepare(
+      `INSERT INTO clients (name, status, billing_email, payment_method, billing_cadence, recurring_amount, platform, notes)
+       VALUES (?, 'active', ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        name.slice(0, 140),
+        (iEmail >= 0 ? r[iEmail] || '' : '').slice(0, 140),
+        (iPay >= 0 && r[iPay] ? r[iPay].toLowerCase().slice(0, 20) : 'ach'),
+        (iCad >= 0 && r[iCad] ? r[iCad].toLowerCase().slice(0, 30) : 'ad_hoc'),
+        Number(rawAmt) || 0,
+        (iPlat >= 0 ? r[iPlat] || '' : '').slice(0, 80),
+        (iNotes >= 0 ? r[iNotes] || '' : 'Imported via CSV').slice(0, 500)
+      )
+      .run();
+    imported++;
+  }
+  return c.json({ ok: true, imported, skipped });
+});
+
 app.patch('/api/clients/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const b = await c.req.json<Record<string, unknown>>();

@@ -782,6 +782,7 @@ export function renderDashboardHtml(opts: {
           <option value="none">None</option>
         </select>
         <button type="button" class="btn btn-sm btn-ghost" id="clients-privacy-btn" onclick="toggleDashPrivacy()" aria-pressed="false" title="Hide or show financial figures" style="display:inline-flex;align-items:center;gap:6px"></button>
+        <button class="btn btn-ghost" onclick="openHubCsvImport('clients')">Import CSV</button>
         <button class="btn btn-ghost" onclick="exportTableCsv('clients-body', 'bdg-clients.csv')">Export CSV</button>
         <button class="btn" onclick="openClientModal()">+ Add Project / Client</button>
       </div>
@@ -1125,6 +1126,7 @@ export function renderDashboardHtml(opts: {
           <option value="unsubscribed">Request No Contact / Unsubscribed</option>
         </select>
         <button class="btn btn-ghost" id="btn-sync-brevo" onclick="syncBrevoSignals()" title="Poll Brevo transactional events API now">Sync Brevo</button>
+        <button class="btn btn-ghost" onclick="openHubCsvImport('leads')">Import CSV</button>
         <button class="btn btn-ghost" onclick="exportLeadsCsv()">Export CSV</button>
         <button class="btn" onclick="openNewLeadModal()">+ Add Lead</button>
       </div>
@@ -6337,6 +6339,66 @@ function openNewLeadModal() {
   ['nl-company', 'nl-email', 'nl-domain', 'nl-city', 'nl-notes'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   document.getElementById('new-lead-modal').classList.add('open');
   setTimeout(() => document.getElementById('nl-company')?.focus(), 40);
+}
+
+function openHubCsvImport(target) {
+  let modal = document.getElementById('hub-csv-import-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'hub-csv-import-modal';
+    modal.className = 'modal-bg';
+    modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+    modal.innerHTML =
+      '<div class="modal" style="max-width:560px">' +
+        '<h2 id="hcsv-title" style="margin-bottom:8px">Import CSV</h2>' +
+        '<input type="hidden" id="hcsv-target" value="leads" />' +
+        '<div id="hcsv-hint" style="font-size:12px;color:var(--muted);margin-bottom:10px"></div>' +
+        '<div class="fg"><label>Choose .csv File</label><input id="hcsv-file" type="file" accept=".csv,text/csv" onchange="loadHubCsvFile(this)" /></div>' +
+        '<div class="fg"><label>Or Paste CSV Rows (first row = headers)</label><textarea id="hcsv-text" rows="6"></textarea></div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:8px">' +
+          '<button type="button" class="btn btn-ghost" onclick="closeHubCsvImport()">Cancel</button>' +
+          '<button type="button" class="btn" onclick="submitHubCsvImport()">Import Rows</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(modal);
+  }
+  document.getElementById('hcsv-target').value = target;
+  document.getElementById('hcsv-title').textContent = target === 'clients' ? 'Import Clients from CSV' : 'Import Leads from CSV';
+  document.getElementById('hcsv-hint').textContent = target === 'clients'
+    ? 'Supported headers: Client Name, Billing Email, Payment Method, Cadence, Recurring Amount, Platform, Notes'
+    : 'Supported headers: Company Name, Email, Domain/Website, City, Phone, Notes (auto-deduplicated by root domain)';
+  document.getElementById('hcsv-text').value = '';
+  document.getElementById('hcsv-file').value = '';
+  modal.classList.add('open');
+}
+
+function closeHubCsvImport() {
+  const m = document.getElementById('hub-csv-import-modal');
+  if (m) m.classList.remove('open');
+}
+
+function loadHubCsvFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { document.getElementById('hcsv-text').value = String(r.result || ''); };
+  r.readAsText(f);
+}
+
+async function submitHubCsvImport() {
+  const target = document.getElementById('hcsv-target').value;
+  const csv = document.getElementById('hcsv-text').value.trim();
+  if (!csv) { toast('Select a CSV file or paste CSV rows first', false); return; }
+  const ep = target === 'clients' ? '/api/clients/import-csv' : '/api/leads/import-csv';
+  const res = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv }) });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    document.getElementById('hub-csv-import-modal').classList.remove('open');
+    toast('Imported ' + (d.imported || 0) + ' ' + target + (d.skipped ? (' (' + d.skipped + ' skipped/duplicates)') : ''));
+    if (target === 'clients') loadClients(); else loadLeads();
+  } else {
+    toast(d.error || 'CSV import failed', false);
+  }
 }
 
 async function saveNewLead() {
