@@ -617,6 +617,14 @@ export function renderDashboardHtml(opts: {
       <div id="auto-services-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px"></div>
     </div>
 
+    <div class="card" id="auto-customer-section" style="margin-bottom:18px;display:none">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px">
+        <strong style="font-size:14px">Customer Automations <span style="font-size:11.5px;font-weight:400;color:var(--muted)">· Dedicated client pipelines (SCR &amp; SaaS tenants)</span></strong>
+        <span class="badge b-sent" id="auto-customer-count">0 services</span>
+      </div>
+      <div id="auto-customer-services-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px"></div>
+    </div>
+
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px">
         <strong style="font-size:14px">Execution History</strong>
@@ -6628,12 +6636,12 @@ async function loadAutomations() {
     if (svcKey) svcSel.value = svcKey;
   }
 
-  document.getElementById('auto-services-grid').innerHTML = svcs.map(s => {
+  const renderAutoCard = (s) => {
     const hs = s.health_state || 'unknown';
     const dotColor = hs === 'healthy' ? '#10b981' : hs === 'stale' ? '#f59e0b' : hs === 'failing' ? '#ef4444' : '#94a3b8';
     const badgeCls = hs === 'healthy' ? 'b-up' : hs === 'stale' ? 'b-sent' : hs === 'failing' ? 'b-down' : 'b-archived';
     const rtLabel = s.runtime === 'cloudflare_worker' ? 'Cloudflare Worker' : (s.runtime === 'bootpie_cron' ? 'bootpie Cron' : 'bootpie n8n');
-    const isCf = s.runtime === 'cloudflare_worker';
+    const isCf = s.runtime === 'cloudflare_worker' && s.category !== 'customer';
     return '<div class="card" data-svc="' + esc(s.service_key) + '" onclick="openAutomationDetail(this.dataset.svc)" title="Click to inspect monitored targets, telemetry &amp; settings" style="cursor:pointer;padding:14px;border-left:3px solid ' + dotColor + ';display:flex;flex-direction:column;gap:8px;transition:transform .12s,border-color .12s">' +
       '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
         '<div><div style="font-weight:700;font-size:14px">' + esc(s.name) + '</div>' +
@@ -6654,7 +6662,18 @@ async function loadAutomations() {
         (isCf ? '<button type="button" class="btn btn-sm" data-svc="' + esc(s.service_key) + '" onclick="event.stopPropagation();runAutomationNow(this.dataset.svc, this)">Run Now</button>' : '') +
       '</div>' +
     '</div>';
-  }).join('');
+  };
+  const bdgSvcs = svcs.filter(s => s.category !== 'customer');
+  const custSvcs = svcs.filter(s => s.category === 'customer');
+  document.getElementById('auto-services-grid').innerHTML = bdgSvcs.map(renderAutoCard).join('');
+  const custSec = document.getElementById('auto-customer-section');
+  const custGrid = document.getElementById('auto-customer-services-grid');
+  const custCnt = document.getElementById('auto-customer-count');
+  if (custSec && custGrid) {
+    custSec.style.display = custSvcs.length ? 'block' : 'none';
+    if (custCnt) custCnt.textContent = custSvcs.length + (custSvcs.length === 1 ? ' service' : ' services');
+    custGrid.innerHTML = custSvcs.map(renderAutoCard).join('');
+  }
 
   document.getElementById('auto-runs-body').innerHTML = autoRunsCache.length ? autoRunsCache.map((r, idx) => {
     const bCls = r.status === 'success' ? 'b-up' : (r.status === 'error' ? 'b-down' : 'b-archived');
