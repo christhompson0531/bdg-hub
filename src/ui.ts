@@ -6665,7 +6665,41 @@ async function loadAutomations() {
   };
   const bdgSvcs = svcs.filter(s => s.category !== 'customer');
   const custSvcs = svcs.filter(s => s.category === 'customer');
-  document.getElementById('auto-services-grid').innerHTML = bdgSvcs.map(renderAutoCard).join('');
+  const groups = [
+    { key: 'infra', title: 'Infrastructure & Uptime', desc: 'Sites, self-healing, watchdog, analytics & push email', cats: ['uptime', 'operations', 'inbox'] },
+    { key: 'finance', title: 'Finance, Billing & Growth', desc: 'Invoices, pass-throughs, card audits & daily 7 AM advisor', cats: ['billing'] },
+    { key: 'leads', title: 'Leads & Outreach', desc: 'Auto-send, Day-5 follow-ups, Brevo signals & spam buyers', cats: ['leads'] },
+    { key: 'security', title: 'Security & Backups', desc: 'SSL auto-renewal, security audits & encrypted off-site backups', cats: ['security', 'backups'] },
+  ];
+  const gridEl = document.getElementById('auto-services-grid');
+  if (gridEl) {
+    gridEl.style.display = 'flex';
+    gridEl.style.flexDirection = 'column';
+    gridEl.style.gap = '18px';
+    const renderedKeys = new Set();
+    const sections = groups.map(g => {
+      const items = bdgSvcs.filter(s => g.cats.includes(s.category || 'operations'));
+      items.forEach(s => renderedKeys.add(s.service_key));
+      if (!items.length) return '';
+      const okCnt = items.filter(s => s.health_state === 'healthy').length;
+      const attnCnt = items.filter(s => s.health_state === 'failing' || s.health_state === 'stale').length;
+      const pillCls = attnCnt > 0 ? 'b-sent' : (okCnt === items.length ? 'b-up' : 'b-archived');
+      const pillTxt = attnCnt > 0 ? (attnCnt + ' attention · ' + okCnt + '/' + items.length + ' ok') : (okCnt + '/' + items.length + ' healthy');
+      return '<div style="border-top:1px solid var(--border);padding-top:12px">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">' +
+          '<div><strong style="font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--heading-accent)">' + esc(g.title) + '</strong>' +
+          '<span style="font-size:11.5px;color:var(--muted);margin-left:8px">' + esc(g.desc) + '</span></div>' +
+          '<span class="badge ' + pillCls + '">' + esc(pillTxt) + '</span>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px">' + items.map(renderAutoCard).join('') + '</div>' +
+      '</div>';
+    }).filter(Boolean);
+    const other = bdgSvcs.filter(s => !renderedKeys.has(s.service_key));
+    if (other.length) {
+      sections.push('<div style="border-top:1px solid var(--border);padding-top:12px"><div style="margin-bottom:10px"><strong style="font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--heading-accent)">Other Services</strong></div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px">' + other.map(renderAutoCard).join('') + '</div></div>');
+    }
+    gridEl.innerHTML = sections.join('');
+  }
   const custSec = document.getElementById('auto-customer-section');
   const custGrid = document.getElementById('auto-customer-services-grid');
   const custCnt = document.getElementById('auto-customer-count');
