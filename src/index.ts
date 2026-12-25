@@ -34,6 +34,8 @@ type AppEnv = Env & {
   TURNSTILE_SITEKEY?: string;
   TURNSTILE_SECRET?: string;
   TURNSTILE_HOSTNAMES?: string;
+  SLACK_WEBHOOK_URL?: string;
+  SLACK_FINANCE_WEBHOOK_URL?: string;
 };
 
 type AppVariables = {
@@ -118,6 +120,7 @@ app.onError((err, c) => {
 const APP_ROUTES = [
   'overview',
   'ecosystem',
+  'automations',
   'leads',
   'monetize',
   'invoices',
@@ -159,7 +162,24 @@ interface CompanySettings {
   admin_avatar_url: string;
   session_ttl_days: number;
   admin_totp_enabled: boolean;
+  brave_enabled: boolean;
+  brave_monthly_quota: number;
+  has_brave_api_key: boolean;
+  brave_api_key_hint: string;
+  brevo_enabled: boolean;
+  brevo_sender_name: string;
+  brevo_sender_email: string;
+  has_brevo_api_key: boolean;
+  brevo_api_key_hint: string;
+  has_brevo_webhook_secret: boolean;
   updated_at?: string;
+}
+
+function maskApiKeyHint(k: string): string {
+  const s = k.trim();
+  if (!s) return '';
+  if (s.length <= 8) return '••••' + s.slice(-2);
+  return s.slice(0, 4) + '••••' + s.slice(-4);
 }
 
 async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanySettings> {
@@ -192,6 +212,16 @@ async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanyS
     admin_avatar_url: String(row?.admin_avatar_url || env.USER_AVATAR_URL || ''),
     session_ttl_days: ttlDays,
     admin_totp_enabled: Boolean(Number(row?.admin_totp_enabled || 0)),
+    brave_enabled: Boolean(Number(row?.brave_enabled ?? 1)),
+    brave_monthly_quota: Math.max(0, Math.round(Number(row?.brave_monthly_quota ?? 950))),
+    has_brave_api_key: Boolean(String(row?.brave_api_key_enc || '').trim()),
+    brave_api_key_hint: String(row?.brave_api_key_hint || ''),
+    brevo_enabled: Boolean(Number(row?.brevo_enabled ?? 1)),
+    brevo_sender_name: String(row?.brevo_sender_name || ''),
+    brevo_sender_email: String(row?.brevo_sender_email || ''),
+    has_brevo_api_key: Boolean(String(row?.brevo_api_key_enc || '').trim() || env.BREVO_API_KEY?.trim()),
+    brevo_api_key_hint: String(row?.brevo_api_key_hint || (env.BREVO_API_KEY?.trim() ? 'Worker Secret' : '')),
+    has_brevo_webhook_secret: Boolean(String(row?.brevo_webhook_secret_enc || '').trim() || env.BREVO_WEBHOOK_SECRET?.trim()),
     updated_at: row?.updated_at ? String(row.updated_at) : undefined,
   };
 }
@@ -1266,8 +1296,9 @@ app.use('*', async (c, next) => {
     p.startsWith('/api/auth/totp/') ||
     (m === 'POST' && p.startsWith('/api/applicants/') && p.endsWith('/hire'));
 
-  const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem' || p === '/monetize';
+  const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem' || p === '/automations' || p === '/monetize';
   const isSpamBuyerUpsertWebhook = m === 'POST' && p === '/api/spam-buyers/upsert';
+  const isAutomationReportWebhook = m === 'POST' && p === '/api/automations/report';
   const isFinanceApi =
     p === '/api/invoices' ||
     p.startsWith('/api/invoices/') ||
@@ -1275,6 +1306,7 @@ app.use('*', async (c, next) => {
     p.startsWith('/api/transactions/') ||
     p === '/api/ecosystem' ||
     p.startsWith('/api/ecosystem/') ||
+    ((p === '/api/automations' || p.startsWith('/api/automations/')) && !isAutomationReportWebhook) ||
     p === '/api/monetize' ||
     p.startsWith('/api/monetize/') ||
     ((p === '/api/spam-buyers' || p.startsWith('/api/spam-buyers/')) && !isSpamBuyerUpsertWebhook);
@@ -2342,6 +2374,18 @@ app.patch('/api/invoices/:id/status', async (c) => {
         .run();
     }
   }
+  if (status === 'paid') {
+    const invRow = await c.env.DB.prepare('SELECT client_id FROM invoices WHERE id = ?').bind(id).first<{ client_id: number }>();
+    if (invRow?.client_id && c.env.API_TOKEN) {
+      c.executionCtx.waitUntil(
+        fetch('https://try.cakeboot.com/api/internal/partner-payment-sync', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${c.env.API_TOKEN}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bdg_client_id: invRow.client_id, paid_date: new Date().toISOString().slice(0, 10) }),
+        }).catch(() => {})
+      );
+    }
+  }
   await refreshArchivedInvoicePdf(c.env.DB, c.env, id);
   return c.json({ ok: true, id, status });
 });
@@ -3218,6 +3262,16 @@ app.post('/api/invoices/reconcile-payment', async (c) => {
       .bind(txDate, description, target.payable_amount, target.client_id, target.id, source, extId, `Auto-reconciled against invoice #${target.invoice_no}`)
       .run()
       .catch(() => {});
+  }
+
+  if (target.client_id && c.env.API_TOKEN) {
+    c.executionCtx.waitUntil(
+      fetch('https://try.cakeboot.com/api/internal/partner-payment-sync', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${c.env.API_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bdg_client_id: target.client_id, paid_date: txDate }),
+      }).catch(() => {})
+    );
   }
 
   await c.env.DB.prepare(
@@ -4344,9 +4398,9 @@ app.post('/api/webhooks/lead-reply', async (c) => {
     }
 
     if (!lead) {
-      // Check if this reply came from a tagged Spam-Agency buyer we pitched
+      // Check if this reply came from a tagged Spam-Agency buyer we actually pitched
       const buyer = await c.env.DB.prepare(
-        'SELECT id, sender_email, sender_domain, company_name, pitch_category, status FROM spam_prospects WHERE LOWER(TRIM(sender_email)) = ? LIMIT 1'
+        "SELECT id, sender_email, sender_domain, company_name, pitch_category, status FROM spam_prospects WHERE LOWER(TRIM(sender_email)) = ? AND (pitched_at IS NOT NULL OR status IN ('counter_offered', 'customer')) LIMIT 1"
       )
         .bind(fromEmail)
         .first<{ id: number; sender_email: string; sender_domain: string; company_name: string; pitch_category: string; status: string }>();
@@ -4672,6 +4726,8 @@ app.get('/api/leads', async (c) => {
   if (status && status !== 'all') {
     if (status === 'contacted') {
       clauses.push("(sent_at IS NOT NULL OR COALESCE(outreach_count, 0) > 0 OR status IN ('sent', 'replied', 'won'))");
+    } else if (status === 'followups') {
+      clauses.push("COALESCE(outreach_count, 0) >= 2");
     } else if (status === 'dnc_won') {
       clauses.push("status IN ('won', 'do_not_contact')");
     } else {
@@ -4702,6 +4758,8 @@ app.get('/api/leads', async (c) => {
     clauses.push("(status = 'do_not_contact' OR brevo_status IN ('spam', 'unsubscribed') OR unsubscribed_at IS NOT NULL)");
   } else if (brevo === 'responded') {
     clauses.push("(status IN ('replied', 'won') OR (replied_at IS NOT NULL AND status != 'do_not_contact'))");
+  } else if (brevo === 'followups') {
+    clauses.push("COALESCE(outreach_count, 0) >= 2");
   }
 
   const rawLimit = Number(c.req.query('limit') || 250);
@@ -4723,7 +4781,7 @@ app.get('/api/leads', async (c) => {
 });
 
 app.get('/api/leads/scout-state', async (c) => {
-  const [domRes, blkRes, dncRes, formOnlyRes] = await Promise.all([
+  const [domRes, blkRes, dncRes, formOnlyRes, bounceRetryRes] = await Promise.all([
     c.env.DB.prepare('SELECT DISTINCT LOWER(TRIM(root_domain)) AS d FROM leads WHERE TRIM(root_domain) != \'\'').all<{ d: string }>(),
     c.env.DB.prepare('SELECT DISTINCT LOWER(TRIM(root_domain)) AS d FROM lead_blocklist WHERE TRIM(root_domain) != \'\'').all<{ d: string }>(),
     c.env.DB.prepare('SELECT LOWER(TRIM(email)) AS e, LOWER(TRIM(root_domain)) AS d FROM lead_do_not_contact').all<{ e: string; d: string }>().catch(() => ({ results: [] as Array<{ e: string; d: string }> })),
@@ -4733,6 +4791,16 @@ app.get('/api/leads/scout-state', async (c) => {
        WHERE status = 'qualified' AND TRIM(COALESCE(contact_email, '')) = '' AND TRIM(COALESCE(contact_form_url, '')) != ''
        ORDER BY revenue_score DESC, issue_count DESC, id ASC
        LIMIT 25`
+    ).all(),
+    c.env.DB.prepare(
+      `SELECT id, campaign, root_domain, company_name, website_url, contact_email AS bounced_email, revenue_score
+       FROM leads
+       WHERE brevo_status IN ('hard_bounce', 'invalid')
+         AND revenue_score >= 60
+         AND TRIM(COALESCE(root_domain, '')) != ''
+         AND status != 'won'
+       ORDER BY revenue_score DESC, id DESC
+       LIMIT 15`
     ).all(),
   ]);
 
@@ -4749,12 +4817,122 @@ app.get('/api/leads/scout-state', async (c) => {
     blocklistDomains: Array.from(blockDomains),
     dncEmails: Array.from(dncEmails),
     formOnlyQualified: formOnlyRes.results || [],
+    hardBouncedHighScore: bounceRetryRes.results || [],
   });
 });
 
 app.get('/api/leads/blocklist', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT root_domain, reason FROM lead_blocklist ORDER BY root_domain ASC').all();
   return c.json({ blocklist: results });
+});
+
+app.post('/api/leads', async (c) => {
+  const b = await c.req.json<Record<string, unknown>>();
+  const company = String(b.company_name || '').trim();
+  const rawDomain = String(b.root_domain || b.website_url || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0];
+  const email = String(b.contact_email || '').trim().toLowerCase();
+  const campaign = String(b.campaign || 'bdg-local').trim() || 'bdg-local';
+  if (!company && !rawDomain && !email) {
+    return c.json({ error: 'Company name, domain, or email is required' }, 400);
+  }
+  const rootDomain = rawDomain || (email.includes('@') ? email.split('@')[1] : company.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.local');
+  const websiteUrl = b.website_url ? sanitizeHttpUrl(b.website_url) : (rawDomain ? `https://${rawDomain}` : '');
+  const status = String(b.status || (email ? 'qualified' : 'new'));
+  const notes = String(b.notes || '').trim();
+  const res = await c.env.DB.prepare(
+    `INSERT INTO leads (
+       campaign, root_domain, company_name, website_url, city, state, country, geo_ring, category, source,
+       issues_json, issue_count, revenue_score, contact_email, contact_form_url, mx_valid, draft_subject, draft_body, status,
+       pool_status, email_kind, audited_at
+     ) VALUES (?, ?, ?, ?, ?, ?, 'US', 'local', ?, 'manual', '[]', 0, 50, ?, ?, ?, ?, ?, ?, 'bdg_first_look', ?, datetime('now'))`
+  )
+    .bind(
+      campaign,
+      rootDomain,
+      company || rootDomain,
+      websiteUrl,
+      String(b.city || '').trim(),
+      String(b.state || '').trim(),
+      String(b.category || 'manual').trim(),
+      email,
+      String(b.contact_form_url || '').trim(),
+      email ? 1 : 0,
+      String(b.draft_subject || `Quick note for ${company || rootDomain}`).trim(),
+      notes || String(b.draft_body || '').trim(),
+      status,
+      classifyLeadEmailKind(email)
+    )
+    .run();
+  return c.json({ ok: true, id: res.meta.last_row_id }, 201);
+});
+
+app.post('/api/saas/trial-notify', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const b = await c.req.json<Record<string, unknown>>();
+  const slug = String(b.slug || '').trim().toLowerCase();
+  const company = String(b.company_name || slug).trim();
+  const contactName = String(b.contact_name || '').trim();
+  const email = String(b.email || '').trim().toLowerCase();
+  const website = String(b.website || '').trim();
+  const eventKind = String(b.event || 'provisioned').trim();
+  const sandboxUrl = `https://${slug}.cakeboot.com`;
+
+  // Ensure campaign exists
+  await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO lead_campaigns (slug, name, campaign_type, status, description)
+     VALUES ('cakeboot-saas-trial', 'Cakeboot SaaS Trials', 'outbound_leads', 'active', 'Inbound Cakeboot v2.0 30-day sandbox evaluation signups')`
+  ).run().catch(() => {});
+
+  // Upsert lead into BDG Hub tagged cakeboot-saas-trial
+  const rootDom = website
+    ? website.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]
+    : `${slug}.cakeboot.com`;
+  const existing = await c.env.DB.prepare(
+    "SELECT id FROM leads WHERE campaign = 'cakeboot-saas-trial' AND (LOWER(contact_email) = ? OR LOWER(root_domain) = ?) LIMIT 1"
+  )
+    .bind(email, rootDom)
+    .first<{ id: number }>();
+
+  const draftSubj = `Welcome to your Cakeboot v2.0 sandbox (${company})`;
+  const draftBody = `Trial Event: ${eventKind}\nSandbox: ${sandboxUrl}\nContact: ${contactName} <${email}>\nMarketing Opt-In: ${b.marketing_opt_in ? 'Yes' : 'No'}`;
+  if (existing) {
+    await c.env.DB.prepare(
+      `UPDATE leads SET company_name = ?, website_url = ?, draft_body = ?, status = 'replied', replied_at = COALESCE(replied_at, datetime('now')), reply_snippet = ?, updated_at = datetime('now') WHERE id = ?`
+    )
+      .bind(company, sandboxUrl, draftBody, `Cakeboot Trial (${eventKind}): ${sandboxUrl}`, existing.id)
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      `INSERT INTO leads (
+         campaign, root_domain, company_name, website_url, city, state, country, geo_ring, category, source,
+         issues_json, issue_count, revenue_score, contact_email, mx_valid, draft_subject, draft_body,
+         status, replied_at, reply_snippet, pool_status, email_kind, audited_at
+       ) VALUES ('cakeboot-saas-trial', ?, ?, ?, '', '', 'US', 'local', 'saas_trial', 'cakeboot_trial', '[]', 0, 95, ?, 1, ?, ?, 'replied', datetime('now'), ?, 'bdg_protected', ?, datetime('now'))`
+    )
+      .bind(rootDom, company, sandboxUrl, email, draftSubj, draftBody, `Cakeboot Trial (${eventKind}): ${sandboxUrl}`, classifyLeadEmailKind(email))
+      .run();
+  }
+
+  let slackPosted = false;
+  const wh = c.env.SLACK_FINANCE_WEBHOOK_URL?.trim() || c.env.SLACK_WEBHOOK_URL?.trim();
+  if (wh) {
+    const icon = eventKind === 'verified' || eventKind === 'provisioned' ? ':rocket:' : eventKind === 'capacity_warning' ? ':warning:' : ':sparkles:';
+    const text =
+      `${icon} *Cakeboot v2.0 SaaS Trial (${eventKind})*\n` +
+      `• *Company:* ${company} (\`${slug}.cakeboot.com\`)\n` +
+      `• *Contact:* ${contactName || 'Prospect'} <${email}>\n` +
+      (website ? `• *Website:* ${website}\n` : '') +
+      `• *Marketing Opt-In:* ${b.marketing_opt_in ? 'Yes' : 'No'}\n` +
+      `• *Sandbox:* ${sandboxUrl}\n` +
+      `• *BDG Lead:* Tagged \`cakeboot-saas-trial\` in Cakeboot Hub`;
+    const sRes = await fetch(wh, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    }).catch(() => null);
+    slackPosted = Boolean(sRes && sRes.ok);
+  }
+  return c.json({ ok: true, slackPosted });
 });
 
 app.post('/api/leads/upsert', async (c) => {
@@ -4780,11 +4958,42 @@ app.post('/api/leads/upsert', async (c) => {
       continue;
     }
 
-    const existing = await c.env.DB.prepare('SELECT id, status FROM leads WHERE campaign = ? AND root_domain = ?')
+    const existing = await c.env.DB.prepare('SELECT id, status, brevo_status, contact_email FROM leads WHERE campaign = ? AND root_domain = ?')
       .bind(campaign, rootDomain)
-      .first<{ id: number; status: string }>();
+      .first<{ id: number; status: string; brevo_status: string; contact_email: string }>();
 
-    if (existing && ['sent', 'replied', 'won', 'dismissed', 'do_not_contact'].includes(existing.status)) {
+    const isSecondaryRetry =
+      Boolean(item.retry_secondary_email) &&
+      existing &&
+      ['hard_bounce', 'invalid'].includes(String(existing.brevo_status || '')) &&
+      String(item.contact_email || '').trim().toLowerCase() !== String(existing.contact_email || '').trim().toLowerCase() &&
+      Boolean(String(item.contact_email || '').trim());
+
+    if (isSecondaryRetry && existing) {
+      const nextEmail = String(item.contact_email || '').trim();
+      await c.env.DB.prepare(
+        `UPDATE leads SET
+          contact_email = ?,
+          email_kind = ?,
+          mx_valid = 1,
+          status = 'qualified',
+          brevo_status = '',
+          bounced_at = NULL,
+          bounce_type = '',
+          bounce_reason = '',
+          outreach_count = 0,
+          unsubscribe_source = '',
+          unsubscribe_reason = '',
+          updated_at = datetime('now')
+         WHERE id = ?`
+      )
+        .bind(nextEmail, classifyLeadEmailKind(nextEmail), existing.id)
+        .run();
+      updated++;
+      continue;
+    }
+
+    if (existing && ['sent', 'replied', 'won', 'dismissed', 'archived', 'do_not_contact'].includes(existing.status)) {
       continue; // Never overwrite finalized or contacted leads
     }
 
@@ -5333,6 +5542,36 @@ async function runAutoSendBatch(
       sentTodayBefore,
       sentNow: 0,
       sentTodayAfter: sentTodayBefore,
+      sentLeads: [],
+      errors: [],
+    };
+  }
+
+  const bounceStats = await env.DB.prepare(
+    `SELECT
+       COUNT(*) as sent_24h,
+       SUM(CASE WHEN brevo_status IN ('hard_bounce', 'invalid') OR bounce_type = 'hard' THEN 1 ELSE 0 END) as hard_24h
+     FROM leads
+     WHERE sent_at >= datetime('now', '-24 hours')`
+  ).first<{ sent_24h: number; hard_24h: number }>();
+  const sent24h = Number(bounceStats?.sent_24h || 0);
+  const hard24h = Number(bounceStats?.hard_24h || 0);
+  if (sent24h >= 5 && hard24h / sent24h > 0.05) {
+    await logAudit(env.DB, new Request('https://internal/cron'), env, {
+      actor: 'cron',
+      role: 'system',
+      action: 'lead.bounce_circuit_breaker',
+      target: campaign,
+      details: `Paused auto-send: ${hard24h}/${sent24h} (${((hard24h / sent24h) * 100).toFixed(1)}%) 24h hard-bounce rate exceeds 5%`,
+    });
+    return {
+      skipped: true,
+      reason: 'bounce_circuit_breaker',
+      campaign,
+      dailyCap,
+      sentTodayBefore: 0,
+      sentNow: 0,
+      sentTodayAfter: 0,
       sentLeads: [],
       errors: [],
     };
@@ -5916,7 +6155,51 @@ async function recomputeLeadBrevoSignals(db: D1Database, leadId: number): Promis
       reason: hasSpam ? 'Brevo spam complaint' : 'Brevo unsubscribe event',
       eventAt: unsubscribedAt || undefined,
     }).catch(() => {});
+  } else if ((brevoStatus === 'hard_bounce' || brevoStatus === 'invalid') && lead.status !== 'won') {
+    const leadEmailRow = await db.prepare('SELECT contact_email FROM leads WHERE id = ?').bind(leadId).first<{ contact_email: string }>();
+    const bouncedEmail = String(leadEmailRow?.contact_email || '').trim().toLowerCase();
+    const reasonText = bounceReason || `Brevo ${brevoStatus}`;
+    if (bouncedEmail) {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO lead_do_not_contact (email, root_domain, lead_id, source, reason, created_at)
+           VALUES (?, '', ?, 'brevo_hard_bounce', ?, datetime('now'))`
+        )
+        .bind(bouncedEmail, leadId, reasonText)
+        .run()
+        .catch(() => {});
+    }
+    await db
+      .prepare(
+        `UPDATE leads
+         SET status = CASE WHEN status = 'won' THEN status ELSE 'do_not_contact' END,
+             unsubscribe_source = CASE WHEN unsubscribe_source = '' THEN 'brevo_hard_bounce' ELSE unsubscribe_source END,
+             unsubscribe_reason = CASE WHEN unsubscribe_reason = '' THEN ? ELSE unsubscribe_reason END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .bind(reasonText, leadId)
+      .run()
+      .catch(() => {});
   }
+}
+
+async function retireStaleNonResponders(db: D1Database, opts: { minDays?: number } = {}): Promise<{ retired: number }> {
+  const minDays = Math.max(7, Math.min(90, Math.round(Number(opts.minDays ?? 14))));
+  const res = await db
+    .prepare(
+      `UPDATE leads
+       SET status = 'archived',
+           updated_at = datetime('now')
+       WHERE status = 'sent'
+         AND COALESCE(outreach_count, 0) >= 2
+         AND replied_at IS NULL
+         AND sent_at IS NOT NULL
+         AND sent_at <= datetime('now', ?)`
+    )
+    .bind(`-${minDays} days`)
+    .run();
+  return { retired: Number(res.meta?.changes ?? 0) };
 }
 
 async function ingestBrevoEvents(
@@ -6161,6 +6444,705 @@ app.post('/api/leads/:id/convert', async (c) => {
     .bind(clientId, id)
     .run();
   return c.json({ ok: true, client_id: clientId });
+});
+
+// === Automation Health & Execution Telemetry (/automations) ===
+async function recordAutomationRun(
+  db: D1Database,
+  opts: {
+    serviceKey: string;
+    name?: string;
+    runtime?: string;
+    category?: string;
+    schedule?: string;
+    expectedIntervalMin?: number;
+    status: 'success' | 'error' | 'skipped';
+    durationMs: number;
+    triggerType?: 'cron' | 'manual' | 'webhook' | 'email';
+    summary?: string;
+    errorMessage?: string;
+    details?: Record<string, unknown>;
+  }
+): Promise<void> {
+  const key = opts.serviceKey.trim();
+  if (!key) return;
+  const isErr = opts.status === 'error';
+  const isOk = opts.status === 'success';
+  const summary = String(opts.summary || '').slice(0, 500);
+  const errMsg = String(opts.errorMessage || '').slice(0, 800);
+  const detailsJson = JSON.stringify(opts.details || {}).slice(0, 4000);
+  const dur = Math.max(0, Math.round(opts.durationMs || 0));
+
+  try {
+    await db
+      .prepare(
+        `INSERT INTO automation_services (
+           service_key, name, runtime, category, schedule, expected_interval_min,
+           status, last_run_at, last_success_at, last_duration_ms, last_summary, last_error,
+           consecutive_failures, total_runs, total_failures, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), CASE WHEN ? THEN datetime('now') ELSE '' END, ?, ?, ?, CASE WHEN ? THEN 1 ELSE 0 END, 1, CASE WHEN ? THEN 1 ELSE 0 END, datetime('now'))
+         ON CONFLICT(service_key) DO UPDATE SET
+           status = CASE WHEN ? THEN 'failing' ELSE 'healthy' END,
+           last_run_at = datetime('now'),
+           last_success_at = CASE WHEN ? THEN datetime('now') ELSE automation_services.last_success_at END,
+           last_duration_ms = ?,
+           last_summary = CASE WHEN ? != '' THEN ? ELSE automation_services.last_summary END,
+           last_error = CASE WHEN ? THEN ? ELSE '' END,
+           consecutive_failures = CASE WHEN ? THEN automation_services.consecutive_failures + 1 ELSE 0 END,
+           total_runs = automation_services.total_runs + 1,
+           total_failures = automation_services.total_failures + (CASE WHEN ? THEN 1 ELSE 0 END),
+           updated_at = datetime('now')`
+      )
+      .bind(
+        key,
+        opts.name || key,
+        opts.runtime || 'cloudflare_worker',
+        opts.category || 'operations',
+        opts.schedule || '',
+        opts.expectedIntervalMin || 60,
+        isErr ? 'failing' : 'healthy',
+        isOk ? 1 : 0,
+        dur,
+        summary,
+        errMsg,
+        isErr ? 1 : 0,
+        isErr ? 1 : 0,
+        isErr ? 1 : 0,
+        isOk ? 1 : 0,
+        dur,
+        summary,
+        summary,
+        isErr ? 1 : 0,
+        errMsg,
+        isErr ? 1 : 0,
+        isErr ? 1 : 0
+      )
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO automation_runs (service_key, status, duration_ms, trigger_type, summary, error_message, details_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(key, opts.status, dur, opts.triggerType || 'cron', summary, errMsg, detailsJson)
+      .run();
+
+    // Keep table lean: prune runs older than 14 days
+    await db.prepare("DELETE FROM automation_runs WHERE created_at < datetime('now', '-14 days')").run();
+  } catch (e) {
+    console.error(JSON.stringify({ event: 'automation_telemetry_error', serviceKey: key, error: String(e) }));
+  }
+}
+
+async function runTrackedAutomation(
+  env: AppEnv,
+  serviceKey: string,
+  triggerType: 'cron' | 'manual',
+  fn: () => Promise<{ summary: string; details?: Record<string, unknown> }>
+): Promise<{ ok: boolean; durationMs: number; summary?: string; error?: string; details?: Record<string, unknown> }> {
+  const t0 = Date.now();
+  try {
+    const res = await fn();
+    const durationMs = Date.now() - t0;
+    await recordAutomationRun(env.DB, {
+      serviceKey,
+      status: 'success',
+      durationMs,
+      triggerType,
+      summary: res.summary,
+      details: res.details,
+    });
+    return { ok: true, durationMs, summary: res.summary, details: res.details };
+  } catch (err) {
+    const durationMs = Date.now() - t0;
+    const error = String(err);
+    await recordAutomationRun(env.DB, {
+      serviceKey,
+      status: 'error',
+      durationMs,
+      triggerType,
+      errorMessage: error,
+    });
+    return { ok: false, durationMs, error };
+  }
+}
+
+async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType: 'cron' | 'manual') {
+  if (key === 'cf-brevo-sync') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await syncBrevoEventsFromApi(env, { days: 3, maxEvents: 200 });
+      return { summary: `Scanned ${r.fetched} events (${r.matchedEvents} matched, ${r.leadsUpdated} leads updated)`, details: r as unknown as Record<string, unknown> };
+    });
+  }
+  if (key === 'cf-outreach-send') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await runAutoSendBatch(env, { maxToSend: 2 });
+      const msg = r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${r.sentNow} outreach emails (${r.sentTodayAfter}/${r.dailyCap} today)`;
+      return { summary: msg, details: r as unknown as Record<string, unknown> };
+    });
+  }
+  if (key === 'cf-spam-send') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await runSpamBuyerAutoSendBatch(env, { maxToSend: 1 });
+      const msg = r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${r.sentNow} spam-buyer offers (${r.sentTodayAfter}/${r.dailyCap} today)`;
+      return { summary: msg, details: r as unknown as Record<string, unknown> };
+    });
+  }
+  if (key === 'cf-passthrough-reconcile') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await reconcilePassThroughCharges(env.DB, { autoInvoice: true, minDate: '2026-09-01' });
+      return { summary: `Scanned ${r.scanned} txs (${r.invoicedItems} invoiced, ${r.createdInvoices} new invoices)`, details: r as unknown as Record<string, unknown> };
+    });
+  }
+  if (key === 'cf-recurring-invoices') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await generateRecurringDraftInvoices(env.DB);
+      return { summary: `Generated ${r.created} recurring draft invoices`, details: r as unknown as Record<string, unknown> };
+    });
+  }
+  if (key === 'cf-day5-followup') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await runAutoFollowUpBatch(env, { maxToSend: 5, minDays: 5 });
+      const sent = 'sentNow' in r ? Number(r.sentNow || 0) : 0;
+      const msg = 'skipped' in r && r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${sent} Day-5 follow-ups`;
+      return { summary: msg, details: r as unknown as Record<string, unknown> };
+    });
+  }
+  if (key === 'cf-retire-cold-leads') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await retireStaleNonResponders(env.DB, { minDays: 14 });
+      return { summary: `Archived ${r.retired} cold non-responder leads`, details: r as unknown as Record<string, unknown> };
+    });
+  }
+  if (key === 'cf-payment-audit') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const data = await computeVaultPaymentHealth(env.DB, 62, Date.now());
+      const needsAlert = Boolean(data.needs_attention);
+      let slackPosted = false;
+      if (needsAlert && env.SLACK_WEBHOOK_URL?.trim()) {
+        const lines: string[] = [
+          `:credit_card: *BDG Weekly Registrar & Hosting Payment Alert* (\`${data.healthy_count}/${data.total_monitored}\` healthy, threshold \`<=62d\`)`,
+        ];
+        for (const a of data.accounts) {
+          if (a.status === 'ok') continue;
+          lines.push(`• *${a.client_name}* — \`${a.account_label}\` (\`${a.username}\`): \`${a.status}\`${a.furthest_expiry ? ` (exp ${a.furthest_expiry})` : ''}`);
+        }
+        lines.push(`Review in Cakeboot Vault: https://cakeboot.bootstrapdigitalgroup.com/vault`);
+        const sRes = await fetch(env.SLACK_WEBHOOK_URL.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: lines.join('\n') }),
+        });
+        slackPosted = sRes.ok;
+      }
+      return {
+        summary: `${data.healthy_count}/${data.total_monitored} monitored accounts healthy (${data.warning_count} warning, ${data.critical_count} critical)${slackPosted ? ' — Slack alerted' : ''}`,
+        details: {
+          healthy: data.healthy_count,
+          total: data.total_monitored,
+          warning: data.warning_count,
+          critical: data.critical_count,
+          unverified: data.unverified_count,
+          slack_posted: slackPosted,
+        },
+      };
+    });
+  }
+  if (key === 'cf-sites-health') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const { results } = await env.DB.prepare('SELECT id, domain FROM sites ORDER BY domain ASC').all<{ id: number; domain: string }>();
+      const sites = results || [];
+      let up = 0;
+      let down = 0;
+      await Promise.all(
+        sites.map(async (s) => {
+          const dom = String(s.domain || '').trim();
+          if (!dom) return;
+          let status: 'up' | 'down' = 'down';
+          for (const url of [`https://${dom}/`, `https://www.${dom}/`, `http://${dom}/`]) {
+            try {
+              const res = await fetch(url, {
+                method: 'GET',
+                redirect: 'follow',
+                headers: { 'User-Agent': 'BDG-Hub-Monitor/2.0' },
+                signal: AbortSignal.timeout(8000),
+              });
+              if ((res.status >= 200 && res.status < 400) || res.status === 401 || res.status === 403) {
+                status = 'up';
+                break;
+              }
+            } catch {
+              continue;
+            }
+          }
+          if (status === 'up') up++;
+          else down++;
+          await env.DB.prepare("UPDATE sites SET uptime_status = ?, last_checked_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+            .bind(status, s.id)
+            .run();
+        })
+      );
+      return {
+        summary: `Checked ${sites.length} sites (${up} up, ${down} down)`,
+        details: { checked: sites.length, up, down },
+      };
+    });
+  }
+  if (key === 'cf-watchdog') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const { results } = await env.DB.prepare(
+        "SELECT * FROM automation_services WHERE enabled = 1 AND service_key != 'cf-watchdog'"
+      ).all<Record<string, unknown>>();
+      const nowMs = Date.now();
+      const autoFixed: string[] = [];
+      const stillFailing: Array<{ key: string; name: string; issue: string }> = [];
+
+      for (const s of results || []) {
+        const svcKey = String(s.service_key || '');
+        const svcName = String(s.name || svcKey);
+        const status = String(s.status || 'unknown');
+        const lastRun = String(s.last_run_at || '');
+        const expMin = Number(s.expected_interval_min || 60);
+        let ageMin: number | null = null;
+        if (lastRun) {
+          const parsed = Date.parse(lastRun.replace(' ', 'T') + (lastRun.endsWith('Z') ? '' : 'Z'));
+          if (!Number.isNaN(parsed)) ageMin = Math.max(0, Math.round((nowMs - parsed) / 60000));
+        }
+        const isStale = ageMin !== null && ageMin > expMin * 1.5;
+        const isFailing = status === 'failing';
+        if (!isFailing && !isStale) continue;
+
+        const issueDesc = isFailing
+          ? `Failing (${Number(s.consecutive_failures || 1)}x): ${String(s.last_error || 'Error')}`
+          : `Stale (${ageMin}m since last run, expected <= ${Math.round(expMin * 1.5)}m)`;
+
+        // Auto first-pass fix: retry Cloudflare Worker tasks once
+        if (svcKey.startsWith('cf-') && svcKey !== 'cf-inbound-email-push') {
+          const retryRes = await executeCloudflareAutomation(svcKey, env, 'cron');
+          if (retryRes && retryRes.ok) {
+            autoFixed.push(`${svcKey} (${retryRes.summary || 'recovered'})`);
+            continue;
+          }
+          stillFailing.push({
+            key: svcKey,
+            name: svcName,
+            issue: retryRes?.error ? `Auto-retry failed: ${retryRes.error}` : issueDesc,
+          });
+        } else {
+          stillFailing.push({ key: svcKey, name: svcName, issue: issueDesc });
+        }
+      }
+
+      let slackAlerted = false;
+      if (stillFailing.length > 0 && env.SLACK_WEBHOOK_URL?.trim()) {
+        // 6-hour cooldown check via audit_logs
+        const recentAlert = await env.DB.prepare(
+          "SELECT id FROM audit_logs WHERE action = 'watchdog.slack_alert' AND created_at >= datetime('now', '-6 hours') LIMIT 1"
+        ).first();
+        if (!recentAlert || triggerType === 'manual') {
+          const lines = [
+            `:rotating_light: *BDG Automation Watchdog — ${stillFailing.length} service(s) need attention*`,
+            ...stillFailing.map((x) => `• *${x.name}* (\`${x.key}\`): ${x.issue}`),
+            ...(autoFixed.length ? [`\n:white_check_mark: Auto-fixed on 1st retry: ${autoFixed.join(', ')}`] : []),
+            `Inspect: https://cakeboot.bootstrapdigitalgroup.com/automations`,
+          ];
+          const sRes = await fetch(env.SLACK_WEBHOOK_URL.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: lines.join('\n') }),
+          });
+          slackAlerted = sRes.ok;
+          if (slackAlerted) {
+            await logAudit(env.DB, new Request('https://internal/cron'), env, {
+              actor: 'cron',
+              role: 'system',
+              action: 'watchdog.slack_alert',
+              target: stillFailing.map((x) => x.key).join(','),
+              details: `${stillFailing.length} failing/stale`,
+            });
+          }
+        }
+      }
+
+      return {
+        summary: `Checked ${(results || []).length} services: ${autoFixed.length} auto-fixed, ${stillFailing.length} still needing attention${slackAlerted ? ' (Slack alerted)' : ''}`,
+        details: { checked: (results || []).length, auto_fixed: autoFixed, still_failing: stillFailing, slack_alerted: slackAlerted },
+      };
+    });
+  }
+  if (key === 'cf-monthly-digest') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const year = new Date().toISOString().slice(0, 4);
+      const [fin, inv, unbilled, leads] = await Promise.all([
+        env.DB.prepare(
+          "SELECT ROUND(COALESCE(SUM(CASE WHEN type='revenue' THEN amount ELSE 0 END),0),2) as rev, ROUND(COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0),2) as exp FROM transactions WHERE tx_date LIKE ?"
+        )
+          .bind(`${year}-%`)
+          .first<{ rev: number; exp: number }>(),
+        env.DB.prepare(
+          "SELECT COUNT(*) as open_cnt, ROUND(COALESCE(SUM(payable_amount),0),2) as open_amt FROM invoices WHERE is_deleted=0 AND status IN ('unpaid','closed','invoiced')"
+        ).first<{ open_cnt: number; open_amt: number }>(),
+        env.DB.prepare(
+          'SELECT COUNT(*) as cnt FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL'
+        ).first<{ cnt: number }>(),
+        env.DB.prepare(
+          "SELECT SUM(CASE WHEN status='replied' THEN 1 ELSE 0 END) as replied, SUM(CASE WHEN status='won' THEN 1 ELSE 0 END) as won, SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as qualified FROM leads"
+        ).first<{ replied: number; won: number; qualified: number }>(),
+      ]);
+      const rev = Number(fin?.rev || 0);
+      const exp = Number(fin?.exp || 0);
+      const net = Number((rev - exp).toFixed(2));
+      const openCnt = Number(inv?.open_cnt || 0);
+      const openAmt = Number(inv?.open_amt || 0);
+      const unbilledCnt = Number(unbilled?.cnt || 0);
+      const msg = [
+        `:bar_chart: *BDG Monthly Executive Digest (${year} YTD)*`,
+        `• *Revenue:* $${rev.toLocaleString()} | *Expenses:* $${exp.toLocaleString()} | *Net:* $${net.toLocaleString()}`,
+        `• *Open Invoices:* ${openCnt} ($${openAmt.toLocaleString()}) | *Unbilled Pass-Throughs:* ${unbilledCnt}`,
+        `• *Leads:* ${leads?.qualified || 0} qualified · ${leads?.replied || 0} replied · ${leads?.won || 0} won`,
+        `Open Hub: https://cakeboot.bootstrapdigitalgroup.com/overview`,
+      ].join('\n');
+
+      let slackPosted = false;
+      // Only post financial digest to dedicated private webhook (never #general)
+      if (env.SLACK_FINANCE_WEBHOOK_URL?.trim()) {
+        const sRes = await fetch(env.SLACK_FINANCE_WEBHOOK_URL.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: msg }),
+        });
+        slackPosted = sRes.ok;
+      }
+      return {
+        summary: `YTD Rev $${rev} | Exp $${exp} | Net $${net} | Open ${openCnt}${slackPosted ? ' (posted to private Slack)' : ' (set SLACK_FINANCE_WEBHOOK_URL for private Slack)'}`,
+        details: { year, revenue: rev, expenses: exp, net, open_invoices: openCnt, open_amount: openAmt, unbilled_passthroughs: unbilledCnt, slack_posted: slackPosted },
+      };
+    });
+  }
+  return null;
+}
+
+app.post('/api/webhooks/inbound-email', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const t0 = Date.now();
+  const b = await c.req.json<Record<string, unknown>>();
+  const from = String(b.from || '').trim().toLowerCase();
+  const subject = String(b.subject || '').trim();
+  const text = String(b.text || b.body || '').trim();
+  const snippet = (subject ? `${subject} — ` : '') + text.slice(0, 260);
+  if (!from) return c.json({ error: 'from email is required' }, 400);
+
+  const isOptOut = /\b(unsubscribe|opt[\s-]?out|remove\s+me|stop\s+emailing|do\s+not\s+contact|take\s+me\s+off)\b/i.test(text + ' ' + subject);
+  const matchedLead = await c.env.DB.prepare(
+    `SELECT id, root_domain, status FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY sent_at DESC, id DESC LIMIT 1`
+  )
+    .bind(from)
+    .first<{ id: number; root_domain: string; status: string }>();
+
+  let action = 'unmatched';
+  if (matchedLead) {
+    if (isOptOut && matchedLead.status !== 'won') {
+      await recordLeadOptOut(c.env.DB, {
+        leadId: matchedLead.id,
+        email: from,
+        rootDomain: matchedLead.root_domain,
+        source: 'reply',
+        reason: snippet.slice(0, 240) || 'Replied with opt-out request',
+      });
+      action = 'lead_opt_out';
+    } else {
+      await c.env.DB.prepare(
+        `UPDATE leads SET status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
+           replied_at = COALESCE(replied_at, datetime('now')),
+           reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END,
+           updated_at = datetime('now')
+         WHERE id = ?`
+      )
+        .bind(snippet, snippet, matchedLead.id)
+        .run();
+      action = 'lead_replied';
+    }
+  }
+
+  await recordAutomationRun(c.env.DB, {
+    serviceKey: 'cf-inbound-email-push',
+    name: 'Inbound Email Push Router',
+    runtime: 'cloudflare_email',
+    category: 'inbox',
+    schedule: 'Real-time Push',
+    expectedIntervalMin: 1440,
+    status: 'success',
+    durationMs: Date.now() - t0,
+    triggerType: 'email',
+    summary: `${action}: ${from}`,
+    details: { from, subject: subject.slice(0, 120), action, lead_id: matchedLead?.id ?? null },
+  });
+  return c.json({ ok: true, action, lead_id: matchedLead?.id ?? null });
+});
+
+app.get('/api/automations', async (c) => {
+  const filterKey = (c.req.query('service_key') || '').trim();
+  const filterStatus = (c.req.query('status') || '').trim();
+  const limit = Math.min(200, Math.max(10, Number(c.req.query('limit') || 100)));
+
+  const [svcRes, stats24Res, stats7dRes] = await Promise.all([
+    c.env.DB.prepare('SELECT * FROM automation_services ORDER BY runtime ASC, category ASC, name ASC').all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT service_key,
+              COUNT(*) as runs_24h,
+              SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) as errors_24h,
+              ROUND(AVG(duration_ms), 0) as avg_ms_24h
+       FROM automation_runs
+       WHERE created_at >= datetime('now', '-24 hours')
+       GROUP BY service_key`
+    ).all<{ service_key: string; runs_24h: number; errors_24h: number; avg_ms_24h: number }>(),
+    c.env.DB.prepare(
+      `SELECT service_key,
+              COUNT(*) as runs_7d,
+              SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) as errors_7d
+       FROM automation_runs
+       WHERE created_at >= datetime('now', '-7 days')
+       GROUP BY service_key`
+    ).all<{ service_key: string; runs_7d: number; errors_7d: number }>(),
+  ]);
+
+  let runsSql = 'SELECT r.*, s.name as service_name, s.runtime FROM automation_runs r LEFT JOIN automation_services s ON s.service_key = r.service_key WHERE 1=1';
+  const binds: unknown[] = [];
+  if (filterKey) {
+    runsSql += ' AND r.service_key = ?';
+    binds.push(filterKey);
+  }
+  if (filterStatus) {
+    runsSql += ' AND r.status = ?';
+    binds.push(filterStatus);
+  }
+  runsSql += ' ORDER BY r.id DESC LIMIT ?';
+  binds.push(limit);
+  const runsRes = await c.env.DB.prepare(runsSql).bind(...binds).all<Record<string, unknown>>();
+
+  const map24 = new Map((stats24Res.results || []).map((r) => [r.service_key, r]));
+  const map7d = new Map((stats7dRes.results || []).map((r) => [r.service_key, r]));
+  const nowMs = Date.now();
+
+  const services = (svcRes.results || []).map((s) => {
+    const key = String(s.service_key || '');
+    const st24 = map24.get(key);
+    const st7d = map7d.get(key);
+    const lastRunAt = String(s.last_run_at || '');
+    const expMin = Number(s.expected_interval_min || 60);
+    let ageMin: number | null = null;
+    if (lastRunAt) {
+      const parsed = Date.parse(lastRunAt.replace(' ', 'T') + (lastRunAt.endsWith('Z') ? '' : 'Z'));
+      if (!Number.isNaN(parsed)) ageMin = Math.max(0, Math.round((nowMs - parsed) / 60000));
+    }
+    let healthState = String(s.status || 'unknown');
+    if (healthState !== 'failing' && ageMin !== null && ageMin > expMin * 1.5) {
+      healthState = 'stale';
+    }
+    const runs24h = Number(st24?.runs_24h || 0);
+    const errors24h = Number(st24?.errors_24h || 0);
+    const runs7d = Number(st7d?.runs_7d || 0);
+    const errors7d = Number(st7d?.errors_7d || 0);
+    return {
+      ...s,
+      health_state: healthState,
+      age_min: ageMin,
+      runs_24h: runs24h,
+      errors_24h: errors24h,
+      failure_rate_24h: runs24h > 0 ? Number(((errors24h / runs24h) * 100).toFixed(1)) : 0,
+      avg_ms_24h: Number(st24?.avg_ms_24h || s.last_duration_ms || 0),
+      runs_7d: runs7d,
+      errors_7d: errors7d,
+      failure_rate_7d: runs7d > 0 ? Number(((errors7d / runs7d) * 100).toFixed(1)) : 0,
+    };
+  });
+
+  const total24h = services.reduce((acc, s) => acc + s.runs_24h, 0);
+  const errors24h = services.reduce((acc, s) => acc + s.errors_24h, 0);
+  const healthyCount = services.filter((s) => s.health_state === 'healthy').length;
+  const failingCount = services.filter((s) => s.health_state === 'failing').length;
+  const staleCount = services.filter((s) => s.health_state === 'stale').length;
+
+  return c.json({
+    kpis: {
+      totalServices: services.length,
+      healthyCount,
+      failingCount,
+      staleCount,
+      runs24h: total24h,
+      errors24h,
+      failureRate24h: total24h > 0 ? Number(((errors24h / total24h) * 100).toFixed(1)) : 0,
+    },
+    services,
+    runs: runsRes.results || [],
+    updatedAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/automations/report', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const b = await c.req.json<Record<string, unknown>>();
+  const key = String(b.service_key || '').trim();
+  if (!key) return c.json({ error: 'service_key is required' }, 400);
+  const rawStatus = String(b.status || 'success').toLowerCase();
+  const status: 'success' | 'error' | 'skipped' = rawStatus === 'error' ? 'error' : rawStatus === 'skipped' ? 'skipped' : 'success';
+  await recordAutomationRun(c.env.DB, {
+    serviceKey: key,
+    name: b.name ? String(b.name) : undefined,
+    runtime: b.runtime ? String(b.runtime) : 'bootpie_cron',
+    category: b.category ? String(b.category) : 'operations',
+    schedule: b.schedule ? String(b.schedule) : undefined,
+    expectedIntervalMin: b.expected_interval_min ? Number(b.expected_interval_min) : undefined,
+    status,
+    durationMs: Number(b.duration_ms || 0),
+    triggerType: (b.trigger_type === 'manual' || b.trigger_type === 'webhook' || b.trigger_type === 'email') ? b.trigger_type : 'cron',
+    summary: String(b.summary || ''),
+    errorMessage: String(b.error_message || ''),
+    details: (b.details && typeof b.details === 'object') ? (b.details as Record<string, unknown>) : {},
+  });
+  if (Array.isArray(b.site_updates) && b.site_updates.length > 0) {
+    const stmts = b.site_updates
+      .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object' && u.domain))
+      .slice(0, 100)
+      .map((u) => {
+        const dom = String(u.domain).trim().toLowerCase();
+        const st = u.status === 'up' ? 'up' : 'down';
+        const exp = u.ssl_expires_at ? String(u.ssl_expires_at).trim().slice(0, 20) : '';
+        return c.env.DB.prepare(
+          `UPDATE sites
+           SET uptime_status = ?,
+               ssl_expires_at = COALESCE(NULLIF(?, ''), ssl_expires_at),
+               last_checked_at = datetime('now'),
+               updated_at = datetime('now')
+           WHERE LOWER(domain) = ?`
+        ).bind(st, exp, dom);
+      });
+    if (stmts.length > 0) {
+      await c.env.DB.batch(stmts).catch(() => {});
+    }
+  }
+  return c.json({ ok: true, service_key: key, status });
+});
+
+app.post('/api/automations/:key/run', async (c) => {
+  const key = c.req.param('key');
+  const res = await executeCloudflareAutomation(key, c.env, 'manual');
+  if (!res) return c.json({ error: 'Manual trigger is only supported for Cloudflare Worker tasks' }, 400);
+  return c.json(res, res.ok ? 200 : 500);
+});
+
+app.get('/api/automations/:key/details', async (c) => {
+  const key = c.req.param('key').trim();
+  const svc = await c.env.DB.prepare('SELECT * FROM automation_services WHERE service_key = ?').bind(key).first<Record<string, unknown>>();
+  if (!svc) return c.json({ error: 'Service not found' }, 404);
+
+  const runsRes = await c.env.DB.prepare(
+    'SELECT * FROM automation_runs WHERE service_key = ? ORDER BY id DESC LIMIT 20'
+  )
+    .bind(key)
+    .all<Record<string, unknown>>();
+
+  let liveDetails: Record<string, unknown> = {};
+  if (key === 'pi-uptime-check' || key === 'cf-sites-health' || key === 'pi-sites-health' || key === 'pi-ssl-renew') {
+    const sitesRes = await c.env.DB.prepare(
+      'SELECT id, domain, uptime_status, cdn_provider, ssl_provider, ssl_expires_at, last_checked_at, is_inactive FROM sites ORDER BY is_inactive ASC, domain ASC'
+    ).all<Record<string, unknown>>();
+    const sites = sitesRes.results || [];
+    liveDetails = {
+      kind: 'sites',
+      total: sites.length,
+      up: sites.filter((s) => s.uptime_status === 'up').length,
+      down: sites.filter((s) => s.uptime_status === 'down').length,
+      sites,
+    };
+  } else if (key === 'cf-payment-audit') {
+    const ph = await computeVaultPaymentHealth(c.env.DB, 62, Date.now());
+    liveDetails = {
+      kind: 'payment_accounts',
+      warn_days: ph.warn_days_threshold,
+      healthy: ph.healthy_count,
+      warning: ph.warning_count,
+      critical: ph.critical_count,
+      accounts: ph.accounts,
+    };
+  } else if (key === 'cf-brevo-sync' || key === 'cf-outreach-send' || key === 'cf-day5-followup' || key === 'cf-retire-cold-leads') {
+    const [cs, counts, dncCnt] = await Promise.all([
+      getCompanySettings(c.env.DB, c.env),
+      c.env.DB.prepare(
+        `SELECT
+           COUNT(*) as total,
+           SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as qualified,
+           SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) as sent,
+           SUM(CASE WHEN COALESCE(outreach_count,0)>=2 THEN 1 ELSE 0 END) as followups,
+           SUM(CASE WHEN status='replied' THEN 1 ELSE 0 END) as replied,
+           SUM(CASE WHEN status='archived' THEN 1 ELSE 0 END) as archived,
+           SUM(CASE WHEN status='do_not_contact' THEN 1 ELSE 0 END) as dnc,
+           SUM(CASE WHEN brevo_status IN ('hard_bounce','invalid') THEN 1 ELSE 0 END) as hard_bounced
+         FROM leads`
+      ).first<Record<string, unknown>>(),
+      c.env.DB.prepare('SELECT COUNT(*) as cnt FROM lead_do_not_contact').first<{ cnt: number }>(),
+    ]);
+    liveDetails = {
+      kind: 'leads_pipeline',
+      settings: {
+        auto_send_enabled: cs.outreach_auto_send_enabled,
+        daily_cap: cs.outreach_auto_send_daily_cap,
+        campaign: cs.outreach_auto_send_campaign,
+      },
+      counts: { ...(counts || {}), dnc_registry: dncCnt?.cnt ?? 0 },
+    };
+  } else if (key === 'cf-spam-send') {
+    const [cs, sp] = await Promise.all([
+      getCompanySettings(c.env.DB, c.env),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) as total,
+                SUM(CASE WHEN status='new' THEN 1 ELSE 0 END) as new_cnt,
+                SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) as sent_cnt,
+                SUM(CASE WHEN status='replied' THEN 1 ELSE 0 END) as replied_cnt,
+                SUM(CASE WHEN status='do_not_contact' THEN 1 ELSE 0 END) as dnc_cnt
+         FROM spam_prospects`
+      ).first<Record<string, unknown>>(),
+    ]);
+    liveDetails = {
+      kind: 'spam_pipeline',
+      settings: { enabled: cs.spam_auto_send_enabled, daily_cap: cs.spam_auto_send_daily_cap },
+      counts: sp || {},
+    };
+  } else if (key === 'cf-passthrough-reconcile' || key === 'cf-recurring-invoices') {
+    const [unbilled, openInv] = await Promise.all([
+      c.env.DB.prepare("SELECT COUNT(*) as cnt FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL").first<{ cnt: number }>(),
+      c.env.DB.prepare("SELECT COUNT(*) as cnt FROM invoices WHERE is_deleted=0 AND status IN ('unpaid','closed','invoiced')").first<{ cnt: number }>(),
+    ]);
+    liveDetails = {
+      kind: 'billing_summary',
+      unbilled_passthroughs: unbilled?.cnt ?? 0,
+      open_invoices: openInv?.cnt ?? 0,
+    };
+  }
+
+  return c.json({ ok: true, service: svc, runs: runsRes.results || [], liveDetails });
+});
+
+app.patch('/api/automations/:key', async (c) => {
+  const key = c.req.param('key').trim();
+  const b = await c.req.json<Record<string, unknown>>();
+  const expMin = b.expected_interval_min !== undefined ? Math.max(1, Math.min(43200, Math.round(Number(b.expected_interval_min)))) : null;
+  const schedule = b.schedule !== undefined ? String(b.schedule).trim().slice(0, 80) : null;
+  const enabled = b.enabled !== undefined ? (b.enabled ? 1 : 0) : null;
+
+  await c.env.DB.prepare(
+    `UPDATE automation_services SET
+       expected_interval_min = COALESCE(?, expected_interval_min),
+       schedule = COALESCE(NULLIF(?, ''), schedule),
+       enabled = COALESCE(?, enabled),
+       updated_at = datetime('now')
+     WHERE service_key = ?`
+  )
+    .bind(expMin, schedule, enabled, key)
+    .run();
+
+  const updated = await c.env.DB.prepare('SELECT * FROM automation_services WHERE service_key = ?').bind(key).first();
+  return c.json({ ok: true, service: updated });
 });
 
 // === Living Ecosystem Map (Auto-Updated Architecture & Autonomy Score) ===
@@ -7790,7 +8772,8 @@ app.get('/api/settings', async (c) => {
     settings,
     runtime: {
       stagingMode: c.env.STAGING_MODE === 'true',
-      hasBrevoKey: Boolean(c.env.BREVO_API_KEY),
+      hasBrevoKey: settings.has_brevo_api_key,
+      hasBraveKey: settings.has_brave_api_key,
       hasApiToken: Boolean(c.env.API_TOKEN),
       hasAdminPassword: Boolean(c.env.ADMIN_PASSWORD),
       adminTotpEnabled: settings.admin_totp_enabled,
@@ -7800,12 +8783,27 @@ app.get('/api/settings', async (c) => {
 });
 
 app.patch('/api/settings', async (c) => {
-  const b = await c.req.json<Partial<CompanySettings>>();
+  const b = await c.req.json<Record<string, unknown>>();
   const companyName = b.company_name !== undefined ? String(b.company_name).trim() : null;
   if (companyName !== null && !companyName) {
     return c.json({ error: 'Company name cannot be empty' }, 400);
   }
   const ttlDays = b.session_ttl_days !== undefined ? Math.max(1, Math.min(30, Math.round(Number(b.session_ttl_days)))) : null;
+  const braveKeyRaw = b.brave_api_key !== undefined ? String(b.brave_api_key).trim() : '';
+  const clearBraveKey = Boolean(b.clear_brave_api_key);
+  const braveKeyEnc = clearBraveKey ? '' : braveKeyRaw ? await encryptVaultText(braveKeyRaw, c.env) : null;
+  const braveKeyHint = clearBraveKey ? '' : braveKeyRaw ? maskApiKeyHint(braveKeyRaw) : null;
+  const braveQuota = b.brave_monthly_quota !== undefined ? Math.max(0, Math.min(1000000, Math.round(Number(b.brave_monthly_quota)))) : null;
+
+  const brevoKeyRaw = b.brevo_api_key !== undefined ? String(b.brevo_api_key).trim() : '';
+  const clearBrevoKey = Boolean(b.clear_brevo_api_key);
+  const brevoKeyEnc = clearBrevoKey ? '' : brevoKeyRaw ? await encryptVaultText(brevoKeyRaw, c.env) : null;
+  const brevoKeyHint = clearBrevoKey ? '' : brevoKeyRaw ? maskApiKeyHint(brevoKeyRaw) : null;
+
+  const brevoWebhookRaw = b.brevo_webhook_secret !== undefined ? String(b.brevo_webhook_secret).trim() : '';
+  const clearBrevoWebhook = Boolean(b.clear_brevo_webhook_secret);
+  const brevoWebhookEnc = clearBrevoWebhook ? '' : brevoWebhookRaw ? await encryptVaultText(brevoWebhookRaw, c.env) : null;
+
   await c.env.DB.prepare(
     `UPDATE company_settings SET
       company_name = COALESCE(NULLIF(?, ''), company_name),
@@ -7830,6 +8828,16 @@ app.patch('/api/settings', async (c) => {
       admin_display_name = COALESCE(NULLIF(?, ''), admin_display_name),
       admin_avatar_url = COALESCE(?, admin_avatar_url),
       session_ttl_days = COALESCE(?, session_ttl_days),
+      brave_enabled = COALESCE(?, brave_enabled),
+      brave_monthly_quota = COALESCE(?, brave_monthly_quota),
+      brave_api_key_enc = COALESCE(?, brave_api_key_enc),
+      brave_api_key_hint = COALESCE(?, brave_api_key_hint),
+      brevo_enabled = COALESCE(?, brevo_enabled),
+      brevo_sender_name = COALESCE(?, brevo_sender_name),
+      brevo_sender_email = COALESCE(?, brevo_sender_email),
+      brevo_api_key_enc = COALESCE(?, brevo_api_key_enc),
+      brevo_api_key_hint = COALESCE(?, brevo_api_key_hint),
+      brevo_webhook_secret_enc = COALESCE(?, brevo_webhook_secret_enc),
       updated_at = datetime('now')
      WHERE id = 1`
   )
@@ -7855,7 +8863,17 @@ app.patch('/api/settings', async (c) => {
       b.outreach_auto_send_campaign !== undefined ? String(b.outreach_auto_send_campaign).trim() : null,
       b.admin_display_name !== undefined ? String(b.admin_display_name).trim() : null,
       b.admin_avatar_url !== undefined ? sanitizeHttpUrl(b.admin_avatar_url) : null,
-      ttlDays
+      ttlDays,
+      b.brave_enabled !== undefined ? (b.brave_enabled ? 1 : 0) : null,
+      braveQuota,
+      braveKeyEnc,
+      braveKeyHint,
+      b.brevo_enabled !== undefined ? (b.brevo_enabled ? 1 : 0) : null,
+      b.brevo_sender_name !== undefined ? String(b.brevo_sender_name).trim() : null,
+      b.brevo_sender_email !== undefined ? String(b.brevo_sender_email).trim() : null,
+      brevoKeyEnc,
+      brevoKeyHint,
+      brevoWebhookEnc
     )
     .run();
   const ctx = await resolveRequestRole(c.req.raw, c.env);
@@ -8587,25 +9605,18 @@ app.get('/api/vault', async (c) => {
   });
 });
 
-app.get('/api/vault/payment-health', async (c) => {
-  const rawWarn = Number(c.req.query('warn_days') || 62);
-  const warnDays = Number.isFinite(rawWarn) ? Math.min(365, Math.max(7, Math.floor(rawWarn))) : 62;
-  const asOfParam = (c.req.query('as_of') || '').trim();
-  let evalMs = Date.now();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(asOfParam)) {
-    const parsedMs = Date.parse(`${asOfParam}T12:00:00Z`);
-    if (Number.isFinite(parsedMs)) evalMs = parsedMs;
-  }
-
-  const rowsRes = await c.env.DB.prepare(
-    `SELECT ds.id, ds.client_id, cl.name AS client_name, cl.status AS client_status,
-            ds.domain, ds.customer_group, ds.account_label, ds.category, ds.login_url, ds.username,
-            ds.billing_monitored, ds.payment_cards_json, ds.payment_verified_at, ds.updated_at
-     FROM domain_secrets ds
-     LEFT JOIN clients cl ON cl.id = ds.client_id
-     WHERE ds.billing_monitored = 1
-     ORDER BY COALESCE(cl.name, ds.customer_group, ds.domain) ASC, ds.account_label ASC`
-  ).all<Record<string, unknown>>();
+async function computeVaultPaymentHealth(db: D1Database, warnDays = 62, evalMs = Date.now()) {
+  const rowsRes = await db
+    .prepare(
+      `SELECT ds.id, ds.client_id, cl.name AS client_name, cl.status AS client_status,
+              ds.domain, ds.customer_group, ds.account_label, ds.category, ds.login_url, ds.username,
+              ds.billing_monitored, ds.payment_cards_json, ds.payment_verified_at, ds.updated_at
+       FROM domain_secrets ds
+       LEFT JOIN clients cl ON cl.id = ds.client_id
+       WHERE ds.billing_monitored = 1
+       ORDER BY COALESCE(cl.name, ds.customer_group, ds.domain) ASC, ds.account_label ASC`
+    )
+    .all<Record<string, unknown>>();
 
   let healthyCount = 0;
   let warningCount = 0;
@@ -8644,22 +9655,31 @@ app.get('/api/vault/payment-health', async (c) => {
     };
   });
 
-  return c.json(
-    {
-      ok: true,
-      checked_at: new Date(evalMs).toISOString(),
-      warn_days_threshold: warnDays,
-      total_monitored: accounts.length,
-      healthy_count: healthyCount,
-      warning_count: warningCount,
-      critical_count: criticalCount,
-      unverified_count: unverifiedCount,
-      needs_attention: warningCount > 0 || criticalCount > 0,
-      accounts,
-    },
-    200,
-    { 'Cache-Control': 'no-store' }
-  );
+  return {
+    ok: true,
+    checked_at: new Date(evalMs).toISOString(),
+    warn_days_threshold: warnDays,
+    total_monitored: accounts.length,
+    healthy_count: healthyCount,
+    warning_count: warningCount,
+    critical_count: criticalCount,
+    unverified_count: unverifiedCount,
+    needs_attention: warningCount > 0 || criticalCount > 0,
+    accounts,
+  };
+}
+
+app.get('/api/vault/payment-health', async (c) => {
+  const rawWarn = Number(c.req.query('warn_days') || 62);
+  const warnDays = Number.isFinite(rawWarn) ? Math.min(365, Math.max(7, Math.floor(rawWarn))) : 62;
+  const asOfParam = (c.req.query('as_of') || '').trim();
+  let evalMs = Date.now();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(asOfParam)) {
+    const parsedMs = Date.parse(`${asOfParam}T12:00:00Z`);
+    if (Number.isFinite(parsedMs)) evalMs = parsedMs;
+  }
+  const data = await computeVaultPaymentHealth(c.env.DB, warnDays, evalMs);
+  return c.json(data, 200, { 'Cache-Control': 'no-store' });
 });
 
 app.post('/api/vault', async (c) => {
@@ -9037,34 +10057,37 @@ export default {
     if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) return;
     const now = new Date();
     const tasks: Promise<unknown>[] = [
-      syncBrevoEventsFromApi(env, { days: 3, maxEvents: 200 }).catch((err) => {
-        console.error(JSON.stringify({ event: 'brevo_scheduled_sync_error', error: String(err) }));
-      }),
-      runAutoSendBatch(env, { maxToSend: 2 }).catch((err) => {
-        console.error(JSON.stringify({ event: 'outreach_auto_send_error', error: String(err) }));
-      }),
-      runSpamBuyerAutoSendBatch(env, { maxToSend: 1 }).catch((err) => {
-        console.error(JSON.stringify({ event: 'spam_buyer_auto_send_error', error: String(err) }));
-      }),
+      executeCloudflareAutomation('cf-brevo-sync', env, 'cron'),
+      executeCloudflareAutomation('cf-outreach-send', env, 'cron'),
+      executeCloudflareAutomation('cf-spam-send', env, 'cron'),
     ];
-    // Run nightly billing automation (~01:00 AM PST / 09:00 UTC)
+    // Run nightly billing & lead-hygiene automation (~01:00 AM PST / 09:00 UTC)
     if (now.getUTCHours() === 9 && now.getUTCMinutes() < 15) {
       tasks.push(
-        reconcilePassThroughCharges(env.DB, { autoInvoice: true, minDate: '2026-09-01' }).catch((err) => {
-          console.error(JSON.stringify({ event: 'passthrough_reconcile_error', error: String(err) }));
-        }),
-        generateRecurringDraftInvoices(env.DB).catch((err) => {
-          console.error(JSON.stringify({ event: 'recurring_draft_invoice_error', error: String(err) }));
-        })
+        executeCloudflareAutomation('cf-passthrough-reconcile', env, 'cron'),
+        executeCloudflareAutomation('cf-recurring-invoices', env, 'cron'),
+        executeCloudflareAutomation('cf-retire-cold-leads', env, 'cron')
       );
     }
     // Run daily Day-5 follow-up outreach (~10:00 AM PST / 18:00 UTC)
     if (now.getUTCHours() === 18 && now.getUTCMinutes() < 15) {
-      tasks.push(
-        runAutoFollowUpBatch(env, { maxToSend: 5, minDays: 5 }).catch((err) => {
-          console.error(JSON.stringify({ event: 'outreach_auto_followup_error', error: String(err) }));
-        })
-      );
+      tasks.push(executeCloudflareAutomation('cf-day5-followup', env, 'cron'));
+    }
+    // Run every 6 hours: Sites HTTP Uptime Sync (~00:00, 06:00, 12:00, 18:00 UTC)
+    if (now.getUTCHours() % 6 === 0 && now.getUTCMinutes() < 15) {
+      tasks.push(executeCloudflareAutomation('cf-sites-health', env, 'cron'));
+    }
+    // Run weekly Monday ~06:15 PST (14:15 UTC): Payment Method Expiry Audit
+    if (now.getUTCDay() === 1 && now.getUTCHours() === 14 && now.getUTCMinutes() >= 15 && now.getUTCMinutes() < 30) {
+      tasks.push(executeCloudflareAutomation('cf-payment-audit', env, 'cron'));
+    }
+    // Run hourly: Automation Watchdog (auto first-pass retry + Slack alert if still failing)
+    if (now.getUTCMinutes() < 15) {
+      tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));
+    }
+    // Run monthly on the 1st at ~08:00 AM PST (16:00 UTC): Private Financial & Pipeline Digest
+    if (now.getUTCDate() === 1 && now.getUTCHours() === 16 && now.getUTCMinutes() < 15) {
+      tasks.push(executeCloudflareAutomation('cf-monthly-digest', env, 'cron'));
     }
     ctx.waitUntil(Promise.all(tasks));
   },

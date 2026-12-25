@@ -240,7 +240,11 @@ export function renderDashboardHtml(opts: {
   .eco-dept { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
   .eco-dept h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--heading-accent); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
   .eco-proc { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .eco-proc:hover { background: rgba(148,163,184,.12); }
   .eco-proc:last-child { border-bottom: none; }
+  .eco-svg-node { cursor: pointer; }
+  .eco-svg-node rect.eco-card-bg { transition: stroke-width .12s, filter .12s; }
+  .eco-svg-node:hover rect.eco-card-bg { stroke-width: 2.6; filter: brightness(1.14); }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; flex-shrink: 0; margin-top: 4px; }
   .dot-autopilot { background: #10b981; box-shadow: 0 0 6px #10b981; }
   .dot-approval { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
@@ -294,8 +298,10 @@ export function renderDashboardHtml(opts: {
       <a class="nav-btn active" href="/overview" data-tab="overview" onclick="return navTo('overview', this, event)">Overview</a>
       ${
         canViewFinance
-          ? `<a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>`
-          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Ecosystem Map — Restricted, accessible to Admin and Director"><span>Ecosystem Map</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
+          ? `<a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
+      <a class="nav-btn" href="/automations" data-tab="automations" onclick="return navTo('automations', this, event)">Automation Health</a>`
+          : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Ecosystem Map — Restricted, accessible to Admin and Director"><span>Ecosystem Map</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+      <span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Automation Health — Restricted, accessible to Admin and Director"><span>Automation Health</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
       }
     </div>
   </div>
@@ -322,7 +328,7 @@ export function renderDashboardHtml(opts: {
       <a class="nav-btn" href="/applicants" data-tab="applicants" onclick="return navTo('applicants', this, event)">Applicants</a>
       <a class="nav-btn" href="/employees" data-tab="employees" onclick="return navTo('employees', this, event)">Employee Dashboard</a>
       <a class="nav-btn" href="/team" data-tab="team" onclick="return navTo('team', this, event)">Company Team</a>
-      <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Services</a>
+      <a class="nav-btn" href="/services" data-tab="services" onclick="return navTo('services', this, event)">Company Services</a>
     </div>
   </div>
   <div class="nav-section" data-section="infra">
@@ -387,6 +393,88 @@ export function renderDashboardHtml(opts: {
         </div>`
       : ''
   }
+  <div id="auto-detail-modal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal" style="max-width:920px;width:95vw;max-height:90vh;overflow-y:auto">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px">
+        <div>
+          <h2 id="auto-mod-title" style="margin:0">Service Details</h2>
+          <div id="auto-mod-sub" style="font-size:12px;color:var(--muted);margin-top:3px"></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span id="auto-mod-badge" class="badge b-archived">--</span>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="document.getElementById('auto-detail-modal').classList.remove('open')">Close</button>
+        </div>
+      </div>
+      <div id="auto-mod-live" style="margin-bottom:16px"></div>
+      <div class="card" style="padding:14px;margin-bottom:16px;background:var(--bg)">
+        <h3 style="font-size:13px;margin-bottom:10px;color:var(--heading-accent)">Service Monitoring Settings</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr auto auto;gap:10px;align-items:end">
+          <div class="form-group" style="margin:0"><label for="auto-set-schedule">Schedule Label</label><input id="auto-set-schedule" /></div>
+          <div class="form-group" style="margin:0"><label for="auto-set-interval">Overdue Alert Threshold (min)</label><input id="auto-set-interval" type="number" min="1" max="43200" /></div>
+          <div class="form-group" style="margin:0"><label for="auto-set-enabled">Enabled</label><select id="auto-set-enabled"><option value="1">Yes</option><option value="0">No</option></select></div>
+          <button type="button" class="btn btn-sm" onclick="saveAutomationServiceSettings()">Save</button>
+        </div>
+      </div>
+      <div>
+        <h3 style="font-size:13px;margin-bottom:8px;color:var(--heading-accent)">Recent Executions (Last 20)</h3>
+        <div id="auto-mod-runs" style="max-height:240px;overflow-y:auto;font-size:12px"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="new-lead-modal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal" style="max-width:520px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <h2 style="margin:0">+ Add Lead</h2>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="document.getElementById('new-lead-modal').classList.remove('open')">Close</button>
+      </div>
+      <div class="form-group"><label for="nl-company">Company / Business Name *</label><input id="nl-company" placeholder="Acme Plumbing LLC" /></div>
+      <div class="split">
+        <div class="form-group"><label for="nl-email">Contact Email</label><input id="nl-email" type="email" placeholder="owner@acmeplumbing.com" /></div>
+        <div class="form-group"><label for="nl-domain">Website / Domain</label><input id="nl-domain" placeholder="acmeplumbing.com" /></div>
+      </div>
+      <div class="split">
+        <div class="form-group"><label for="nl-city">City</label><input id="nl-city" placeholder="San Jose" /></div>
+        <div class="form-group"><label for="nl-campaign">Campaign</label><select id="nl-campaign"><option value="bdg-local">BDG Local</option><option value="cakeboot-saas-trial">Cakeboot SaaS Trials</option></select></div>
+      </div>
+      <div class="form-group"><label for="nl-notes">Notes / Initial Message</label><textarea id="nl-notes" rows="3" placeholder="How they reached out or what they need..."></textarea></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="btn btn-ghost" onclick="document.getElementById('new-lead-modal').classList.remove('open')">Cancel</button>
+        <button type="button" class="btn" onclick="saveNewLead()">Add Lead</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="eco-detail-modal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal" style="max-width:640px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px">
+        <div>
+          <h2 id="eco-mod-title" style="margin:0">Process Details</h2>
+          <div id="eco-mod-dept" style="font-size:12px;color:var(--muted);margin-top:3px"></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span id="eco-mod-badge" class="badge b-up">Live</span>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="document.getElementById('eco-detail-modal').classList.remove('open')">Close</button>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12.5px;margin-bottom:14px">
+        <div><span style="color:var(--muted)">Autonomy Mode:</span><br><strong id="eco-mod-autonomy">—</strong></div>
+        <div><span style="color:var(--muted)">Schedule / Cadence:</span><br><strong id="eco-mod-schedule">—</strong></div>
+        <div style="grid-column:1 / -1"><span style="color:var(--muted)">Tool Stack &amp; Runtime:</span><br><strong id="eco-mod-stack">—</strong></div>
+        <div><span style="color:var(--muted)">Process Key:</span><br><code id="eco-mod-key" style="font-size:11.5px">—</code></div>
+        <div><span style="color:var(--muted)">Last Synced:</span><br><span id="eco-mod-synced" style="color:var(--text-soft)">—</span></div>
+      </div>
+      <div style="margin-bottom:16px">
+        <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;margin-bottom:6px">Architecture &amp; Operational Notes</div>
+        <div id="eco-mod-notes" style="font-size:13.5px;line-height:1.55;color:var(--text-soft);background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px"></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm btn-ghost" id="eco-mod-jump-btn">Open Related Dashboard &rarr;</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('eco-detail-modal').classList.remove('open')">Done</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast"></div>
 
   <section id="tab-overview" class="tab active">
@@ -473,7 +561,7 @@ export function renderDashboardHtml(opts: {
 
     <div id="eco-flow-wrap" class="card" style="margin-bottom:16px;overflow-x:auto;padding:16px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
-        <strong style="font-size:14px;color:#93c5fd">End-to-End Business Data &amp; Money Flows (Live Telemetry)</strong>
+        <strong style="font-size:14px;color:#93c5fd">End-to-End Business Data &amp; Money Flows (Live Telemetry) <span style="font-size:11px;font-weight:400;color:var(--muted);margin-left:6px">Click any card for full details</span></strong>
         <div style="font-size:11px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap">
           <span><span class="dot" style="background:#10b981"></span>Leads &rarr; Revenue</span>
           <span><span class="dot" style="background:#f59e0b"></span>Expenses &rarr; Pass-Throughs</span>
@@ -491,6 +579,77 @@ export function renderDashboardHtml(opts: {
       <div class="card">
         <h3 style="font-size:14px;margin-bottom:10px;color:#fbbf24">What Interrupts the Loop (Human Handoff Only)</h3>
         <div id="eco-interrupts" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-automations" class="tab">
+    <header>
+      <div>
+        <h1>Automation Health <span style="font-size:13px;font-weight:500;color:var(--muted)">· Cloudflare Workers &amp; bootpie Execution Telemetry</span></h1>
+      </div>
+      <div class="toolbar" style="margin:0">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer">
+          <input type="checkbox" id="auto-live-toggle" onchange="toggleAutoRefreshAutomations(this.checked)" />
+          Live (30s)
+        </label>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="loadAutomations()">Refresh</button>
+      </div>
+    </header>
+
+    <div class="grid-4" id="auto-kpis">
+      <div class="card"><div class="kpi-label">Healthy Services</div><div class="kpi-val green" id="auto-kpi-healthy">--</div><div class="kpi-sub" id="auto-kpi-healthy-sub">Loading...</div></div>
+      <div class="card"><div class="kpi-label">24h Executions</div><div class="kpi-val" id="auto-kpi-runs">--</div><div class="kpi-sub" id="auto-kpi-runs-sub">Across all runtimes</div></div>
+      <div class="card"><div class="kpi-label">24h Failure Rate</div><div class="kpi-val" id="auto-kpi-fail">--</div><div class="kpi-sub" id="auto-kpi-fail-sub">0 errors</div></div>
+      <div class="card"><div class="kpi-label">Attention Needed</div><div class="kpi-val" id="auto-kpi-attn">--</div><div class="kpi-sub" id="auto-kpi-attn-sub">Failing or overdue</div></div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px">
+        <strong style="font-size:14px">Service Status &amp; Schedule Health</strong>
+        <div style="font-size:11px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap">
+          <span><span class="dot" style="background:#10b981"></span>Healthy</span>
+          <span><span class="dot" style="background:#f59e0b"></span>Stale / Overdue</span>
+          <span><span class="dot" style="background:#ef4444"></span>Failing</span>
+          <span><span class="dot" style="background:#94a3b8"></span>Awaiting First Run</span>
+        </div>
+      </div>
+      <div id="auto-services-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px">
+        <strong style="font-size:14px">Execution History</strong>
+        <div class="toolbar" style="margin:0">
+          <select id="auto-filter-service" onchange="loadAutomations()">
+            <option value="">All Services</option>
+          </select>
+          <select id="auto-filter-status" onchange="loadAutomations()">
+            <option value="">All Statuses</option>
+            <option value="success">Success</option>
+            <option value="error">Error</option>
+            <option value="skipped">Skipped</option>
+          </select>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Service</th>
+              <th>Runtime</th>
+              <th>Trigger</th>
+              <th>Status</th>
+              <th>Duration</th>
+              <th>Summary / Error</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody id="auto-runs-body">
+            <tr><td colspan="8" style="color:var(--muted)">Loading executions...</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -580,6 +739,10 @@ export function renderDashboardHtml(opts: {
         <button class="btn" onclick="openTxModal()">+ Add Entry</button>
       </div>
     </header>
+    <div style="font-size:12px;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <span><strong>Tip:</strong> Use <strong>+ Add Entry</strong> to log items manually — or automate bank, credit card, receipt &amp; pass-through ingestion with <strong>Bootstrap Digital Group</strong> managed automation services.</span>
+      <a href="https://bootstrapdigitalgroup.com" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;white-space:nowrap">Learn about Auto-Ingestion &rarr;</a>
+    </div>
     <div class="grid-4" id="tx-summary-cards"></div>
     <div class="card" style="overflow-x:auto">
       <table>
@@ -890,7 +1053,7 @@ export function renderDashboardHtml(opts: {
 
   <section id="tab-services" class="tab">
     <header>
-      <h1>Service Catalog</h1>
+      <h1>Company Services</h1>
       <div class="toolbar" style="margin:0">
         <input type="search" autocomplete="off" class="search-box" id="services-search" placeholder="Search services, category..." oninput="filterTable('services-body', 'services-search')" />
         <select id="svc-cat-filter" onchange="renderServicesTable()">
@@ -927,6 +1090,7 @@ export function renderDashboardHtml(opts: {
         <select id="lead-campaign-filter" onchange="loadLeads()">
           <option value="all">All Campaigns</option>
           <option value="bdg-local">BDG Local (San Jose / South Bay)</option>
+          <option value="cakeboot-saas-trial">Cakeboot SaaS Trials</option>
           <option value="bdg-openclaw">BDG Recycled (OpenClaw)</option>
           <option value="scr-dealers">SCR Dealers (Next)</option>
         </select>
@@ -935,10 +1099,12 @@ export function renderDashboardHtml(opts: {
           <option value="all">All Statuses</option>
           <option value="new">New (No Email/Issues)</option>
           <option value="sent">Sent</option>
+          <option value="followups">Day-5 Follow-Up Sent (2+ Touches)</option>
           <option value="contacted">All Messages Sent (Incl. Replied/Won)</option>
           <option value="replied">Replied / Responded</option>
           <option value="won">Won</option>
           <option value="dismissed">Dismissed</option>
+          <option value="archived">Archived (Cold)</option>
           <option value="do_not_contact">Request No Contact (DNC)</option>
           <option value="dnc_won">No Contact / Won</option>
         </select>
@@ -952,6 +1118,7 @@ export function renderDashboardHtml(opts: {
           <option value="opened">Opened / Clicked</option>
           <option value="clicked">Clicked</option>
           <option value="responded">Responded / Replied</option>
+          <option value="followups">Day-5 Follow-Up Sent</option>
           <option value="delivered_unopened">Delivered (Unopened)</option>
           <option value="bounced">Bounced / Failed</option>
           <option value="hard_bounce">Hard Bounce Only</option>
@@ -959,8 +1126,13 @@ export function renderDashboardHtml(opts: {
         </select>
         <button class="btn btn-ghost" id="btn-sync-brevo" onclick="syncBrevoSignals()" title="Poll Brevo transactional events API now">Sync Brevo</button>
         <button class="btn btn-ghost" onclick="exportLeadsCsv()">Export CSV</button>
+        <button class="btn" onclick="openNewLeadModal()">+ Add Lead</button>
       </div>
     </header>
+    <div style="font-size:12px;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <span><strong>Tip:</strong> Use <strong>+ Add Lead</strong> manually, or wire Cakeboot directly to your website contact form to capture leads automatically — plus custom AI lead discovery &amp; management with <strong>Bootstrap Digital Group</strong> services.</span>
+      <a href="https://bootstrapdigitalgroup.com" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;white-space:nowrap">Setup Auto-Capture &rarr;</a>
+    </div>
 
     <div id="leads-queue-view">
       <div class="card" id="auto-send-bar" style="margin-bottom:12px;padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
@@ -1289,6 +1461,74 @@ export function renderDashboardHtml(opts: {
       <div class="card">
         <h3 style="font-size:15px;margin-bottom:14px;color:var(--heading-accent)">Edge Security &amp; Runtime Status</h3>
         <div id="set-runtime-status" style="font-size:13px;line-height:1.9;color:var(--text-soft)">Loading runtime diagnostics...</div>
+      </div>
+    </div>
+
+    <div class="split" style="margin-top:16px">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+          <h3 style="font-size:15px;color:var(--heading-accent)">Brave Search Integration (Lead Discovery)</h3>
+          <span id="set-brave-badge" class="badge b-archived">Checking...</span>
+        </div>
+        <div class="form-group">
+          <label for="set-brave-enabled">Status</label>
+          <select id="set-brave-enabled">
+            <option value="1">Enabled</option>
+            <option value="0">Disabled</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="set-brave-key">Brave Search API Key (leave blank to keep existing)</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="set-brave-key" type="password" autocomplete="new-password" placeholder="BSA..." />
+            <button type="button" class="btn btn-sm btn-ghost" onclick="clearIntegrationKey('brave')">Clear</button>
+          </div>
+          <div id="set-brave-hint" style="font-size:11.5px;color:var(--muted);margin-top:4px"></div>
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label for="set-brave-quota">Monthly Search Quota Cap</label>
+          <input id="set-brave-quota" type="number" min="0" max="1000000" placeholder="950" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+          <h3 style="font-size:15px;color:var(--heading-accent)">Brevo Integration (Transactional Email &amp; Events)</h3>
+          <span id="set-brevo-badge" class="badge b-archived">Checking...</span>
+        </div>
+        <div class="form-group">
+          <label for="set-brevo-enabled">Status</label>
+          <select id="set-brevo-enabled">
+            <option value="1">Enabled</option>
+            <option value="0">Disabled</option>
+          </select>
+        </div>
+        <div class="split">
+          <div class="form-group">
+            <label for="set-brevo-sender-name">Sender Display Name</label>
+            <input id="set-brevo-sender-name" placeholder="Bootstrap Digital Group" />
+          </div>
+          <div class="form-group">
+            <label for="set-brevo-sender-email">Sender Email Address</label>
+            <input id="set-brevo-sender-email" type="email" placeholder="info@bootstrapdigitalgroup.com" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="set-brevo-key">Brevo API Key (leave blank to keep existing)</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="set-brevo-key" type="password" autocomplete="new-password" placeholder="xkeysib-..." />
+            <button type="button" class="btn btn-sm btn-ghost" onclick="clearIntegrationKey('brevo')">Clear</button>
+          </div>
+          <div id="set-brevo-hint" style="font-size:11.5px;color:var(--muted);margin-top:4px"></div>
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label for="set-brevo-webhook-secret">Brevo Webhook Secret (optional, leave blank to keep existing)</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="set-brevo-webhook-secret" type="password" autocomplete="new-password" placeholder="Webhook bearer/secret" />
+            <button type="button" class="btn btn-sm btn-ghost" onclick="clearIntegrationKey('brevo_webhook')">Clear</button>
+          </div>
+          <div id="set-brevo-webhook-hint" style="font-size:11.5px;color:var(--muted);margin-top:4px"></div>
+        </div>
       </div>
     </div>
 
@@ -2522,14 +2762,14 @@ let DEFAULT_INVOICE_NOTE = ${JSON.stringify(opts.defaultInvoiceNote || '').repla
 const IS_ADMIN = ${isAdmin ? 'true' : 'false'};
 const VALID_TABS = {
   overview: 'Overview',
-  ...(CAN_VIEW_FINANCE ? { ecosystem: 'Ecosystem Map', monetize: 'Lead Monetization', invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
+  ...(CAN_VIEW_FINANCE ? { ecosystem: 'Ecosystem Map', automations: 'Automation Health', monetize: 'Lead Monetization', invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
   leads: 'Leads & Outreach',
   clients: 'Projects & Clients',
   inquiries: 'Inquiries',
   applicants: 'Applicants',
   employees: 'Employee Dashboard',
   team: 'Company Team',
-  services: 'Services',
+  services: 'Company Services',
   sites: 'Sites & SSL Registry',
   ...(CAN_VIEW_VAULT ? { vault: 'Secret Vault' } : {}),
   ...(IS_ADMIN ? { settings: 'Company Settings' } : {}),
@@ -2649,8 +2889,8 @@ function showTab(name, btn, pushUrl = false) {
     toast('Access restricted: Company Settings require Admin role.', false);
     name = 'overview';
   }
-  if (!CAN_VIEW_FINANCE && (name === 'ecosystem' || name === 'monetize' || name === 'invoices' || name === 'ledger')) {
-    toast('Access restricted: Ecosystem Map, Lead Monetization, Invoices & Financial Ledger require Director or Admin role.', false);
+  if (!CAN_VIEW_FINANCE && (name === 'ecosystem' || name === 'automations' || name === 'monetize' || name === 'invoices' || name === 'ledger')) {
+    toast('Access restricted: Ecosystem Map, Automation Health, Lead Monetization, Invoices & Financial Ledger require Director or Admin role.', false);
     name = 'overview';
   }
   if (!VALID_TABS[name]) name = 'overview';
@@ -2682,6 +2922,7 @@ function showTab(name, btn, pushUrl = false) {
   }
   if (name === 'overview') loadDashboard();
   if (name === 'ecosystem') loadEcosystem();
+  if (name === 'automations') loadAutomations();
   if (name === 'invoices') loadInvoices();
   if (name === 'ledger') loadTransactions();
   if (name === 'clients') loadClients();
@@ -4876,7 +5117,7 @@ function renderLeadsTable() {
       '<td><strong>' + (l.revenue_score || 0) + '</strong>/100</td>' +
       '<td><div style="display:flex;gap:4px;flex-wrap:wrap">' + (chips.join('') || '<span class="badge b-closed">Clean</span>') + '</div>' +
       (detailTxt ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">' + detailTxt + '</div>' : '') + '</td>' +
-      '<td>' + contactHtml + (Number(l.outreach_count || 0) > 0 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px;">' + Number(l.outreach_count) + ' attempt' + (Number(l.outreach_count) === 1 ? '' : 's') + ' sent</div>' : '') + '</td>' +
+      '<td>' + contactHtml + (Number(l.outreach_count || 0) > 0 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px;">' + Number(l.outreach_count) + ' attempt' + (Number(l.outreach_count) === 1 ? '' : 's') + ' sent' + (Number(l.outreach_count) >= 2 ? ' <span class="badge b-sent" style="margin-left:4px">Day-5 Follow-Up</span>' : '') + '</div>' : '') + '</td>' +
       '<td><div><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' || l.status === 'replied' ? 'paid' : l.status === 'do_not_contact' ? 'unpaid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(fmtLabel(l.status)) + '</span></div>' +
       (l.brevo_status || l.sent_at ? '<div style="margin-top:5px">' + renderBrevoSignalHtml(l, false) + '</div>' : '') +
       (l.bounce_reason && (l.brevo_status === 'hard_bounce' || l.brevo_status === 'soft_bounce' || l.brevo_status === 'invalid' || l.brevo_status === 'blocked' || l.brevo_status === 'error') ? '<div style="font-size:10.5px;color:var(--red);margin-top:2px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(l.bounce_reason) + '">' + esc(l.bounce_reason) + '</div>' : '') +
@@ -6092,6 +6333,273 @@ async function submitSendSpamBuyerOffer() {
   }
 }
 
+function openNewLeadModal() {
+  ['nl-company', 'nl-email', 'nl-domain', 'nl-city', 'nl-notes'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  document.getElementById('new-lead-modal').classList.add('open');
+  setTimeout(() => document.getElementById('nl-company')?.focus(), 40);
+}
+
+async function saveNewLead() {
+  const company_name = document.getElementById('nl-company').value.trim();
+  const contact_email = document.getElementById('nl-email').value.trim();
+  const root_domain = document.getElementById('nl-domain').value.trim();
+  const city = document.getElementById('nl-city').value.trim();
+  const campaign = document.getElementById('nl-campaign').value;
+  const notes = document.getElementById('nl-notes').value.trim();
+  if (!company_name && !contact_email && !root_domain) { toast('Enter a company name, email, or domain', false); return; }
+  const res = await fetch('/api/leads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ company_name, contact_email, root_domain, city, campaign, notes }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    document.getElementById('new-lead-modal').classList.remove('open');
+    toast('Lead added!');
+    loadLeads();
+  } else {
+    toast(d.error || 'Failed to add lead', false);
+  }
+}
+
+let activeAutoDetailKey = '';
+
+async function openAutomationDetail(key) {
+  activeAutoDetailKey = key;
+  document.getElementById('auto-mod-title').textContent = 'Loading ' + key + '...';
+  document.getElementById('auto-mod-sub').textContent = '';
+  document.getElementById('auto-mod-live').innerHTML = '<div style="color:var(--muted);font-size:12px">Loading live telemetry...</div>';
+  document.getElementById('auto-mod-runs').innerHTML = '';
+  document.getElementById('auto-detail-modal').classList.add('open');
+
+  const d = await fetch('/api/automations/' + encodeURIComponent(key) + '/details').then(r => r.json());
+  if (!d.ok) { toast(d.error || 'Failed to load details', false); return; }
+  const s = d.service || {};
+  const live = d.liveDetails || {};
+  const runs = d.runs || [];
+
+  document.getElementById('auto-mod-title').textContent = s.name || key;
+  document.getElementById('auto-mod-sub').textContent = (s.runtime || '') + ' · key: ' + key + ' · total runs: ' + (s.total_runs || 0) + ' (' + (s.total_failures || 0) + ' failed)';
+  const b = document.getElementById('auto-mod-badge');
+  b.textContent = s.status || 'unknown';
+  b.className = 'badge ' + (s.status === 'healthy' ? 'b-up' : s.status === 'failing' ? 'b-down' : 'b-archived');
+
+  document.getElementById('auto-set-schedule').value = s.schedule || '';
+  document.getElementById('auto-set-interval').value = s.expected_interval_min || 60;
+  document.getElementById('auto-set-enabled').value = String(s.enabled ?? 1);
+
+  let liveHtml = '';
+  if (live.kind === 'sites') {
+    const rows = (live.sites || []).map(x => {
+      const stCls = x.uptime_status === 'up' ? 'b-up' : (x.uptime_status === 'down' ? 'b-down' : 'b-archived');
+      return '<tr><td><strong>' + esc(x.domain) + '</strong>' + (x.is_inactive ? ' <span class="badge b-archived">inactive</span>' : '') + '</td>' +
+        '<td><span class="badge ' + stCls + '">' + esc(x.uptime_status || 'unknown') + '</span></td>' +
+        '<td>' + esc(x.ssl_provider || '—') + '</td>' +
+        '<td>' + esc(x.ssl_expires_at || '—') + '</td>' +
+        '<td style="color:var(--muted)">' + esc(autoFmtRelTime(x.last_checked_at)) + '</td></tr>';
+    }).join('');
+    liveHtml = '<div style="font-size:12px;margin-bottom:8px"><strong>Monitored Domains (' + live.up + '/' + live.total + ' up, ' + live.down + ' down)</strong></div>' +
+      '<div style="max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:8px"><table><thead><tr><th>Domain</th><th>Status</th><th>SSL</th><th>SSL Expires</th><th>Checked</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  } else if (live.kind === 'payment_accounts') {
+    const rows = (live.accounts || []).map(a => {
+      const stCls = a.status === 'ok' ? 'b-up' : (a.status === 'expiring_soon' ? 'b-sent' : 'b-down');
+      return '<tr><td><strong>' + esc(a.client_name) + '</strong></td><td>' + esc(a.account_label) + '</td><td><code>' + esc(a.username) + '</code></td>' +
+        '<td><span class="badge ' + stCls + '">' + esc(a.status) + '</span></td><td>' + esc(a.furthest_expiry || '—') + '</td></tr>';
+    }).join('');
+    liveHtml = '<div style="font-size:12px;margin-bottom:8px"><strong>Monitored Registrar &amp; Hosting Accounts (' + live.healthy + ' healthy, ' + live.warning + ' warning, ' + live.critical + ' critical)</strong></div>' +
+      '<div style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:8px"><table><thead><tr><th>Client</th><th>Account</th><th>Username</th><th>Status</th><th>Furthest Expiry</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  } else if (live.kind === 'leads_pipeline') {
+    const c = live.counts || {};
+    const st = live.settings || {};
+    liveHtml = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">' +
+      '<div class="card" style="padding:10px"><div class="kpi-label">Qualified</div><div style="font-size:18px;font-weight:700">' + (c.qualified || 0) + '</div></div>' +
+      '<div class="card" style="padding:10px"><div class="kpi-label">Sent (1+)</div><div style="font-size:18px;font-weight:700">' + (c.sent || 0) + '</div></div>' +
+      '<div class="card" style="padding:10px"><div class="kpi-label">Day-5 Follow-Up</div><div style="font-size:18px;font-weight:700">' + (c.followups || 0) + '</div></div>' +
+      '<div class="card" style="padding:10px"><div class="kpi-label">Replied</div><div style="font-size:18px;font-weight:700;color:var(--green)">' + (c.replied || 0) + '</div></div>' +
+      '<div class="card" style="padding:10px"><div class="kpi-label">Hard Bounced</div><div style="font-size:18px;font-weight:700;color:var(--red)">' + (c.hard_bounced || 0) + '</div></div>' +
+      '<div class="card" style="padding:10px"><div class="kpi-label">DNC Registry</div><div style="font-size:18px;font-weight:700">' + (c.dnc_registry || 0) + '</div></div>' +
+      '</div><div style="font-size:11.5px;color:var(--muted);margin-top:8px">Auto-Send: ' + (st.auto_send_enabled ? 'Enabled' : 'Disabled') + ' · Daily Cap: ' + (st.daily_cap || 0) + ' · Campaign: ' + esc(st.campaign || '') + '</div>';
+  } else if (live.kind === 'spam_pipeline') {
+    const c = live.counts || {};
+    liveHtml = '<div style="font-size:12.5px;color:var(--text-soft)">Spam Prospects: <strong>' + (c.total || 0) + '</strong> total · ' + (c.new_cnt || 0) + ' new · ' + (c.sent_cnt || 0) + ' pitched · ' + (c.replied_cnt || 0) + ' replied · ' + (c.dnc_cnt || 0) + ' DNC</div>';
+  } else if (live.kind === 'billing_summary') {
+    liveHtml = '<div style="font-size:12.5px;color:var(--text-soft)">Unbilled Pass-Throughs: <strong>' + (live.unbilled_passthroughs || 0) + '</strong> · Open Invoices: <strong>' + (live.open_invoices || 0) + '</strong></div>';
+  } else {
+    liveHtml = '<div style="font-size:12px;color:var(--muted)">Last summary: ' + esc(s.last_summary || 'None recorded yet') + '</div>';
+  }
+  document.getElementById('auto-mod-live').innerHTML = liveHtml;
+
+  document.getElementById('auto-mod-runs').innerHTML = runs.length ? '<table><thead><tr><th>When</th><th>Status</th><th>Duration</th><th>Summary / Error</th></tr></thead><tbody>' +
+    runs.map(r => {
+      const bCls = r.status === 'success' ? 'b-up' : (r.status === 'error' ? 'b-down' : 'b-archived');
+      return '<tr><td style="white-space:nowrap">' + esc(autoFmtRelTime(r.created_at)) + '</td><td><span class="badge ' + bCls + '">' + esc(r.status) + '</span></td><td>' + esc(autoFmtDur(r.duration_ms)) + '</td><td>' + esc(r.error_message || r.summary || '—') + '</td></tr>';
+    }).join('') + '</tbody></table>' : '<div style="color:var(--muted)">No runs recorded yet.</div>';
+}
+
+async function saveAutomationServiceSettings() {
+  if (!activeAutoDetailKey) return;
+  const payload = {
+    schedule: document.getElementById('auto-set-schedule').value.trim(),
+    expected_interval_min: Number(document.getElementById('auto-set-interval').value || 60),
+    enabled: document.getElementById('auto-set-enabled').value === '1',
+  };
+  const res = await fetch('/api/automations/' + encodeURIComponent(activeAutoDetailKey), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.ok) { toast('Service settings saved!'); loadAutomations(); }
+  else toast('Failed to save service settings', false);
+}
+
+let autoRefreshTimer = null;
+let autoRunsCache = [];
+
+function toggleAutoRefreshAutomations(on) {
+  if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+  if (on) {
+    autoRefreshTimer = setInterval(() => {
+      if (document.getElementById('tab-automations').classList.contains('active')) loadAutomations();
+    }, 30000);
+  }
+}
+
+function autoFmtRelTime(isoStr) {
+  if (!isoStr) return 'Never';
+  const ts = Date.parse(isoStr.replace(' ', 'T') + (isoStr.endsWith('Z') ? '' : 'Z'));
+  if (Number.isNaN(ts)) return isoStr;
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (sec < 60) return sec + 's ago';
+  if (sec < 3600) return Math.floor(sec / 60) + 'm ago';
+  if (sec < 86400) return Math.floor(sec / 3600) + 'h ago';
+  return Math.floor(sec / 86400) + 'd ago';
+}
+
+function autoFmtLocalTs(isoStr) {
+  if (!isoStr) return '—';
+  const ts = Date.parse(isoStr.replace(' ', 'T') + (isoStr.endsWith('Z') ? '' : 'Z'));
+  if (Number.isNaN(ts)) return isoStr;
+  return new Date(ts).toLocaleString();
+}
+
+function autoFmtDur(ms) {
+  const n = Number(ms || 0);
+  if (!n) return '—';
+  return n < 1000 ? (n + ' ms') : ((n / 1000).toFixed(2) + ' s');
+}
+
+async function runAutomationNow(key, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
+  try {
+    const res = await fetch('/api/automations/' + encodeURIComponent(key) + '/run', { method: 'POST' });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.ok) toast('Completed: ' + (d.summary || key));
+    else toast('Run failed: ' + (d.error || 'Unknown error'), false);
+    await loadAutomations();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Run Now'; }
+  }
+}
+
+function filterRunsByService(key) {
+  const sel = document.getElementById('auto-filter-service');
+  if (sel) { sel.value = key; loadAutomations(); }
+}
+
+function showAutomationRunDetail(idx) {
+  const r = autoRunsCache[idx];
+  if (!r) return;
+  let pretty = r.details_json || '{}';
+  try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch {}
+  alert(
+    'Service: ' + (r.service_name || r.service_key) + '\\n' +
+    'Status: ' + r.status + ' (' + autoFmtDur(r.duration_ms) + ')\\n' +
+    'Time: ' + autoFmtLocalTs(r.created_at) + '\\n' +
+    (r.summary ? 'Summary: ' + r.summary + '\\n' : '') +
+    (r.error_message ? 'Error: ' + r.error_message + '\\n' : '') +
+    '\\nDetails:\\n' + pretty
+  );
+}
+
+async function loadAutomations() {
+  const svcSel = document.getElementById('auto-filter-service');
+  const stSel = document.getElementById('auto-filter-status');
+  const svcKey = svcSel ? svcSel.value : '';
+  const status = stSel ? stSel.value : '';
+  const qs = '?limit=100' + (svcKey ? '&service_key=' + encodeURIComponent(svcKey) : '') + (status ? '&status=' + encodeURIComponent(status) : '');
+  const d = await fetch('/api/automations' + qs).then(r => r.json());
+  const k = d.kpis || {};
+  const svcs = d.services || [];
+  autoRunsCache = d.runs || [];
+
+  document.getElementById('auto-kpi-healthy').textContent = (k.healthyCount || 0) + ' / ' + (k.totalServices || 0);
+  document.getElementById('auto-kpi-healthy-sub').textContent = (k.staleCount || 0) + ' stale · ' + (k.failingCount || 0) + ' failing';
+  document.getElementById('auto-kpi-runs').textContent = k.runs24h || 0;
+  document.getElementById('auto-kpi-runs-sub').textContent = (k.errors24h || 0) + ' errors in last 24h';
+  const failEl = document.getElementById('auto-kpi-fail');
+  failEl.textContent = (k.failureRate24h || 0) + '%';
+  failEl.className = 'kpi-val ' + ((k.failureRate24h || 0) > 10 ? 'red' : (k.failureRate24h || 0) > 0 ? 'amber' : 'green');
+  document.getElementById('auto-kpi-fail-sub').textContent = (k.errors24h || 0) + ' / ' + (k.runs24h || 0) + ' failed';
+  const attn = (k.failingCount || 0) + (k.staleCount || 0);
+  const attnEl = document.getElementById('auto-kpi-attn');
+  attnEl.textContent = attn;
+  attnEl.className = 'kpi-val ' + (attn > 0 ? 'red' : 'green');
+  document.getElementById('auto-kpi-attn-sub').textContent = attn > 0 ? 'Check failing or overdue services' : 'All active services nominal';
+
+  if (svcSel && svcSel.options.length <= 1) {
+    svcs.forEach(s => {
+      const o = document.createElement('option');
+      o.value = s.service_key;
+      o.textContent = s.name;
+      svcSel.appendChild(o);
+    });
+    if (svcKey) svcSel.value = svcKey;
+  }
+
+  document.getElementById('auto-services-grid').innerHTML = svcs.map(s => {
+    const hs = s.health_state || 'unknown';
+    const dotColor = hs === 'healthy' ? '#10b981' : hs === 'stale' ? '#f59e0b' : hs === 'failing' ? '#ef4444' : '#94a3b8';
+    const badgeCls = hs === 'healthy' ? 'b-up' : hs === 'stale' ? 'b-sent' : hs === 'failing' ? 'b-down' : 'b-archived';
+    const rtLabel = s.runtime === 'cloudflare_worker' ? 'Cloudflare Worker' : (s.runtime === 'bootpie_cron' ? 'bootpie Cron' : 'bootpie n8n');
+    const isCf = s.runtime === 'cloudflare_worker';
+    return '<div class="card" data-svc="' + esc(s.service_key) + '" onclick="openAutomationDetail(this.dataset.svc)" title="Click to inspect monitored targets, telemetry &amp; settings" style="cursor:pointer;padding:14px;border-left:3px solid ' + dotColor + ';display:flex;flex-direction:column;gap:8px;transition:transform .12s,border-color .12s">' +
+      '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+        '<div><div style="font-weight:700;font-size:14px">' + esc(s.name) + '</div>' +
+        '<div style="font-size:11px;color:var(--muted);margin-top:2px">' + esc(rtLabel) + ' · ' + esc(s.schedule || '') + '</div></div>' +
+        '<span class="badge ' + badgeCls + '">' + esc(hs) + '</span>' +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;background:var(--bg);padding:8px 10px;border-radius:8px;border:1px solid var(--border)">' +
+        '<div><span style="color:var(--muted)">Last Ran:</span> <strong title="' + esc(autoFmtLocalTs(s.last_run_at)) + '">' + esc(autoFmtRelTime(s.last_run_at)) + '</strong></div>' +
+        '<div><span style="color:var(--muted)">Duration:</span> <strong>' + esc(autoFmtDur(s.last_duration_ms)) + '</strong></div>' +
+        '<div><span style="color:var(--muted)">24h Fail:</span> <strong class="' + (s.failure_rate_24h > 0 ? 'red' : 'green') + '">' + s.failure_rate_24h + '%</strong> (' + s.errors_24h + '/' + s.runs_24h + ')</div>' +
+        '<div><span style="color:var(--muted)">7d Fail:</span> <strong>' + s.failure_rate_7d + '%</strong> (' + s.errors_7d + '/' + s.runs_7d + ')</div>' +
+      '</div>' +
+      (s.last_error ? '<div style="font-size:11.5px;color:#f87171;background:rgba(239,68,68,.1);padding:6px 8px;border-radius:6px;word-break:break-word">Error (' + (s.consecutive_failures || 1) + 'x): ' + esc(s.last_error) + '</div>' : '') +
+      (s.last_summary ? '<div style="font-size:12px;color:var(--text-soft);line-height:1.4">' + esc(s.last_summary) + '</div>' : '<div style="font-size:11.5px;color:var(--muted)">No run summary recorded yet.</div>') +
+      '<div style="display:flex;gap:8px;margin-top:auto;padding-top:4px">' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-svc="' + esc(s.service_key) + '" onclick="event.stopPropagation();openAutomationDetail(this.dataset.svc)">Details</button>' +
+        '<button type="button" class="btn btn-sm btn-ghost" data-svc="' + esc(s.service_key) + '" onclick="event.stopPropagation();filterRunsByService(this.dataset.svc)">Filter Runs</button>' +
+        (isCf ? '<button type="button" class="btn btn-sm" data-svc="' + esc(s.service_key) + '" onclick="event.stopPropagation();runAutomationNow(this.dataset.svc, this)">Run Now</button>' : '') +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  document.getElementById('auto-runs-body').innerHTML = autoRunsCache.length ? autoRunsCache.map((r, idx) => {
+    const bCls = r.status === 'success' ? 'b-up' : (r.status === 'error' ? 'b-down' : 'b-archived');
+    const msg = r.error_message ? ('<span class="red">' + esc(r.error_message) + '</span>') : esc(r.summary || '—');
+    return '<tr>' +
+      '<td style="white-space:nowrap" title="' + esc(autoFmtLocalTs(r.created_at)) + '">' + esc(autoFmtRelTime(r.created_at)) + '</td>' +
+      '<td><strong>' + esc(r.service_name || r.service_key) + '</strong></td>' +
+      '<td style="font-size:11.5px;color:var(--muted)">' + esc(r.runtime || '') + '</td>' +
+      '<td><span class="badge b-closed">' + esc(r.trigger_type || 'cron') + '</span></td>' +
+      '<td><span class="badge ' + bCls + '">' + esc(r.status) + '</span></td>' +
+      '<td style="white-space:nowrap">' + esc(autoFmtDur(r.duration_ms)) + '</td>' +
+      '<td style="max-width:380px;word-break:break-word">' + msg + '</td>' +
+      '<td><button type="button" class="btn btn-sm btn-ghost" onclick="showAutomationRunDetail(' + idx + ')">Inspect</button></td>' +
+    '</tr>';
+  }).join('') : '<tr><td colspan="8" style="color:var(--muted)">No executions recorded yet. Trigger a Cloudflare task or wait for the next cron cycle.</td></tr>';
+}
+
 let lastEcoData = null;
 let ecoViewMode = 'flow';
 
@@ -6108,10 +6616,12 @@ function renderFlowSvg(t, a) {
   const boxFill = isLight ? '#ffffff' : '#0f172a';
   const titleFill = isLight ? '#0f172a' : '#f8fafc';
   const subFill = isLight ? '#475569' : '#94a3b8';
-  const box = (x, y, w, h, title, sub, stroke, badge) =>
-    '<g>' +
-    '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="10" fill="' + boxFill + '" stroke="' + stroke + '" stroke-width="1.6" />' +
+  const box = (x, y, w, h, title, sub, stroke, badge, pkey) =>
+    '<g class="eco-svg-node" data-pkey="' + esc(pkey || '') + '" onclick="openEcoProcessDetail(this.dataset.pkey)" role="button" tabindex="0">' +
+    '<title>Click for full architecture details &amp; schedule</title>' +
+    '<rect class="eco-card-bg" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="10" fill="' + boxFill + '" stroke="' + stroke + '" stroke-width="1.6" />' +
     '<text x="' + (x + 12) + '" y="' + (y + 22) + '" fill="' + titleFill + '" font-size="12" font-weight="700" font-family="Inter,sans-serif">' + esc(title) + '</text>' +
+    '<text x="' + (x + w - 16) + '" y="' + (y + 18) + '" fill="' + stroke + '" font-size="11" font-weight="700" font-family="Inter,sans-serif" opacity="0.8">&#8599;</text>' +
     '<text x="' + (x + 12) + '" y="' + (y + 39) + '" fill="' + subFill + '" font-size="10.5" font-family="Inter,sans-serif">' + esc(sub) + '</text>' +
     (badge ? '<rect x="' + (x + 12) + '" y="' + (y + 47) + '" width="' + Math.min(w - 24, badge.length * 6.4 + 14) + '" height="17" rx="8" fill="' + stroke + '" fill-opacity="0.16" />' +
       '<text x="' + (x + 19) + '" y="' + (y + 59) + '" fill="' + stroke + '" font-size="10" font-weight="700" font-family="Inter,sans-serif">' + esc(badge) + '</text>' : '') +
@@ -6129,49 +6639,49 @@ function renderFlowSvg(t, a) {
   return '<svg viewBox="0 0 1180 510" style="width:100%;min-width:900px;height:auto;display:block">' + defs +
     // Track 1: Leads -> Clients -> Revenue (GREEN)
     '<text x="12" y="18" fill="#10b981" font-size="11" font-weight="700" letter-spacing="0.06em">1. SALES, LEADS &amp; REVENUE PIPELINE</text>' +
-    box(12, 28, 195, 74, 'Lead Discovery ($0)', 'OSM Overpass · OpenClaw · Brave', '#10b981', 'Ring 1: San Jose -> Global') +
-    arrow('M 207 65 L 245 65', '#10b981', '2 AM', 226, 58) +
-    box(247, 28, 195, 74, '6-Pt Site Auditor', 'bootpie · SSL/Mobile/©/404/MX', '#10b981', (t.leadsAudited || 0) + ' unique · 0 dupes') +
-    arrow('M 442 65 L 480 65', '#10b981', 'upsert', 461, 58) +
-    box(482, 28, 195, 74, 'Leads Approval Queue', 'BDG Hub v2 · Brevo sales@', '#10b981', (t.leadsWaitingApproval || 0) + ' waiting · ' + (t.leadsSent || 0) + ' sent') +
+    box(12, 28, 195, 74, 'Lead Scout & Auditor', 'OSM · Brave · 6-Pt Audit + Retry', '#10b981', (t.leadsAudited || 0) + ' audited · 0 dupes', 'sales_lead_scout') +
+    arrow('M 207 65 L 245 65', '#10b981', 'upsert', 226, 58) +
+    box(247, 28, 195, 74, 'Cakeboot SaaS Trials', 'try.cakeboot.com · *.cakeboot', '#10b981', '30d Sandbox · Auto-Lead', 'sales_cakeboot_saas_trials') +
+    arrow('M 442 65 L 480 65', '#10b981', 'tag', 461, 58) +
+    box(482, 28, 195, 74, 'Brevo Outreach & DNC', 'Day-5 Follow-Up · 5% Guard', '#10b981', (t.leadsWaitingApproval || 0) + ' queue · ' + (t.leadsSent || 0) + ' sent', 'sales_outreach_brevo') +
     arrow('M 677 65 L 715 65', '#10b981', 'won', 696, 58) +
-    box(717, 28, 200, 74, 'Clients & Edge Invoices', 'Unpaid→Closed→Invoiced→Paid', '#10b981', (t.activeClients || 0) + ' clients · ' + (t.invoicesTotal || 0) + ' inv') +
+    box(717, 28, 200, 74, 'Clients & Edge Invoices', 'Unpaid→Closed→Invoiced→Paid', '#10b981', (t.activeClients || 0) + ' clients · ' + (t.invoicesTotal || 0) + ' inv', 'fin_edge_invoicing') +
     arrow('M 917 65 L 955 65', '#10b981', 'pay', 936, 58) +
-    box(957, 28, 210, 74, 'Bank & Revenue Ledger', 'Citi · Zelle · Mercury/Relay ACH', '#10b981', '2026 Rev: ' + (isDashHidden() ? '••••••' : fmt(t.revenue2026))) +
+    box(957, 28, 210, 74, 'Revenue & Exec Digest', 'Citi · Zelle · #bdg-private 1st', '#10b981', '2026 Rev: ' + (isDashHidden() ? '••••••' : fmt(t.revenue2026)), 'fin_monthly_digest') +
 
     // Track 2: Expenses & Pass-Through Loop (AMBER)
     '<text x="12" y="142" fill="#f59e0b" font-size="11" font-weight="700" letter-spacing="0.06em">2. EXPENSES, PASS-THROUGHS &amp; TAX LEDGER LOOP</text>' +
-    box(12, 152, 210, 74, 'Expense Alerts & Bills', 'Chase Visa · Namecheap · Koushik', '#f59e0b', 'Auto-categorized') +
+    box(12, 152, 210, 74, 'Card Audit & Bills', 'CF Mon Audit · Chase · Namecheap', '#f59e0b', '62d Card Expiry Guard', 'fin_payment_audit') +
     arrow('M 222 189 L 270 189', '#f59e0b', 'parse', 246, 182) +
-    box(272, 152, 210, 74, 'Finance Bridge (bootpie)', 'n8n 10:30 PM + $27.25/mo Home', '#f59e0b', 'Deduplicated API') +
+    box(272, 152, 210, 74, 'Finance Bridge (bootpie)', 'n8n 10:30 PM + $27.25/mo Home', '#f59e0b', 'Deduplicated API', 'fin_bridge_backup') +
     arrow('M 482 189 L 530 189', '#f59e0b', 'POST', 506, 182) +
-    box(532, 152, 210, 74, 'BDG Hub D1 Ledger', 'Single Source of Truth', '#f59e0b', '2026 Exp: ' + (isDashHidden() ? '••••••' : fmt(t.expenses2026))) +
+    box(532, 152, 210, 74, 'BDG Hub D1 Ledger', 'Single Source of Truth (Edge)', '#f59e0b', '2026 Exp: ' + (isDashHidden() ? '••••••' : fmt(t.expenses2026)), 'del_bdg_hub_edge') +
     arrow('M 742 189 L 790 189', '#f59e0b', 'flag', 766, 182) +
-    box(792, 152, 180, 74, 'Billable Pass-Throughs', 'Client Domains & SSLs', '#f59e0b', (t.unbilledPassThroughs || 0) + ' queued to bill') +
+    box(792, 152, 180, 74, 'Billable Pass-Throughs', 'Client Domains & SSLs (1 AM)', '#f59e0b', (t.unbilledPassThroughs || 0) + ' queued to bill', 'fin_passthrough_reconcile') +
     // Feedback arrow from Billable Pass-Throughs UP into Clients & Edge Invoices!
     arrow('M 845 152 L 845 106', '#f59e0b', 'auto-invoice', 882, 132) +
     arrow('M 972 189 L 1005 189', '#f59e0b', 'sync', 988, 182) +
-    box(1007, 152, 160, 74, 'Sheet & CSV Backup', 'Google Sheet + AX86/Pi', '#f59e0b', 'Tax-ready') +
+    box(1007, 152, 160, 74, 'Off-Site Backups', 'AES-256 KV + AX86 + CSV', '#f59e0b', '8-Wk Retention', 'sec_bootpie_backup') +
 
-    // Track 3: Hosting, Uptime & SSL Operations (BLUE)
-    '<text x="12" y="268" fill="#3b82f6" font-size="11" font-weight="700" letter-spacing="0.06em">3. SITES, HOSTING, SSL &amp; UPTIME AUTOPILOT</text>' +
-    box(12, 278, 235, 74, '22 Maintained Domains', '17 Namecheap cPanel · 3 Core · 2 App', '#3b82f6', (t.sitesUp || 0) + ' up · ' + (t.sitesDown || 0) + ' legacy/down') +
-    arrow('M 247 315 L 295 315', '#3b82f6', '5m / 6h', 271, 308) +
-    box(297, 278, 235, 74, 'Uptime & SSL Auto-Renew', "bootpie n8n + Free Let's Encrypt", '#3b82f6', isDashHidden() ? 'Saves ••••••/yr SSLs' : 'Saves ~$130/yr SSLs') +
-    arrow('M 532 315 L 580 315', '#3b82f6', 'PATCH', 556, 308) +
-    box(582, 278, 250, 74, 'BDG Hub Sites Registry', 'Live Status · TLS Expiry · CDN', '#3b82f6', 'Auto-updated 6h') +
-    arrow('M 832 315 L 880 315', '#3b82f6', 'Phase 3', 856, 308) +
-    box(882, 278, 285, 74, 'AI Incident & Koushik Handoff', 'Cloudflare CDN · Speed · Imunify360', '#3b82f6', isDashHidden() ? 'Target: •••••• profit' : 'Target: +$3k/yr profit') +
+    // Track 3: Hosting, Uptime, SSL & AI Self-Healing (BLUE)
+    '<text x="12" y="268" fill="#3b82f6" font-size="11" font-weight="700" letter-spacing="0.06em">3. SITES, HOSTING, SSL &amp; AI SELF-HEALING AUTOPILOT</text>' +
+    box(12, 278, 235, 74, '22 Managed Domains', '14 CF Zones · 15-Yr Origin CA', '#3b82f6', (t.sitesUp || 0) + ' up · ' + (t.sitesDown || 0) + ' legacy/down', 'del_client_sites_scr') +
+    arrow('M 247 315 L 295 315', '#3b82f6', '2m idle', 271, 308) +
+    box(297, 278, 235, 74, '2-Min Uptime & SSL', 'bootpie Python + Free LE Renew', '#3b82f6', '~6s Check · Live D1 Sync', 'ops_uptime_monitor') +
+    arrow('M 532 315 L 580 315', '#3b82f6', '2 fails', 556, 308) +
+    box(582, 278, 250, 74, 'AI Site Self-Healer', 'cPanel UAPI · Safe Rollback', '#3b82f6', 'Auto-Fix + Slack Alert', 'ops_site_healer') +
+    arrow('M 832 315 L 880 315', '#3b82f6', 'hourly', 856, 308) +
+    box(882, 278, 285, 74, 'Automation Watchdog', '17 CF & Pi Services · 1st-Pass Fix', '#3b82f6', 'Hourly CF + /automations', 'ops_automation_watchdog') +
 
-    // Track 4: Inbox Spam, Backups & AI Context Vault (PURPLE)
-    '<text x="12" y="394" fill="#a855f7" font-size="11" font-weight="700" letter-spacing="0.06em">4. INBOX TRIAGE, SECURITY &amp; SELF-UPDATING AI BRAIN</text>' +
-    box(12, 404, 235, 74, 'Inbound Mail & Forms', 'info@ · Gmail · WP Contact Form 7', '#a855f7', 'Every 3 min IMAP') +
-    arrow('M 247 441 L 295 441', '#a855f7', 'Gemini', 271, 434) +
-    box(297, 404, 235, 74, 'AI Spam Triage Agents', 'BDG Filter + Scotty Filter (Live)', '#a855f7', 'Zero cold pitch noise') +
-    arrow('M 532 441 L 580 441', '#a855f7', 'sync', 556, 434) +
-    box(582, 404, 250, 74, 'Security, Vault & Backups', 'AX86 Drive · GitHub Vault · Bitwarden', '#a855f7', 'Zero secrets in Git') +
-    arrow('M 832 441 L 880 441', '#a855f7', '6h sync', 856, 434) +
-    box(882, 404, 285, 74, 'Living Ecosystem Map', 'Auto-discovers bootpie n8n workflows', '#a855f7', 'Autonomy: ' + (a.score || 0) + '% -> 100%') +
+    // Track 4: Push Inbox, Spam Monetization & AI Context Vault (PURPLE)
+    '<text x="12" y="394" fill="#a855f7" font-size="11" font-weight="700" letter-spacing="0.06em">4. PUSH INBOX, SPAM MONETIZATION, VAULT &amp; SAAS</text>' +
+    box(12, 404, 235, 74, 'CF Push Email Router', 'inbound.bdg -> Worker (<1s)', '#a855f7', 'Push + 24h Safety Net', 'inbox_cf_email_push') +
+    arrow('M 247 441 L 295 441', '#a855f7', 'triage', 271, 434) +
+    box(297, 404, 235, 74, 'AI Triage & Spam Buyers', 'Gemini Filter + 15/d Counter-Offer', '#a855f7', '463+ Agency Buyers', 'sales_spam_monetization') +
+    arrow('M 532 441 L 580 441', '#a855f7', 'vault', 556, 434) +
+    box(582, 404, 250, 74, 'AES-256 Vault & Privacy', '114 Accounts · TOTP · Consent v2', '#a855f7', 'Zero Secrets in Git', 'sec_bitwarden_2fa') +
+    arrow('M 832 441 L 880 441', '#a855f7', 'edge', 856, 434) +
+    box(882, 404, 285, 74, 'Cakeboot SaaS & Live Map', '*.cakeboot.com · Auto-Synced', '#a855f7', 'Autonomy: ' + (a.score || 0) + '% -> 100%', 'del_cakeboot_saas_platform') +
     '</svg>';
 }
 
@@ -6211,9 +6721,9 @@ async function loadEcosystem() {
     const liveCnt = items.filter(x => x.status === 'live').length;
     const rowsHtml = items.map(p => {
       const dotCls = p.status === 'planned' ? 'dot-planned' : ('dot-' + p.autonomy);
-      const badgeTxt = p.status === 'planned' ? 'Planned' : (p.autonomy === 'autopilot' ? 'Auto' : '1-Click');
-      const badgeCls = p.status === 'planned' ? 'b-archived' : (p.autonomy === 'autopilot' ? 'b-up' : 'b-sent');
-      return '<div class="eco-proc"><div style="display:flex;align-items:flex-start">' +
+      const badgeTxt = p.status === 'planned' ? 'Planned' : (p.status === 'paused' ? 'Paused' : (p.autonomy === 'autopilot' ? 'Auto' : '1-Click'));
+      const badgeCls = p.status === 'planned' || p.status === 'paused' ? 'b-archived' : (p.autonomy === 'autopilot' ? 'b-up' : 'b-sent');
+      return '<div class="eco-proc" data-pkey="' + esc(p.process_key) + '" onclick="openEcoProcessDetail(this.dataset.pkey)" title="Click for architecture notes, schedule &amp; quick links" style="cursor:pointer;border-radius:8px;padding:8px;margin:-4px -6px;transition:background .12s"><div style="display:flex;align-items:flex-start">' +
         '<span class="dot ' + dotCls + '"></span>' +
         '<div><div style="font-weight:600;color:var(--text)">' + esc(p.name) + '</div>' +
         '<div style="font-size:11px;color:var(--muted)">' + esc(p.tool_stack) + (p.schedule ? ' · ' + esc(p.schedule) : '') + '</div></div></div>' +
@@ -6244,6 +6754,34 @@ async function loadEcosystem() {
     '<div style="color:var(--muted);font-size:11px">' + x.t + '</div>' +
     '<div class="' + x.c + '" style="font-weight:700;margin-top:2px">' + x.v + '</div></div>'
   ).join('');
+}
+
+function openEcoProcessDetail(pkey) {
+  const list = (lastEcoData && lastEcoData.processes) || [];
+  const p = list.find(x => x.process_key === pkey);
+  if (!p) return;
+  document.getElementById('eco-mod-title').textContent = p.name || pkey;
+  document.getElementById('eco-mod-dept').textContent = 'Department: ' + String(p.department || 'operations').toUpperCase() + (p.n8n_workflow_id ? (' · n8n ID: ' + p.n8n_workflow_id) : '');
+  const b = document.getElementById('eco-mod-badge');
+  b.textContent = p.status || 'live';
+  b.className = 'badge ' + (p.status === 'live' ? 'b-up' : (p.status === 'planned' ? 'b-sent' : 'b-archived'));
+  document.getElementById('eco-mod-autonomy').textContent = p.autonomy === 'autopilot' ? 'Autopilot (Hands-Off)' : (p.autonomy === 'approval' ? '1-Click Human Approval' : String(p.autonomy || 'Manual'));
+  document.getElementById('eco-mod-schedule').textContent = p.schedule || 'On-Demand / Continuous';
+  document.getElementById('eco-mod-stack').textContent = p.tool_stack || '—';
+  document.getElementById('eco-mod-key').textContent = p.process_key || '';
+  document.getElementById('eco-mod-synced').textContent = p.last_synced_at ? autoFmtRelTime(p.last_synced_at) : '—';
+  document.getElementById('eco-mod-notes').textContent = p.notes || 'No additional notes recorded.';
+
+  const tabMap = { sales: 'leads', finance: 'ledger', operations: 'automations', inbox: 'automations', security: 'vault', delivery: 'sites' };
+  const labelMap = { leads: 'Open Leads & Outreach →', ledger: 'Open Financial Ledger →', automations: 'Open Automation Health →', vault: 'Open Secret Vault →', sites: 'Open Sites & SSL Registry →' };
+  const targetTab = (pkey === 'sales_spam_monetization') ? 'monetize' : (tabMap[p.department] || 'automations');
+  const jBtn = document.getElementById('eco-mod-jump-btn');
+  jBtn.textContent = targetTab === 'monetize' ? 'Open Lead Monetization →' : (labelMap[targetTab] || 'Open Dashboard →');
+  jBtn.onclick = () => {
+    document.getElementById('eco-detail-modal').classList.remove('open');
+    showTab(targetTab, null, true);
+  };
+  document.getElementById('eco-detail-modal').classList.add('open');
 }
 
 function copyEcosystemBrief() {
@@ -6561,6 +7099,40 @@ async function loadSettings() {
   const ttlEl = document.getElementById('set-session-ttl');
   if (ttlEl) ttlEl.value = String(s.session_ttl_days || 7);
 
+  const bEn = document.getElementById('set-brave-enabled');
+  if (bEn) bEn.value = s.brave_enabled === false ? '0' : '1';
+  const bQ = document.getElementById('set-brave-quota');
+  if (bQ) bQ.value = String(s.brave_monthly_quota ?? 950);
+  const bKey = document.getElementById('set-brave-key');
+  if (bKey) bKey.value = '';
+  const bBadge = document.getElementById('set-brave-badge');
+  if (bBadge) {
+    bBadge.className = 'badge ' + (s.has_brave_api_key ? 'b-up' : 'b-invoiced');
+    bBadge.textContent = s.has_brave_api_key ? 'Key Configured' : 'Not Configured';
+  }
+  const bHint = document.getElementById('set-brave-hint');
+  if (bHint) bHint.textContent = s.has_brave_api_key ? ('Stored encrypted (' + (s.brave_api_key_hint || 'configured') + ')') : 'No Brave API key saved yet.';
+
+  const brEn = document.getElementById('set-brevo-enabled');
+  if (brEn) brEn.value = s.brevo_enabled === false ? '0' : '1';
+  const brName = document.getElementById('set-brevo-sender-name');
+  if (brName) brName.value = s.brevo_sender_name || '';
+  const brMail = document.getElementById('set-brevo-sender-email');
+  if (brMail) brMail.value = s.brevo_sender_email || '';
+  const brKey = document.getElementById('set-brevo-key');
+  if (brKey) brKey.value = '';
+  const brWh = document.getElementById('set-brevo-webhook-secret');
+  if (brWh) brWh.value = '';
+  const brBadge = document.getElementById('set-brevo-badge');
+  if (brBadge) {
+    brBadge.className = 'badge ' + (s.has_brevo_api_key ? 'b-up' : 'b-unpaid');
+    brBadge.textContent = s.has_brevo_api_key ? 'Connected' : 'Missing Key';
+  }
+  const brHint = document.getElementById('set-brevo-hint');
+  if (brHint) brHint.textContent = s.has_brevo_api_key ? ('Active (' + (s.brevo_api_key_hint || 'configured') + ')') : 'No Brevo API key configured.';
+  const brWhHint = document.getElementById('set-brevo-webhook-hint');
+  if (brWhHint) brWhHint.textContent = s.has_brevo_webhook_secret ? 'Webhook secret configured.' : 'No custom webhook secret saved in settings.';
+
   renderTotpSettingsState(Boolean(rt.adminTotpEnabled));
 
   document.getElementById('set-runtime-status').innerHTML =
@@ -6678,6 +7250,22 @@ async function loadAuditLogs() {
   }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">No audit events recorded yet.</td></tr>';
 }
 
+async function clearIntegrationKey(kind) {
+  if (!confirm('Clear the stored ' + kind + ' key from Company Settings?')) return;
+  const payload = kind === 'brave'
+    ? { clear_brave_api_key: true }
+    : kind === 'brevo'
+      ? { clear_brevo_api_key: true }
+      : { clear_brevo_webhook_secret: true };
+  const res = await fetch('/api/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.ok) { toast('Cleared stored key.'); loadSettings(); }
+  else toast('Failed to clear key', false);
+}
+
 async function saveSettings() {
   const payload = {
     company_name: document.getElementById('set-company-name').value.trim(),
@@ -6699,7 +7287,18 @@ async function saveSettings() {
     admin_display_name: document.getElementById('set-admin-name').value.trim(),
     admin_avatar_url: document.getElementById('set-admin-avatar').value.trim(),
     session_ttl_days: Number(document.getElementById('set-session-ttl')?.value || 7),
+    brave_enabled: document.getElementById('set-brave-enabled')?.value !== '0',
+    brave_monthly_quota: Number(document.getElementById('set-brave-quota')?.value || 950),
+    brevo_enabled: document.getElementById('set-brevo-enabled')?.value !== '0',
+    brevo_sender_name: document.getElementById('set-brevo-sender-name')?.value.trim() || '',
+    brevo_sender_email: document.getElementById('set-brevo-sender-email')?.value.trim() || '',
   };
+  const braveKeyVal = document.getElementById('set-brave-key')?.value.trim();
+  if (braveKeyVal) payload.brave_api_key = braveKeyVal;
+  const brevoKeyVal = document.getElementById('set-brevo-key')?.value.trim();
+  if (brevoKeyVal) payload.brevo_api_key = brevoKeyVal;
+  const brevoWhVal = document.getElementById('set-brevo-webhook-secret')?.value.trim();
+  if (brevoWhVal) payload.brevo_webhook_secret = brevoWhVal;
   if (!payload.company_name) { toast('Company name is required', false); return; }
   const res = await fetch('/api/settings', {
     method: 'PATCH',
