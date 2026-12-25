@@ -6995,7 +6995,7 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
            LIMIT 5`
         ).all<{ id: number; company_name: string; city: string; contact_email: string; root_domain: string; opens: number }>(),
         env.DB.prepare("SELECT COUNT(*) as cnt FROM leads WHERE campaign = 'cakeboot-saas-trial'").first<{ cnt: number }>(),
-        env.DB.prepare("SELECT COUNT(*) as cnt FROM sites WHERE is_deleted=0 AND uptime_status='down'").first<{ cnt: number }>(),
+        env.DB.prepare("SELECT COUNT(*) as cnt FROM sites WHERE uptime_status='down'").first<{ cnt: number }>(),
       ]);
 
       const rev = Number(fin?.rev || 0);
