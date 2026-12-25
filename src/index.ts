@@ -4871,7 +4871,11 @@ app.get('/api/leads', async (c) => {
   } else if (contact === 'form') {
     clauses.push("contact_email = '' AND contact_form_url != ''");
   }
-  if (brevo === 'opened') {
+  if (brevo === 'hot_opens') {
+    clauses.push(
+      "(status NOT IN ('replied', 'won', 'do_not_contact', 'archived') AND (brevo_status = 'clicked' OR clicked_at IS NOT NULL OR (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = leads.id AND be.event_type IN ('opened','proxy_opened','clicked')) >= 2))"
+    );
+  } else if (brevo === 'opened') {
     clauses.push("(brevo_status IN ('opened', 'proxy_opened', 'clicked') OR opened_at IS NOT NULL)");
   } else if (brevo === 'clicked') {
     clauses.push("(brevo_status = 'clicked' OR clicked_at IS NOT NULL)");
@@ -4893,9 +4897,12 @@ app.get('/api/leads', async (c) => {
   const safeLimit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(5000, Math.round(rawLimit))) : 250;
 
   const { results } = await c.env.DB.prepare(`
-    SELECT * FROM leads
+    SELECT leads.*,
+      (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = leads.id AND be.event_type IN ('opened','proxy_opened','clicked')) AS open_count
+    FROM leads
     WHERE ${clauses.join(' AND ')}
     ORDER BY
+      CASE WHEN '${brevo}' = 'hot_opens' THEN open_count ELSE 0 END DESC,
       revenue_score DESC,
       issue_count DESC,
       CASE status WHEN 'qualified' THEN 0 WHEN 'replied' THEN 1 WHEN 'new' THEN 2 WHEN 'sent' THEN 3 WHEN 'won' THEN 4 ELSE 5 END,
@@ -6943,6 +6950,111 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       return {
         summary: `YTD Rev $${rev} | Exp $${exp} | Net $${net} | Open ${openCnt}${slackPosted ? ' (posted to private Slack)' : ' (set SLACK_FINANCE_WEBHOOK_URL for private Slack)'}`,
         details: { year, revenue: rev, expenses: exp, net, open_invoices: openCnt, open_amount: openAmt, unbilled_passthroughs: unbilledCnt, slack_posted: slackPosted },
+      };
+    });
+  }
+
+  if (key === 'cf-growth-advisor') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const year = new Date().toISOString().slice(0, 4);
+      const dayIdx = Math.floor(Date.now() / 86400000);
+      const quotes = [
+        'Small daily outreach compounds into recurring retainers — keep the flywheel spinning!',
+        'Every warm open is a business owner already thinking about their website — follow up while you are top of mind.',
+        'Automate the routine, focus your energy on relationships and high-margin SaaS & retainer growth.',
+        'Consistency beats intensity: 15 targeted pitches a day builds an unstoppable pipeline.',
+        'Turn every client win into a repeatable productized offer on Cakeboot v2.0.',
+        'Cashflow clarity + proactive follow-up = predictable agency growth.',
+        'One great dealership or SaaS customer this week pays for your entire cloud stack for years.',
+      ];
+      const motivation = quotes[dayIdx % quotes.length];
+
+      const [fin, inv, unbilled, leadStats, hotOpensRes, saasLeads, downSites] = await Promise.all([
+        env.DB.prepare(
+          "SELECT ROUND(COALESCE(SUM(CASE WHEN type='revenue' THEN amount ELSE 0 END),0),2) as rev, ROUND(COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0),2) as exp FROM transactions WHERE tx_date LIKE ?"
+        ).bind(`${year}-%`).first<{ rev: number; exp: number }>(),
+        env.DB.prepare(
+          "SELECT COUNT(*) as open_cnt, ROUND(COALESCE(SUM(payable_amount),0),2) as open_amt FROM invoices WHERE is_deleted=0 AND status IN ('unpaid','closed','invoiced')"
+        ).first<{ open_cnt: number; open_amt: number }>(),
+        env.DB.prepare('SELECT COUNT(*) as cnt FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL').first<{ cnt: number }>(),
+        env.DB.prepare(
+          `SELECT
+             SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as qualified,
+             SUM(CASE WHEN status='replied' THEN 1 ELSE 0 END) as replied,
+             SUM(CASE WHEN status='won' THEN 1 ELSE 0 END) as won,
+             SUM(CASE WHEN sent_at >= datetime('now','-7 days') THEN 1 ELSE 0 END) as sent_7d
+           FROM leads`
+        ).first<{ qualified: number; replied: number; won: number; sent_7d: number }>(),
+        env.DB.prepare(
+          `SELECT l.id, l.company_name, l.city, l.contact_email, l.root_domain,
+             (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = l.id AND be.event_type IN ('opened','proxy_opened','clicked')) AS opens
+           FROM leads l
+           WHERE l.status NOT IN ('replied','won','do_not_contact','archived')
+             AND (l.clicked_at IS NOT NULL OR l.brevo_status='clicked' OR (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = l.id AND be.event_type IN ('opened','proxy_opened','clicked')) >= 2)
+           ORDER BY opens DESC, l.id DESC
+           LIMIT 5`
+        ).all<{ id: number; company_name: string; city: string; contact_email: string; root_domain: string; opens: number }>(),
+        env.DB.prepare("SELECT COUNT(*) as cnt FROM leads WHERE campaign = 'cakeboot-saas-trial'").first<{ cnt: number }>(),
+        env.DB.prepare("SELECT COUNT(*) as cnt FROM sites WHERE is_deleted=0 AND uptime_status='down'").first<{ cnt: number }>(),
+      ]);
+
+      const rev = Number(fin?.rev || 0);
+      const exp = Number(fin?.exp || 0);
+      const net = Number((rev - exp).toFixed(2));
+      const openCnt = Number(inv?.open_cnt || 0);
+      const openAmt = Number(inv?.open_amt || 0);
+      const unbilledCnt = Number(unbilled?.cnt || 0);
+      const hotOpens = hotOpensRes.results || [];
+      const qualCnt = Number(leadStats?.qualified || 0);
+      const repliedCnt = Number(leadStats?.replied || 0);
+      const sent7d = Number(leadStats?.sent_7d || 0);
+      const saasCnt = Number(saasLeads?.cnt || 0);
+      const downCnt = Number(downSites?.cnt || 0);
+
+      const actions: string[] = [];
+      if (repliedCnt > 0) actions.push(`*Reply to ${repliedCnt} warm lead response(s)* in Leads & Outreach — fastest path to closed revenue.`);
+      if (hotOpens.length > 0) actions.push(`*Follow up with ${hotOpens.length} Hot Open(s)* (opened your pitch 2+ times without replying — send a 2-line personal check-in or call).`);
+      if (openCnt > 0) actions.push(`*Collect $${openAmt.toLocaleString()} across ${openCnt} open invoice(s)*${unbilledCnt > 0 ? ` + bill ${unbilledCnt} unbilled pass-through(s)` : ''}.`);
+      if (qualCnt > 0 && actions.length < 3) actions.push(`*Review ${qualCnt} qualified lead(s)* in the queue (sent ${sent7d} in the last 7d).`);
+      if (actions.length < 3) actions.push(`*Promote Cakeboot v2.0 30-day trials* (\`try.cakeboot.com\`) — ${saasCnt} trial lead(s) captured so far.`);
+
+      const hotLines = hotOpens.length
+        ? hotOpens.map((h) => `  • *${h.company_name || h.root_domain}*${h.city ? ` (${h.city})` : ''} — ${h.opens} opens (${h.contact_email || h.root_domain})`).join('\n')
+        : '  • None right now — keep outreach flowing!';
+
+      const msg = [
+        `:sunrise: *Good Morning Chris — BDG Daily Growth & Revenue Briefing*`,
+        `_${motivation}_`,
+        ``,
+        `*1. Cashflow & Quick Wins (${year} YTD)*`,
+        `• Rev: *$${rev.toLocaleString()}* | Exp: *$${exp.toLocaleString()}* | Net: *$${net.toLocaleString()}*`,
+        `• Open Invoices: *${openCnt}* ($${openAmt.toLocaleString()}) | Unbilled Pass-Throughs: *${unbilledCnt}*`,
+        ``,
+        `*2. :fire: Hot Opens (2+ Opens / Clicked, No Reply Yet)*`,
+        hotLines,
+        ``,
+        `*3. Pipeline, SaaS & Ops Pulse*`,
+        `• Leads: *${qualCnt}* qualified · *${sent7d}* sent (7d) · *${repliedCnt}* replied · *${saasCnt}* Cakeboot SaaS trial leads`,
+        `• Sites: *${downCnt === 0 ? 'All monitored sites healthy' : downCnt + ' site(s) flagged down'}*`,
+        ``,
+        `*Today's Top 3 Revenue Moves*`,
+        ...actions.slice(0, 3).map((a, i) => `${i + 1}. ${a}`),
+        ``,
+        `Open Hot Opens: https://cakeboot.bootstrapdigitalgroup.com/leads | Automations: https://cakeboot.bootstrapdigitalgroup.com/automations`,
+      ].join('\n');
+
+      let slackPosted = false;
+      if (env.SLACK_FINANCE_WEBHOOK_URL?.trim()) {
+        const sRes = await fetch(env.SLACK_FINANCE_WEBHOOK_URL.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: msg }),
+        });
+        slackPosted = sRes.ok;
+      }
+      return {
+        summary: `Daily 7 AM briefing: ${hotOpens.length} hot opens, ${openCnt} open inv ($${openAmt}), ${qualCnt} queued${slackPosted ? ' -> #bdg-private' : ''}`,
+        details: { revenue: rev, expenses: exp, net, open_invoices: openCnt, open_amount: openAmt, hot_opens: hotOpens.length, qualified: qualCnt, slack_posted: slackPosted },
       };
     });
   }
@@ -10211,6 +10323,13 @@ export default {
     // Run hourly: Automation Watchdog (auto first-pass retry + Slack alert if still failing)
     if (now.getUTCMinutes() < 15) {
       tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));
+    }
+    // Run daily at 7:00 AM Pacific Time (DST-aware): BDG Daily Growth & Revenue Advisor -> #bdg-private
+    const ptParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(now);
+    const ptHour = Number(ptParts.find((p) => p.type === 'hour')?.value || -1);
+    const ptMin = Number(ptParts.find((p) => p.type === 'minute')?.value || -1);
+    if (ptHour === 7 && ptMin < 15) {
+      tasks.push(executeCloudflareAutomation('cf-growth-advisor', env, 'cron'));
     }
     // Run monthly on the 1st at ~08:00 AM PST (16:00 UTC): Private Financial & Pipeline Digest
     if (now.getUTCDate() === 1 && now.getUTCHours() === 16 && now.getUTCMinutes() < 15) {

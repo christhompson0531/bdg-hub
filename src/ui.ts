@@ -1118,6 +1118,7 @@ export function renderDashboardHtml(opts: {
           <option value="all">All Campaign Signals</option>
           <option value="opened">Opened / Clicked</option>
           <option value="clicked">Clicked</option>
+          <option value="hot_opens">Hot Opens (2+ Opens / Clicked, No Reply)</option>
           <option value="responded">Responded / Replied</option>
           <option value="followups">Day-5 Follow-Up Sent</option>
           <option value="delivered_unopened">Delivered (Unopened)</option>
@@ -1125,6 +1126,7 @@ export function renderDashboardHtml(opts: {
           <option value="hard_bounce">Hard Bounce Only</option>
           <option value="unsubscribed">Request No Contact / Unsubscribed</option>
         </select>
+        <button class="btn btn-ghost" style="border-color:rgba(245,158,11,.5);color:#fbbf24" onclick="filterHotOpens()" title="Show prospects who opened your pitch 2+ times or clicked without replying yet">Hot Opens</button>
         <button class="btn btn-ghost" id="btn-sync-brevo" onclick="syncBrevoSignals()" title="Poll Brevo transactional events API now">Sync Brevo</button>
         <button class="btn btn-ghost" onclick="openHubCsvImport('leads')">Import CSV</button>
         <button class="btn btn-ghost" onclick="exportLeadsCsv()">Export CSV</button>
@@ -6339,6 +6341,14 @@ function openNewLeadModal() {
   ['nl-company', 'nl-email', 'nl-domain', 'nl-city', 'nl-notes'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   document.getElementById('new-lead-modal').classList.add('open');
   setTimeout(() => document.getElementById('nl-company')?.focus(), 40);
+}
+
+function filterHotOpens() {
+  const sel = document.getElementById('leads-brevo-filter');
+  const stSel = document.getElementById('leads-status-filter');
+  if (stSel) stSel.value = 'all';
+  if (sel) sel.value = sel.value === 'hot_opens' ? 'all' : 'hot_opens';
+  loadLeads();
 }
 
 function openHubCsvImport(target) {
