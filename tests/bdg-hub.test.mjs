@@ -108,3 +108,14 @@ test('detectAutoReply catches ticket auto-acks and OOO without blocking human re
     false
   );
 });
+
+test('Email templates enforce Outlook MSO safety, Dark Mode meta, preheader, CAN-SPAM address, and SSL sanitization', () => {
+  const emailSrc = fs.readFileSync(path.join(ROOT, 'src/emails.ts'), 'utf8');
+  assert.ok(emailSrc.includes('1043 Garland Ave, Unit C #698, San Jose, CA 95126'), 'Missing San Jose CAN-SPAM mailing address');
+  assert.ok(emailSrc.includes('name="color-scheme" content="light dark"'), 'Missing Dark Mode color-scheme meta');
+  assert.ok(emailSrc.includes('<!--[if mso]><table role="presentation"'), 'Missing Outlook MSO 600px wrapper');
+  assert.ok(emailSrc.includes('mso-padding-alt:11px 20px'), 'Missing Outlook bulletproof button padding');
+  assert.ok(emailSrc.includes('mso-hide:all'), 'Missing hidden inbox preheader');
+  assert.ok(emailSrc.includes('sanitizeOutreachPlainBody'), 'Missing runtime SSL trace sanitizer');
+  assert.ok(!emailSrc.includes('Santa Clara, CA'), 'Stale Santa Clara city reference found in src/emails.ts');
+});
