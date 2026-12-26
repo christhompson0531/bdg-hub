@@ -156,6 +156,7 @@ interface CompanySettings {
   outreach_auto_send_enabled: boolean;
   outreach_auto_send_daily_cap: number;
   outreach_auto_send_campaign: string;
+  outreach_require_approval: boolean;
   spam_auto_send_enabled: boolean;
   spam_auto_send_daily_cap: number;
   admin_display_name: string;
@@ -206,6 +207,7 @@ async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanyS
     outreach_auto_send_enabled: Boolean(Number(row?.outreach_auto_send_enabled ?? 1)),
     outreach_auto_send_daily_cap: Math.max(1, Math.min(300, Math.round(Number(row?.outreach_auto_send_daily_cap ?? 10)))),
     outreach_auto_send_campaign: String(row?.outreach_auto_send_campaign || 'bdg-local'),
+    outreach_require_approval: Boolean(Number(row?.outreach_require_approval ?? 0)),
     spam_auto_send_enabled: Boolean(Number(row?.spam_auto_send_enabled ?? 1)),
     spam_auto_send_daily_cap: Math.max(1, Math.min(200, Math.round(Number(row?.spam_auto_send_daily_cap ?? 3)))),
     admin_display_name: String(row?.admin_display_name || 'admin'),
@@ -4480,6 +4482,12 @@ function detectAutoReply(subject: string, text: string): { isAuto: boolean; reas
   if (/\b(no\s+longer\s+(?:with|at|employed\s+by)|my\s+last\s+day\s+(?:with|at|was|is)|transitioning\s+into\s+a\s+new\s+journey\s+outside|please\s+update\s+your\s+contact\s+to\s+the\s+appropriate\s+person|no\s+longer\s+works?\s+(?:here|at|with)|this\s+(?:email\s+)?(?:address|box|inbox|account)\s+is\s+(?:no\s+longer\s+monitored|inactive|unmonitored))\b/i.test(t)) {
     return { isAuto: true, reason: 'former_employee_auto_reply' };
   }
+  if (/\b(this\s+email\s+is\s+to\s+inform\s+you\s+that\s+we['’]?ve\s+received\s+your\s+(?:message|email|inquiry|request)|thank\s+you\s+for\s+(?:contacting|reaching\s+out\s+to).{0,120}(?:received\s+your\s+(?:message|email|inquiry|request)|will\s+(?:respond|get\s+back)|case\s*#|ticket\s*#)|(?:case|ticket|request)\s*(?:#|number|id)\s*:?\s*[a-z0-9-]{4,}|case\s+subject\s*:|please\s+make\s+a\s+note\s+of\s+(?:case|ticket|request)\s*#)\b/i.test(t)) {
+    return { isAuto: true, reason: 'support_ticket_auto_ack' };
+  }
+  if (/\[?(?:case|ticket|request)\s*#?\s*\d{5,}\]?/i.test(s)) {
+    return { isAuto: true, reason: 'support_ticket_subject' };
+  }
   return { isAuto: false, reason: '' };
 }
 
@@ -5058,19 +5066,19 @@ app.post('/api/saas/trial-notify', async (c) => {
   const draftBody = `Trial Event: ${eventKind}\nSandbox: ${sandboxUrl}\nContact: ${contactName} <${email}>\nMarketing Opt-In: ${b.marketing_opt_in ? 'Yes' : 'No'}`;
   if (existing) {
     await c.env.DB.prepare(
-      `UPDATE leads SET company_name = ?, website_url = ?, draft_body = ?, status = 'replied', replied_at = COALESCE(replied_at, datetime('now')), reply_snippet = ?, updated_at = datetime('now') WHERE id = ?`
+      `UPDATE leads SET company_name = ?, website_url = ?, draft_body = ?, status = CASE WHEN status IN ('sent', 'replied', 'won', 'do_not_contact', 'dismissed') THEN status ELSE 'qualified' END, updated_at = datetime('now') WHERE id = ?`
     )
-      .bind(company, sandboxUrl, draftBody, `Cakeboot Trial (${eventKind}): ${sandboxUrl}`, existing.id)
+      .bind(company, sandboxUrl, draftBody, existing.id)
       .run();
   } else {
     await c.env.DB.prepare(
       `INSERT INTO leads (
          campaign, root_domain, company_name, website_url, city, state, country, geo_ring, category, source,
          issues_json, issue_count, revenue_score, contact_email, mx_valid, draft_subject, draft_body,
-         status, replied_at, reply_snippet, pool_status, email_kind, audited_at
-       ) VALUES ('cakeboot-saas-trial', ?, ?, ?, '', '', 'US', 'local', 'saas_trial', 'cakeboot_trial', '[]', 0, 95, ?, 1, ?, ?, 'replied', datetime('now'), ?, 'bdg_protected', ?, datetime('now'))`
+         status, pool_status, email_kind, audited_at
+       ) VALUES ('cakeboot-saas-trial', ?, ?, ?, '', '', 'US', 'local', 'saas_trial', 'cakeboot_trial', '[]', 0, 95, ?, 1, ?, ?, 'qualified', 'bdg_protected', ?, datetime('now'))`
     )
-      .bind(rootDom, company, sandboxUrl, email, draftSubj, draftBody, `Cakeboot Trial (${eventKind}): ${sandboxUrl}`, classifyLeadEmailKind(email))
+      .bind(rootDom, company, sandboxUrl, email, draftSubj, draftBody, classifyLeadEmailKind(email))
       .run();
   }
 
@@ -5251,7 +5259,7 @@ app.post('/api/leads/upsert', async (c) => {
   return c.json({ ok: true, inserted, updated, skippedBlocked });
 });
 
-app.patch('/api/leads/:id', async (c) => {
+app.patch('/api/leads/:id{[0-9]+}', async (c) => {
   const id = Number(c.req.param('id'));
   const body = await c.req.json<Record<string, unknown>>();
   const lead = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first<Record<string, unknown>>();
@@ -5429,7 +5437,7 @@ app.get('/api/leads/:id/events', async (c) => {
   }
 });
 
-app.delete('/api/leads/:id', async (c) => {
+app.delete('/api/leads/:id{[0-9]+}', async (c) => {
   const id = Number(c.req.param('id'));
   await c.env.DB.prepare('DELETE FROM leads WHERE id = ?').bind(id).run();
   return c.json({ ok: true, id });
@@ -5462,12 +5470,13 @@ async function countLiveOutreachSentToday(db: D1Database): Promise<number> {
   return b.initial;
 }
 
-async function getAutoSendReadyCount(db: D1Database, campaign: string): Promise<number> {
+async function getAutoSendReadyCount(db: D1Database, campaign: string, requireApproval = false): Promise<number> {
+  const statusFilter = requireApproval ? `status = 'approved'` : `status IN ('approved', 'qualified')`;
   const row = await db
     .prepare(
       `SELECT COUNT(*) as cnt FROM leads
        WHERE campaign = ?
-         AND status = 'qualified'
+         AND ${statusFilter}
          AND COALESCE(outreach_count, 0) = 0
          AND COALESCE(contact_email, '') != ''
          AND COALESCE(mx_valid, 0) = 1
@@ -5480,6 +5489,26 @@ async function getAutoSendReadyCount(db: D1Database, campaign: string): Promise<
     )
     .bind(campaign)
     .first<{ cnt: number }>();
+  return row?.cnt ?? 0;
+}
+
+async function getPendingApprovalCount(db: D1Database, campaign?: string): Promise<number> {
+  const campClause = campaign && campaign !== 'all' ? 'AND campaign = ?' : '';
+  const sql = `SELECT COUNT(*) as cnt FROM leads
+       WHERE status = 'qualified'
+         ${campClause}
+         AND COALESCE(outreach_count, 0) = 0
+         AND COALESCE(contact_email, '') != ''
+         AND COALESCE(TRIM(draft_body), '') != ''
+         AND NOT EXISTS (
+           SELECT 1 FROM lead_do_not_contact d
+           WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+              OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+         )`;
+  const stmt = db.prepare(sql);
+  const row = campClause
+    ? await stmt.bind(campaign).first<{ cnt: number }>()
+    : await stmt.first<{ cnt: number }>();
   return row?.cnt ?? 0;
 }
 
@@ -5739,9 +5768,10 @@ async function runAutoSendBatch(
   }
 
   const limit = Math.max(1, Math.min(5, remaining, Math.round(Number(opts.maxToSend ?? 2))));
+  const statusClause = cs.outreach_require_approval ? `status = 'approved'` : `status IN ('approved', 'qualified')`;
   const selectReadySql = `SELECT * FROM leads
      WHERE campaign = ?
-       AND status = 'qualified'
+       AND ${statusClause}
        AND COALESCE(outreach_count, 0) = 0
        AND COALESCE(contact_email, '') != ''
        AND COALESCE(mx_valid, 0) = 1
@@ -5751,7 +5781,7 @@ async function runAutoSendBatch(
          WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
             OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
        )
-     ORDER BY revenue_score DESC, issue_count DESC, id ASC
+     ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, revenue_score DESC, issue_count DESC, id ASC
      LIMIT ?`;
 
   let effectiveCampaign = campaign;
@@ -5912,15 +5942,18 @@ app.post('/api/leads/auto-followup', async (c) => {
 app.get('/api/leads/auto-send', async (c) => {
   const cs = await getCompanySettings(c.env.DB, c.env);
   const campaign = cs.outreach_auto_send_campaign || 'bdg-local';
-  const [breakdown, readyCount] = await Promise.all([
+  const [breakdown, readyCount, pendingApprovalCount] = await Promise.all([
     getLiveOutreachSentTodayBreakdown(c.env.DB),
-    getAutoSendReadyCount(c.env.DB, campaign),
+    getAutoSendReadyCount(c.env.DB, campaign, cs.outreach_require_approval),
+    getPendingApprovalCount(c.env.DB),
   ]);
   return c.json({
     enabled: cs.outreach_auto_send_enabled,
     dailyCap: cs.outreach_auto_send_daily_cap,
     manualDailyCap: cs.outreach_daily_cap,
     campaign,
+    requireApproval: cs.outreach_require_approval,
+    pendingApprovalCount,
     sentToday: breakdown.initial,
     followUpsToday: breakdown.followUps,
     totalSentToday: breakdown.total,
@@ -5931,43 +5964,99 @@ app.get('/api/leads/auto-send', async (c) => {
 });
 
 app.patch('/api/leads/auto-send', async (c) => {
-  const b = await c.req.json<{ enabled?: boolean; dailyCap?: number; campaign?: string }>().catch(() => ({} as { enabled?: boolean; dailyCap?: number; campaign?: string }));
+  const b = await c.req.json<{ enabled?: boolean; dailyCap?: number; campaign?: string; requireApproval?: boolean }>().catch(() => ({} as { enabled?: boolean; dailyCap?: number; campaign?: string; requireApproval?: boolean }));
   const enabledVal = b.enabled !== undefined ? (b.enabled ? 1 : 0) : null;
   const dailyCapVal = b.dailyCap !== undefined ? Math.max(1, Math.min(300, Math.round(Number(b.dailyCap)))) : null;
   const campaignVal = b.campaign !== undefined && String(b.campaign).trim() ? String(b.campaign).trim() : null;
+  const requireApprovalVal = b.requireApproval !== undefined ? (b.requireApproval ? 1 : 0) : null;
 
   await c.env.DB.prepare(
     `UPDATE company_settings SET
       outreach_auto_send_enabled = COALESCE(?, outreach_auto_send_enabled),
       outreach_auto_send_daily_cap = COALESCE(?, outreach_auto_send_daily_cap),
       outreach_auto_send_campaign = COALESCE(?, outreach_auto_send_campaign),
+      outreach_require_approval = COALESCE(?, outreach_require_approval),
       updated_at = datetime('now')
      WHERE id = 1`
   )
-    .bind(enabledVal, dailyCapVal, campaignVal)
+    .bind(enabledVal, dailyCapVal, campaignVal, requireApprovalVal)
     .run();
 
   const cs = await getCompanySettings(c.env.DB, c.env);
-  const [sentToday, readyCount] = await Promise.all([
+  const [sentToday, readyCount, pendingApprovalCount] = await Promise.all([
     countLiveOutreachSentToday(c.env.DB),
-    getAutoSendReadyCount(c.env.DB, cs.outreach_auto_send_campaign),
+    getAutoSendReadyCount(c.env.DB, cs.outreach_auto_send_campaign, cs.outreach_require_approval),
+    getPendingApprovalCount(c.env.DB),
   ]);
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, {
     actor: ctx.username,
     role: ctx.actualRole,
     action: 'outreach.auto_send.update',
-    target: `enabled=${cs.outreach_auto_send_enabled},cap=${cs.outreach_auto_send_daily_cap},campaign=${cs.outreach_auto_send_campaign}`,
+    target: `enabled=${cs.outreach_auto_send_enabled},cap=${cs.outreach_auto_send_daily_cap},campaign=${cs.outreach_auto_send_campaign},requireApproval=${cs.outreach_require_approval}`,
   });
   return c.json({
     ok: true,
     enabled: cs.outreach_auto_send_enabled,
     dailyCap: cs.outreach_auto_send_daily_cap,
     campaign: cs.outreach_auto_send_campaign,
+    requireApproval: cs.outreach_require_approval,
+    pendingApprovalCount,
     sentToday,
     remainingToday: Math.max(0, cs.outreach_auto_send_daily_cap - sentToday),
     readyCount,
   });
+});
+
+app.post('/api/leads/bulk-approve', async (c) => {
+  const b = await c.req
+    .json<{ ids?: number[]; campaign?: string; approveAll?: boolean }>()
+    .catch(() => ({} as { ids?: number[]; campaign?: string; approveAll?: boolean }));
+  const ctx = await resolveRequestRole(c.req.raw, c.env);
+  let approvedCount = 0;
+
+  if (Array.isArray(b.ids) && b.ids.length > 0) {
+    const cleanIds = b.ids.map((n) => Math.round(Number(n))).filter((n) => Number.isFinite(n) && n > 0).slice(0, 200);
+    if (cleanIds.length > 0) {
+      const placeholders = cleanIds.map(() => '?').join(',');
+      const res = await c.env.DB.prepare(
+        `UPDATE leads SET status = 'approved', updated_at = datetime('now')
+         WHERE id IN (${placeholders}) AND status = 'qualified'
+           AND NOT EXISTS (
+             SELECT 1 FROM lead_do_not_contact d
+             WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+                OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+           )`
+      )
+        .bind(...cleanIds)
+        .run();
+      approvedCount = Number(res.meta?.changes || 0);
+    }
+  } else if (b.approveAll) {
+    const camp = b.campaign && b.campaign !== 'all' ? String(b.campaign).trim() : '';
+    const sql = `UPDATE leads SET status = 'approved', updated_at = datetime('now')
+      WHERE status = 'qualified'
+        ${camp ? 'AND campaign = ?' : ''}
+        AND COALESCE(outreach_count, 0) = 0
+        AND COALESCE(contact_email, '') != ''
+        AND COALESCE(TRIM(draft_body), '') != ''
+        AND NOT EXISTS (
+          SELECT 1 FROM lead_do_not_contact d
+          WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+             OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+        )`;
+    const stmt = c.env.DB.prepare(sql);
+    const res = camp ? await stmt.bind(camp).run() : await stmt.run();
+    approvedCount = Number(res.meta?.changes || 0);
+  }
+
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: ctx.username,
+    role: ctx.actualRole,
+    action: 'leads.bulk_approve',
+    target: `approved=${approvedCount},campaign=${b.campaign || 'all'}`,
+  });
+  return c.json({ ok: true, approvedCount });
 });
 
 app.post('/api/leads/auto-send/run', async (c) => {
@@ -7112,6 +7201,7 @@ app.post('/api/webhooks/inbound-email', async (c) => {
 
   let action = 'unmatched';
   if (matchedLead) {
+    const autoCheck = detectAutoReply(subject, text);
     if (isOptOut && matchedLead.status !== 'won') {
       await recordLeadOptOut(c.env.DB, {
         leadId: matchedLead.id,
@@ -7121,6 +7211,8 @@ app.post('/api/webhooks/inbound-email', async (c) => {
         reason: snippet.slice(0, 240) || 'Replied with opt-out request',
       });
       action = 'lead_opt_out';
+    } else if (autoCheck.isAuto) {
+      action = `auto_reply_ignored:${autoCheck.reason}`;
     } else {
       await c.env.DB.prepare(
         `UPDATE leads SET status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
@@ -8554,7 +8646,7 @@ app.post('/api/spam-buyers/import-inquiries', async (c) => {
   return c.json({ ok: true, scanned: (results || []).length, inserted, updated, includeAll });
 });
 
-app.patch('/api/spam-buyers/:id', async (c) => {
+app.patch('/api/spam-buyers/:id{[0-9]+}', async (c) => {
   const id = Number(c.req.param('id'));
   const body = await c.req.json<Record<string, unknown>>();
   const allowedStatuses = ['captured', 'qualified_buyer', 'counter_offered', 'replied', 'customer', 'do_not_contact', 'ignored_scam'];

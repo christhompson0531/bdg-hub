@@ -1088,8 +1088,9 @@ export function renderDashboardHtml(opts: {
     <header style="margin-bottom:12px;">
       <div>
         <h1>Leads &amp; Automated Outreach</h1>
-        <div style="display:inline-flex;gap:6px;margin-top:10px;padding:4px;border-radius:10px;background:var(--surface);border:1px solid var(--border);">
+        <div style="display:inline-flex;gap:6px;margin-top:10px;padding:4px;border-radius:10px;background:var(--surface);border:1px solid var(--border);flex-wrap:wrap;">
           <button type="button" class="btn btn-sm" id="leads-subtab-queue-btn" onclick="switchLeadsSubtab('queue')">Prospect Queue &amp; Leads</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="leads-subtab-approval-btn" onclick="switchLeadsSubtab('approval')">Approval Queue <span class="badge b-sent" id="approval-queue-badge" style="margin-left:4px;font-size:10px;padding:1px 6px;">0</span></button>
           <button type="button" class="btn btn-sm btn-ghost" id="leads-subtab-summary-btn" onclick="switchLeadsSubtab('summary')">Campaign Summary</button>
           <button type="button" class="btn btn-sm btn-ghost" id="leads-subtab-campaigns-btn" onclick="switchLeadsSubtab('campaigns')">Campaigns</button>
         </div>
@@ -1099,12 +1100,15 @@ export function renderDashboardHtml(opts: {
         <select id="lead-campaign-filter" onchange="loadLeads()">
           <option value="all">All Campaigns</option>
           <option value="bdg-local">BDG Local (San Jose / South Bay)</option>
+          <option value="bdg-usa-heartland">BDG USA Heartland (Low-Competition)</option>
+          <option value="bdg-us-industrial">BDG US Industrial &amp; Manufacturing</option>
           <option value="cakeboot-saas-trial">Cakeboot SaaS Trials</option>
           <option value="bdg-openclaw">BDG Recycled (OpenClaw)</option>
           <option value="scr-dealers">SCR Dealers (Next)</option>
         </select>
         <select id="lead-status-filter" onchange="loadLeads()">
           <option value="qualified">Qualified (Ready to Review)</option>
+          <option value="approved">Approved (Queued for Auto-Send)</option>
           <option value="all">All Statuses</option>
           <option value="new">New (No Email/Issues)</option>
           <option value="sent">Sent</option>
@@ -1171,6 +1175,35 @@ export function renderDashboardHtml(opts: {
         </table>
         <div class="pager" id="leads-pager"></div>
       </div>
+    </div>
+
+    <div id="leads-approval-view" style="display:none;">
+      <div class="card" style="margin-bottom:14px;padding:14px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+        <div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <strong style="font-size:14px;">Human Approval Queue</strong>
+            <span class="badge b-sent" id="approval-mode-badge">Auto-Approve Everything</span>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="approval-mode-hint">Review upcoming drafts below. Click Approve individually, Approve All in one click, or toggle Auto-Approve mode.</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-soft);cursor:pointer;margin:0;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);">
+            <input type="checkbox" id="approval-auto-approve-toggle" checked onchange="toggleAutoApproveMode()" />
+            <span>Auto-Approve Everything</span>
+          </label>
+          <select id="approval-campaign-filter" onchange="loadApprovalQueue()" style="width:auto;min-width:170px;">
+            <option value="all">All Campaigns</option>
+            <option value="bdg-local">BDG Local (South Bay)</option>
+            <option value="bdg-usa-heartland">BDG USA Heartland</option>
+            <option value="bdg-us-industrial">BDG US Industrial &amp; Mfg</option>
+            <option value="bdg-openclaw">BDG Recycled (OpenClaw)</option>
+            <option value="cakeboot-saas-trial">Cakeboot SaaS Trials</option>
+          </select>
+          <button type="button" class="btn btn-sm btn-green" id="btn-approve-all-pending" onclick="approveAllPendingLeads()">Approve All Pending</button>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="loadApprovalQueue()">Refresh</button>
+        </div>
+      </div>
+      <div id="approval-queue-list" style="display:grid;gap:12px;"></div>
     </div>
 
     <div id="leads-summary-view" style="display:none;">
@@ -5216,20 +5249,158 @@ let currentLeadDncState = { blocked: false, source: '', reason: '', optedOutAt: 
 let leadHistoryTimer = null;
 
 function switchLeadsSubtab(mode) {
-  leadsSubtab = (mode === 'summary' || mode === 'campaigns') ? mode : 'queue';
+  leadsSubtab = (mode === 'summary' || mode === 'campaigns' || mode === 'approval') ? mode : 'queue';
   const qv = document.getElementById('leads-queue-view');
+  const av = document.getElementById('leads-approval-view');
   const sv = document.getElementById('leads-summary-view');
   const cv = document.getElementById('leads-campaigns-view');
   const qb = document.getElementById('leads-subtab-queue-btn');
+  const ab = document.getElementById('leads-subtab-approval-btn');
   const sb = document.getElementById('leads-subtab-summary-btn');
   const cb = document.getElementById('leads-subtab-campaigns-btn');
   if (qv) qv.style.display = leadsSubtab === 'queue' ? 'block' : 'none';
+  if (av) av.style.display = leadsSubtab === 'approval' ? 'block' : 'none';
   if (sv) sv.style.display = leadsSubtab === 'summary' ? 'block' : 'none';
   if (cv) cv.style.display = leadsSubtab === 'campaigns' ? 'block' : 'none';
   if (qb) qb.className = leadsSubtab === 'queue' ? 'btn btn-sm' : 'btn btn-sm btn-ghost';
+  if (ab) ab.className = leadsSubtab === 'approval' ? 'btn btn-sm' : 'btn btn-sm btn-ghost';
   if (sb) sb.className = leadsSubtab === 'summary' ? 'btn btn-sm' : 'btn btn-sm btn-ghost';
   if (cb) cb.className = leadsSubtab === 'campaigns' ? 'btn btn-sm' : 'btn btn-sm btn-ghost';
   if (leadsSubtab === 'campaigns') loadCampaigns();
+  if (leadsSubtab === 'approval') loadApprovalQueue();
+}
+
+function updateApprovalModeUi(requireApproval, pendingCount) {
+  const badge = document.getElementById('approval-queue-badge');
+  if (badge && pendingCount !== undefined) badge.textContent = String(pendingCount);
+  const modeBadge = document.getElementById('approval-mode-badge');
+  const modeHint = document.getElementById('approval-mode-hint');
+  const tog = document.getElementById('approval-auto-approve-toggle');
+  if (tog) tog.checked = !requireApproval;
+  if (modeBadge) {
+    modeBadge.className = requireApproval ? 'badge b-sent' : 'badge b-paid';
+    modeBadge.textContent = requireApproval ? 'Manual Approval Required' : 'Auto-Approve Everything';
+  }
+  if (modeHint) {
+    modeHint.textContent = requireApproval
+      ? 'Strict gate ON: Auto-send ONLY emails leads you click Approve (or Approve All) on.'
+      : 'Auto-Approve ON: Auto-send drips qualified leads automatically at your daily cap (you can still Approve, Edit, or Dismiss any draft below).';
+  }
+}
+
+async function toggleAutoApproveMode() {
+  const tog = document.getElementById('approval-auto-approve-toggle');
+  const requireApproval = !(tog && tog.checked);
+  try {
+    const res = await fetch('/api/leads/auto-send', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requireApproval }),
+    });
+    const d = await res.json();
+    if (!res.ok) return toast(d.error || 'Could not update approval mode', false);
+    updateApprovalModeUi(Boolean(d.requireApproval), d.pendingApprovalCount);
+    loadAutoSendStatus();
+    toast(d.requireApproval ? 'Manual approval gate enabled for auto-send' : 'Auto-Approve Everything enabled');
+  } catch (err) {
+    toast('Failed to update approval mode', false);
+  }
+}
+
+async function loadApprovalQueue() {
+  const wrap = document.getElementById('approval-queue-list');
+  const camp = document.getElementById('approval-campaign-filter')?.value || 'all';
+  if (wrap) wrap.innerHTML = '<div class="card" style="padding:20px;color:var(--muted);">Loading pending drafts...</div>';
+  try {
+    const [asData, leadsData] = await Promise.all([
+      fetch('/api/leads/auto-send').then(r => r.json()).catch(() => ({})),
+      fetch('/api/leads?status=qualified&contact=email&campaign=' + encodeURIComponent(camp) + '&limit=100').then(r => r.json()).catch(() => ({ leads: [] })),
+    ]);
+    const list = (leadsData.leads || []).filter(l => l.contact_email && String(l.draft_body || '').trim());
+    updateApprovalModeUi(Boolean(asData.requireApproval), asData.pendingApprovalCount ?? list.length);
+    const btnAll = document.getElementById('btn-approve-all-pending');
+    if (btnAll) btnAll.textContent = 'Approve All Pending (' + list.length + ')';
+    if (!wrap) return;
+    if (!list.length) {
+      wrap.innerHTML = '<div class="card" style="padding:24px;text-align:center;color:var(--muted);">No qualified email drafts waiting for review in this campaign.</div>';
+      return;
+    }
+    wrap.innerHTML = list.map(l => {
+      let bugs = [];
+      try { bugs = JSON.parse(l.issues_json || '[]'); } catch (_) {}
+      const bugHtml = bugs.length
+        ? bugs.map(b => '<span class="badge b-unpaid" style="font-size:10.5px;margin-right:4px;margin-bottom:4px;">' + esc(b.detail || b.code || b) + '</span>').join('')
+        : '<span style="font-size:11.5px;color:var(--muted);">No issues listed</span>';
+      return '<div class="card" id="approval-card-' + l.id + '" style="padding:14px 16px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:8px;">' +
+          '<div>' +
+            '<strong style="font-size:14.5px;">' + esc(l.company_name || l.root_domain) + '</strong> ' +
+            '<span class="badge b-sent" style="font-size:10.5px;">Score ' + esc(l.revenue_score || 0) + '</span> ' +
+            '<span class="badge b-closed" style="font-size:10.5px;">' + esc(l.campaign || 'bdg-local') + '</span>' +
+            '<div style="font-size:12px;color:var(--muted);margin-top:3px;">' +
+              '<a href="' + esc(l.website_url || ('https://' + l.root_domain)) + '" target="_blank" rel="noopener" style="color:var(--accent);">' + esc(l.root_domain) + '</a>' +
+              (l.city ? ' · ' + esc(l.city) + (l.state ? ', ' + esc(l.state) : '') : '') +
+              ' · To: <code>' + esc(l.contact_email) + '</code>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-sm btn-green" onclick="approveOneLead(' + l.id + ')">Approve</button>' +
+            '<button type="button" class="btn btn-sm btn-ghost" onclick="openLeadModal(' + l.id + ')">Edit / Send Now</button>' +
+            '<button type="button" class="btn btn-sm btn-ghost" style="color:#f87171;" onclick="dismissOneLead(' + l.id + ')">Dismiss</button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="margin-bottom:8px;">' + bugHtml + '</div>' +
+        '<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12.5px;">' +
+          '<div style="font-weight:600;margin-bottom:6px;color:var(--text);">Subject: ' + esc(l.draft_subject || '(no subject)') + '</div>' +
+          '<pre style="margin:0;white-space:pre-wrap;font-family:inherit;color:var(--text-soft);line-height:1.45;">' + esc(l.draft_body || '') + '</pre>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  } catch (err) {
+    if (wrap) wrap.innerHTML = '<div class="card" style="padding:20px;color:#f87171;">Failed to load approval queue.</div>';
+  }
+}
+
+async function approveOneLead(id) {
+  const res = await fetch('/api/leads/' + id, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'approved' }),
+  });
+  if (!res.ok) return toast('Failed to approve lead', false);
+  const el = document.getElementById('approval-card-' + id);
+  if (el) el.remove();
+  toast('Lead approved for outreach');
+  loadAutoSendStatus();
+}
+
+async function dismissOneLead(id) {
+  const res = await fetch('/api/leads/' + id, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'dismissed' }),
+  });
+  if (!res.ok) return toast('Failed to dismiss lead', false);
+  const el = document.getElementById('approval-card-' + id);
+  if (el) el.remove();
+  toast('Lead dismissed');
+  loadAutoSendStatus();
+}
+
+async function approveAllPendingLeads() {
+  const camp = document.getElementById('approval-campaign-filter')?.value || 'all';
+  if (!confirm('Approve all pending qualified email drafts' + (camp !== 'all' ? ' in ' + camp : '') + ' for auto-send?')) return;
+  const res = await fetch('/api/leads/bulk-approve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ approveAll: true, campaign: camp }),
+  });
+  const d = await res.json();
+  if (!res.ok) return toast(d.error || 'Bulk approve failed', false);
+  toast('Approved ' + (d.approvedCount || 0) + ' lead(s) for outreach');
+  loadApprovalQueue();
+  loadAutoSendStatus();
+  loadLeads();
 }
 
 let campaignsCache = {};
@@ -5531,8 +5702,10 @@ async function loadAutoSendStatus() {
       const fuPart = (d.followUpsToday || 0) > 0
         ? ' · ' + d.followUpsToday + ' follow-up' + (d.followUpsToday === 1 ? '' : 's') + ' · ' + (d.totalSentToday || d.sentToday || 0) + ' total'
         : '';
-      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 15) + ' new today' + fuPart + ' · ' + (d.readyCount || 0) + ' ready (' + (d.campaign || 'bdg-local') + ') · paced every 15 min';
+      const modePart = d.requireApproval ? ' · Manual Approval Gate' : ' · Auto-Approve On';
+      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 15) + ' new today' + fuPart + ' · ' + (d.readyCount || 0) + ' ready (' + (d.campaign || 'bdg-local') + ')' + modePart + ' · paced every 15 min';
     }
+    updateApprovalModeUi(Boolean(d.requireApproval), d.pendingApprovalCount);
     if (capEl && document.activeElement !== capEl) capEl.value = String(d.dailyCap || 10);
     if (togBtn) {
       togBtn.textContent = d.enabled ? 'Pause' : 'Resume';
