@@ -5746,7 +5746,7 @@ async function runAutoSendBatch(
   ).first<{ sent_24h: number; hard_24h: number }>();
   const sent24h = Number(bounceStats?.sent_24h || 0);
   const hard24h = Number(bounceStats?.hard_24h || 0);
-  if (sent24h >= 5 && hard24h / sent24h > 0.05) {
+  if (hard24h >= 3 || (sent24h >= 20 && hard24h / sent24h > 0.05)) {
     await logAudit(env.DB, new Request('https://internal/cron'), env, {
       actor: 'cron',
       role: 'system',
