@@ -7090,7 +7090,7 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       ];
       const motivation = quotes[dayIdx % quotes.length];
 
-      const [fin, inv, unbilled, leadStats, hotOpensRes, saasLeads, downSites] = await Promise.all([
+      const [fin, inv, unbilled, leadStats, hotOpensRes, saasLeads, downSites, roiRes] = await Promise.all([
         env.DB.prepare(
           "SELECT ROUND(COALESCE(SUM(CASE WHEN type='revenue' THEN amount ELSE 0 END),0),2) as rev, ROUND(COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0),2) as exp FROM transactions WHERE tx_date LIKE ?"
         ).bind(`${year}-%`).first<{ rev: number; exp: number }>(),
@@ -7117,7 +7117,36 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
         ).all<{ id: number; company_name: string; city: string; contact_email: string; root_domain: string; opens: number }>(),
         env.DB.prepare("SELECT COUNT(*) as cnt FROM leads WHERE campaign = 'cakeboot-saas-trial'").first<{ cnt: number }>(),
         env.DB.prepare("SELECT COUNT(*) as cnt FROM sites WHERE uptime_status='down'").first<{ cnt: number }>(),
+        env.DB.prepare(
+          `SELECT
+             campaign,
+             SUM(CASE WHEN status='qualified' AND COALESCE(contact_email,'') != '' AND COALESCE(mx_valid,0)=1 THEN 1 ELSE 0 END) AS email_ready,
+             SUM(CASE WHEN status='sent' OR sent_at IS NOT NULL THEN 1 ELSE 0 END) AS sent,
+             SUM(CASE WHEN opened_at IS NOT NULL AND opened_at != '' THEN 1 ELSE 0 END) AS opened,
+             SUM(CASE WHEN clicked_at IS NOT NULL AND clicked_at != '' THEN 1 ELSE 0 END) AS clicked,
+             SUM(CASE WHEN replied_at IS NOT NULL AND replied_at != '' THEN 1 ELSE 0 END) AS replied,
+             SUM(CASE WHEN brevo_status IN ('hard_bounce','invalid') OR bounce_type='hard' THEN 1 ELSE 0 END) AS hard_bounce
+           FROM leads
+           WHERE campaign IN ('bdg-usa-heartland','bdg-us-industrial','bdg-local')
+           GROUP BY campaign`
+        ).all<{ campaign: string; email_ready: number; sent: number; opened: number; clicked: number; replied: number; hard_bounce: number }>(),
       ]);
+
+      const roiOrder = ['bdg-usa-heartland', 'bdg-us-industrial', 'bdg-local'];
+      const roiMap = new Map((roiRes.results || []).map((r) => [r.campaign, r]));
+      const roiRows = roiOrder.map((c) => roiMap.get(c) || { campaign: c, email_ready: 0, sent: 0, opened: 0, clicked: 0, replied: 0, hard_bounce: 0 });
+      const totalEmailReady = roiRows.reduce((acc, r) => acc + Number(r.email_ready || 0), 0);
+      const runwayDays = Number((totalEmailReady / 80).toFixed(1));
+      const braveTrigger = totalEmailReady < 160
+        ? `*EVALUATE $5/mo* (${totalEmailReady} ready ≈ ${runwayDays}d runway < 2d target)`
+        : `*HOLD $0/mo* (${totalEmailReady} ready ≈ ${runwayDays}d runway @ 80/day)`;
+      const fmtPct = (n: number, d: number) => (d > 0 ? `${((n / d) * 100).toFixed(1)}%` : '0%');
+      const roiLines = roiRows.map((r) => {
+        const s = Number(r.sent || 0);
+        const rdy = Number(r.email_ready || 0);
+        if (s === 0) return `  • \`${r.campaign}\`: *${rdy}* ready · 0 sent yet`;
+        return `  • \`${r.campaign}\`: *${rdy}* ready · *${s}* sent · *${fmtPct(Number(r.opened || 0), s)}* open · *${fmtPct(Number(r.clicked || 0), s)}* click · *${Number(r.replied || 0)}* repl · *${fmtPct(Number(r.hard_bounce || 0), s)}* bounce`;
+      });
 
       const rev = Number(fin?.rev || 0);
       const exp = Number(fin?.exp || 0);
@@ -7158,6 +7187,10 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
         `• Leads: *${qualCnt}* qualified · *${sent7d}* sent (7d) · *${repliedCnt}* replied · *${saasCnt}* Cakeboot SaaS trial leads`,
         `• Sites: *${downCnt === 0 ? 'All monitored sites healthy' : downCnt + ' site(s) flagged down'}*`,
         ``,
+        `*4. Experiment ROI Scoreboard (Brave Spend Gate)*`,
+        ...roiLines,
+        `• Brave Gate: ${braveTrigger}`,
+        ``,
         `*Today's Top 3 Revenue Moves*`,
         ...actions.slice(0, 3).map((a, i) => `${i + 1}. ${a}`),
         ``,
@@ -7174,8 +7207,8 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
         slackPosted = sRes.ok;
       }
       return {
-        summary: `Daily 7 AM briefing: ${hotOpens.length} hot opens, ${openCnt} open inv ($${openAmt}), ${qualCnt} queued${slackPosted ? ' -> #bdg-private' : ''}`,
-        details: { revenue: rev, expenses: exp, net, open_invoices: openCnt, open_amount: openAmt, hot_opens: hotOpens.length, qualified: qualCnt, slack_posted: slackPosted },
+        summary: `Daily 7 AM briefing: ${hotOpens.length} hot opens, ${openCnt} open inv ($${openAmt}), ${totalEmailReady} email-ready (${runwayDays}d)${slackPosted ? ' -> #bdg-private' : ''}`,
+        details: { revenue: rev, expenses: exp, net, open_invoices: openCnt, open_amount: openAmt, hot_opens: hotOpens.length, qualified: qualCnt, email_ready: totalEmailReady, runway_days: runwayDays, roi_scoreboard: roiRows, slack_posted: slackPosted },
       };
     });
   }
