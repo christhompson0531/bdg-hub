@@ -4468,21 +4468,38 @@ async function sendLeadReplyAlertEmail(
   }
 }
 
+function detectAutoReply(subject: string, text: string): { isAuto: boolean; reason: string } {
+  const s = String(subject || '').trim();
+  const t = String(text || '').slice(0, 1500);
+  if (/^(automatic\s+reply|auto[\s-]*reply|auto[\s-]*response|autoreply|out\s+of\s+(?:the\s+)?office|ooo\b|vacation\s+(?:reply|response|auto)|away\s+from\s+(?:the\s+)?office|delivery\s+status\s+notification|undeliverable|returned\s+mail|mail\s+delivery\s+(?:failed|subsystem)|postmaster)/i.test(s)) {
+    return { isAuto: true, reason: 'auto_reply_subject' };
+  }
+  if (/\b(this\s+is\s+an\s+automated\s+(?:reply|response|message|email)|auto[\s-]*generated\s+(?:reply|response|message)|please\s+do\s+not\s+reply\s+to\s+this\s+(?:email|message)|out\s+of\s+(?:the\s+)?office|away\s+from\s+(?:the\s+)?office|currently\s+out\s+of\s+(?:the\s+)?office|on\s+vacation\s+until|office\s+(?:is|will\s+be)\s+closed|closed\s+for\s+(?:the\s+)?holidays?|limited\s+access\s+to\s+email|thank\s+you\s+for\s+(?:emailing|contacting).{0,80}(?:will\s+be\s+closed|out\s+of\s+(?:the\s+)?office|on\s+vacation))\b/i.test(t)) {
+    return { isAuto: true, reason: 'auto_reply_ooo_body' };
+  }
+  if (/\b(no\s+longer\s+(?:with|at|employed\s+by)|my\s+last\s+day\s+(?:with|at|was|is)|transitioning\s+into\s+a\s+new\s+journey\s+outside|please\s+update\s+your\s+contact\s+to\s+the\s+appropriate\s+person|no\s+longer\s+works?\s+(?:here|at|with)|this\s+(?:email\s+)?(?:address|box|inbox|account)\s+is\s+(?:no\s+longer\s+monitored|inactive|unmonitored))\b/i.test(t)) {
+    return { isAuto: true, reason: 'former_employee_auto_reply' };
+  }
+  return { isAuto: false, reason: '' };
+}
+
 app.post('/api/webhooks/lead-reply', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
   const body = await c.req.json<{
-    replies?: Array<{ from_email?: string; subject?: string; body_text?: string; received_at?: string; opt_out?: boolean }>;
+    replies?: Array<{ from_email?: string; subject?: string; body_text?: string; received_at?: string; opt_out?: boolean; auto_reply?: boolean }>;
     from_email?: string;
     subject?: string;
     body_text?: string;
     received_at?: string;
     opt_out?: boolean;
+    auto_reply?: boolean;
   }>();
 
   const items = Array.isArray(body.replies) ? body.replies : [body];
   let matched = 0;
   let unsubscribed = 0;
   let replied = 0;
+  let autoRepliesIgnored = 0;
 
   const optOutRegex =
     /\b(unsubscribe|remove\s+me|stop\s+(emailing|contacting|sending)|take\s+me\s+off|do\s+not\s+(contact|email)|don'?t\s+(contact|email|message)|opt[\s-]*out|not\s+interested|no\s+longer\s+interested|leave\s+(me|us)\s+alone|please\s+remove)\b/i;
@@ -4507,6 +4524,16 @@ app.post('/api/webhooks/lead-reply', async (c) => {
     const ts = item.received_at
       ? String(item.received_at).slice(0, 19).replace('T', ' ')
       : new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    // Skip automatic replies, OOO / holiday closures, bounce notifications, and former-employee notices
+    const autoCheck = item.auto_reply
+      ? { isAuto: true, reason: 'auto_reply_header' }
+      : detectAutoReply(subj, text || rawText);
+    if (autoCheck.isAuto && !Boolean(item.opt_out) && !optOutRegex.test(`${subj}\n${text.slice(0, 300)}`)) {
+      autoRepliesIgnored++;
+      console.log(JSON.stringify({ event: 'lead_reply_auto_suppressed', from: fromEmail, reason: autoCheck.reason, subject: subj.slice(0, 120) }));
+      continue;
+    }
 
     // Match by exact contact_email first, then by non-freemail root_domain on a sent lead
     const freemailDomains = new Set(['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'icloud.com', 'aol.com', 'sbcglobal.net', 'comcast.net']);
@@ -4624,7 +4651,7 @@ app.post('/api/webhooks/lead-reply', async (c) => {
     }
   }
 
-  return c.json({ ok: true, matched, replied, unsubscribed });
+  return c.json({ ok: true, matched, replied, unsubscribed, auto_replies_ignored: autoRepliesIgnored });
 });
 
 // === Lead & Monetization Campaigns (Create, View, Stats) ===
@@ -6422,13 +6449,18 @@ async function ingestBrevoEvents(
          ON CONFLICT(event_key) DO UPDATE SET
            lead_id = COALESCE(brevo_events.lead_id, excluded.lead_id),
            reason = CASE WHEN brevo_events.reason = '' AND excluded.reason != '' THEN excluded.reason ELSE brevo_events.reason END,
-           link = CASE WHEN brevo_events.link = '' AND excluded.link != '' THEN excluded.link ELSE brevo_events.link END`
+           link = CASE WHEN brevo_events.link = '' AND excluded.link != '' THEN excluded.link ELSE brevo_events.link END
+         WHERE (brevo_events.lead_id IS NULL AND excluded.lead_id IS NOT NULL)
+            OR (brevo_events.reason = '' AND excluded.reason != '')
+            OR (brevo_events.link = '' AND excluded.link != '')`
       )
       .bind(eventKey, leadId, normMsgId ? `<${normMsgId}>` : '', email, normType, eventAt, subject.slice(0, 200), tags.slice(0, 200), reason, link, source)
       .run();
 
-    if ((ins.meta?.changes ?? 0) > 0) insertedEvents++;
-    if (leadId) touchedLeads.add(leadId);
+    if ((ins.meta?.changes ?? 0) > 0) {
+      insertedEvents++;
+      if (leadId) touchedLeads.add(leadId);
+    }
   }
 
   const touchedLeadIds = Array.from(touchedLeads);
@@ -7253,8 +7285,14 @@ app.post('/api/automations/report', async (c) => {
                ssl_expires_at = COALESCE(NULLIF(?, ''), ssl_expires_at),
                last_checked_at = datetime('now'),
                updated_at = datetime('now')
-           WHERE LOWER(domain) = ?`
-        ).bind(st, exp, dom);
+           WHERE LOWER(domain) = ?
+             AND (
+               COALESCE(uptime_status, '') != ?
+               OR (NULLIF(?, '') IS NOT NULL AND COALESCE(ssl_expires_at, '') != ?)
+               OR last_checked_at IS NULL
+               OR last_checked_at < datetime('now', '-60 minutes')
+             )`
+        ).bind(st, exp, dom, st, exp, exp);
       });
     if (stmts.length > 0) {
       await c.env.DB.batch(stmts).catch(() => {});
@@ -10320,10 +10358,8 @@ export default {
     if (now.getUTCDay() === 1 && now.getUTCHours() === 14 && now.getUTCMinutes() >= 15 && now.getUTCMinutes() < 30) {
       tasks.push(executeCloudflareAutomation('cf-payment-audit', env, 'cron'));
     }
-    // Run hourly: Automation Watchdog (auto first-pass retry + Slack alert if still failing)
-    if (now.getUTCMinutes() < 15) {
-      tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));
-    }
+    // Run every 15 minutes: Automation Watchdog (auto first-pass retry + Slack alert if still failing)
+    tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));
     // Run daily at 7:00 AM Pacific Time (DST-aware): BDG Daily Growth & Revenue Advisor -> #bdg-private
     const ptParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(now);
     const ptHour = Number(ptParts.find((p) => p.type === 'hour')?.value || -1);
