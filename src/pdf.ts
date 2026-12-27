@@ -162,7 +162,7 @@ export async function generateInvoicePdf(
   // Right-aligned Company Masthead (pulled dynamically from company_settings)
   const bizName = safePdfText(company?.company_name || 'Bootstrap Digital Group');
   const locLines = wrapByWidth(
-    company?.location || '1043 Garland Ave, Unit C #698, San Jose, CA 95126-3159',
+    company?.location || '6469 Almaden Expressway, Ste 80, Unit #802, San Jose, CA 95120',
     font,
     8.5,
     240

@@ -7,7 +7,7 @@ export function escEmail(str: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
-export const BDG_MAILING_ADDRESS = '1043 Garland Ave, Unit C #698, San Jose, CA 95126';
+export const BDG_MAILING_ADDRESS = '6469 Almaden Expressway, Ste 80, Unit #802, San Jose, CA 95120';
 
 export interface BrandedEmailAction {
   label: string;
