@@ -7398,6 +7398,21 @@ app.get('/api/automations', async (c) => {
   });
 });
 
+app.post('/api/upwork/notify', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const webhook = c.env.SLACK_FINANCE_WEBHOOK_URL?.trim();
+  if (!webhook) return c.json({ error: 'SLACK_FINANCE_WEBHOOK_URL is not configured' }, 400);
+  const b = await c.req.json<{ text?: string }>().catch(() => ({} as { text?: string }));
+  const text = String(b.text || '').trim();
+  if (!text) return c.json({ error: 'text is required' }, 400);
+  const sRes = await fetch(webhook, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  return c.json({ ok: sRes.ok, status: sRes.status });
+});
+
 app.post('/api/automations/report', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
   const b = await c.req.json<Record<string, unknown>>();
