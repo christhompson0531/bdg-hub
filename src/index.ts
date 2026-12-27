@@ -5678,15 +5678,28 @@ async function runAutoSendBatch(
   errors: Array<{ id: number; root_domain: string; error: string }>;
 }> {
   const cs = await getCompanySettings(env.DB, env);
-  const campaign = cs.outreach_auto_send_campaign || 'bdg-local';
-  const dailyCap = cs.outreach_auto_send_daily_cap;
+  const primaryCampaign = cs.outreach_auto_send_campaign || 'bdg-usa-heartland';
+
+  // Load all active outbound_leads campaigns so Heartland, Industrial, and Local all auto-send concurrently under their own caps
+  const { results: activeCampaignRows } = await env.DB.prepare(
+    `SELECT slug, daily_cap FROM lead_campaigns
+     WHERE campaign_type = 'outbound_leads' AND status = 'active' AND daily_cap > 0
+     ORDER BY CASE WHEN slug = ? THEN 0 ELSE 1 END, id ASC`
+  )
+    .bind(primaryCampaign)
+    .all<{ slug: string; daily_cap: number }>();
+
+  const activeCampaigns = (activeCampaignRows && activeCampaignRows.length > 0)
+    ? activeCampaignRows
+    : [{ slug: primaryCampaign, daily_cap: cs.outreach_auto_send_daily_cap || 50 }];
+  const combinedDailyCap = activeCampaigns.reduce((sum, c) => sum + Number(c.daily_cap || 0), 0);
 
   if (env.STAGING_MODE === 'true') {
     return {
       skipped: true,
       reason: 'staging_mode',
-      campaign,
-      dailyCap,
+      campaign: primaryCampaign,
+      dailyCap: combinedDailyCap,
       sentTodayBefore: 0,
       sentNow: 0,
       sentTodayAfter: 0,
@@ -5698,8 +5711,8 @@ async function runAutoSendBatch(
     return {
       skipped: true,
       reason: 'missing_brevo_key',
-      campaign,
-      dailyCap,
+      campaign: primaryCampaign,
+      dailyCap: combinedDailyCap,
       sentTodayBefore: 0,
       sentNow: 0,
       sentTodayAfter: 0,
@@ -5712,8 +5725,8 @@ async function runAutoSendBatch(
     return {
       skipped: true,
       reason: 'disabled',
-      campaign,
-      dailyCap,
+      campaign: primaryCampaign,
+      dailyCap: combinedDailyCap,
       sentTodayBefore,
       sentNow: 0,
       sentTodayAfter: sentTodayBefore,
@@ -5723,13 +5736,20 @@ async function runAutoSendBatch(
   }
 
   const sentTodayBefore = await countLiveOutreachSentToday(env.DB);
-  const remaining = Math.max(0, dailyCap - sentTodayBefore);
-  if (remaining <= 0) {
+  const { results: sentByCampRows } = await env.DB.prepare(
+    `SELECT campaign, COUNT(*) AS cnt FROM lead_outreach_attempts
+     WHERE is_test_mode = 0 AND date(sent_at) = date('now') AND LOWER(TRIM(subject)) NOT LIKE 're:%'
+     GROUP BY campaign`
+  ).all<{ campaign: string; cnt: number }>();
+  const sentByCamp = new Map((sentByCampRows || []).map((r) => [r.campaign, Number(r.cnt || 0)]));
+
+  const totalRemaining = Math.max(0, combinedDailyCap - sentTodayBefore);
+  if (totalRemaining <= 0) {
     return {
       skipped: true,
       reason: 'daily_cap_reached',
-      campaign,
-      dailyCap,
+      campaign: primaryCampaign,
+      dailyCap: combinedDailyCap,
       sentTodayBefore,
       sentNow: 0,
       sentTodayAfter: sentTodayBefore,
@@ -5752,14 +5772,14 @@ async function runAutoSendBatch(
       actor: 'cron',
       role: 'system',
       action: 'lead.bounce_circuit_breaker',
-      target: campaign,
+      target: primaryCampaign,
       details: `Paused auto-send: ${hard24h}/${sent24h} (${((hard24h / sent24h) * 100).toFixed(1)}%) 24h hard-bounce rate exceeds 5%`,
     });
     return {
       skipped: true,
       reason: 'bounce_circuit_breaker',
-      campaign,
-      dailyCap,
+      campaign: primaryCampaign,
+      dailyCap: combinedDailyCap,
       sentTodayBefore: 0,
       sentNow: 0,
       sentTodayAfter: 0,
@@ -5768,7 +5788,7 @@ async function runAutoSendBatch(
     };
   }
 
-  const limit = Math.max(1, Math.min(5, remaining, Math.round(Number(opts.maxToSend ?? 2))));
+  const maxBatch = Math.max(1, Math.min(5, totalRemaining, Math.round(Number(opts.maxToSend ?? 3))));
   const statusClause = cs.outreach_require_approval ? `status = 'approved'` : `status IN ('approved', 'qualified')`;
   const selectReadySql = `SELECT * FROM leads
      WHERE campaign = ?
@@ -5785,29 +5805,30 @@ async function runAutoSendBatch(
      ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, revenue_score DESC, issue_count DESC, id ASC
      LIMIT ?`;
 
-  let effectiveCampaign = campaign;
-  let { results } = await env.DB.prepare(selectReadySql)
-    .bind(effectiveCampaign, limit)
-    .all<Record<string, unknown>>();
+  // Pick active campaigns sorted by lowest % of their daily_cap used today (balanced round-robin)
+  const sortedCampaigns = [...activeCampaigns]
+    .map((c) => {
+      const cap = Number(c.daily_cap || 0);
+      const sent = sentByCamp.get(c.slug) || 0;
+      const rem = Math.max(0, cap - sent);
+      return { slug: c.slug, cap, sent, rem, ratio: cap > 0 ? sent / cap : 1 };
+    })
+    .filter((c) => c.rem > 0)
+    .sort((a, b) => a.ratio - b.ratio);
 
-  // Auto-failover to another active outbound campaign if primary queue is empty
-  if (!results || results.length === 0) {
-    const fallbacks = await env.DB.prepare(
-      `SELECT slug FROM lead_campaigns
-       WHERE campaign_type = 'outbound_leads' AND status = 'active' AND slug != ?
-       ORDER BY id ASC`
-    )
-      .bind(campaign)
-      .all<{ slug: string }>();
-    for (const fb of fallbacks.results || []) {
-      const fbRes = await env.DB.prepare(selectReadySql)
-        .bind(fb.slug, limit)
-        .all<Record<string, unknown>>();
-      if (fbRes.results && fbRes.results.length > 0) {
-        effectiveCampaign = fb.slug;
-        results = fbRes.results;
-        break;
-      }
+  let effectiveCampaign = primaryCampaign;
+  let dailyCap = combinedDailyCap;
+  let results: Array<Record<string, unknown>> = [];
+  for (const camp of sortedCampaigns) {
+    const take = Math.min(maxBatch, camp.rem);
+    const campRes = await env.DB.prepare(selectReadySql)
+      .bind(camp.slug, take)
+      .all<Record<string, unknown>>();
+    if (campRes.results && campRes.results.length > 0) {
+      effectiveCampaign = camp.slug;
+      dailyCap = camp.cap;
+      results = campRes.results;
+      break;
     }
   }
 
@@ -5840,12 +5861,13 @@ async function runAutoSendBatch(
     }
   }
 
+  const campSentBefore = sentByCamp.get(effectiveCampaign) || 0;
   return {
     campaign: effectiveCampaign,
     dailyCap,
-    sentTodayBefore,
+    sentTodayBefore: campSentBefore,
     sentNow: sentLeads.length,
-    sentTodayAfter: sentTodayBefore + sentLeads.length,
+    sentTodayAfter: campSentBefore + sentLeads.length,
     sentLeads,
     errors,
   };
@@ -6832,8 +6854,8 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
   }
   if (key === 'cf-outreach-send') {
     return runTrackedAutomation(env, key, triggerType, async () => {
-      const r = await runAutoSendBatch(env, { maxToSend: 2 });
-      const msg = r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${r.sentNow} outreach emails (${r.sentTodayAfter}/${r.dailyCap} today)`;
+      const r = await runAutoSendBatch(env, { maxToSend: 3 });
+      const msg = r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${r.sentNow} (${r.campaign}: ${r.sentTodayAfter}/${r.dailyCap} today)`;
       return { summary: msg, details: r as unknown as Record<string, unknown> };
     });
   }
