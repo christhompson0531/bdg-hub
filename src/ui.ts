@@ -6836,8 +6836,14 @@ async function loadAutomations() {
       '</div>' +
     '</div>';
   };
+  const byFrequency = (a, b) => {
+    const ai = Number(a.expected_interval_min || 0) > 0 ? Number(a.expected_interval_min) : 999999;
+    const bi = Number(b.expected_interval_min || 0) > 0 ? Number(b.expected_interval_min) : 999999;
+    if (ai !== bi) return ai - bi;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  };
   const bdgSvcs = svcs.filter(s => s.category !== 'customer');
-  const custSvcs = svcs.filter(s => s.category === 'customer');
+  const custSvcs = svcs.filter(s => s.category === 'customer').sort(byFrequency);
   const groups = [
     { key: 'infra', title: 'Infrastructure & Uptime', desc: 'Sites, self-healing, watchdog, analytics & push email', cats: ['uptime', 'operations', 'inbox'] },
     { key: 'finance', title: 'Finance, Billing & Growth', desc: 'Invoices, pass-throughs, card audits & daily 7 AM advisor', cats: ['billing'] },
@@ -6851,7 +6857,7 @@ async function loadAutomations() {
     gridEl.style.gap = '18px';
     const renderedKeys = new Set();
     const sections = groups.map(g => {
-      const items = bdgSvcs.filter(s => g.cats.includes(s.category || 'operations'));
+      const items = bdgSvcs.filter(s => g.cats.includes(s.category || 'operations')).sort(byFrequency);
       items.forEach(s => renderedKeys.add(s.service_key));
       if (!items.length) return '';
       const okCnt = items.filter(s => s.health_state === 'healthy').length;
@@ -6867,7 +6873,7 @@ async function loadAutomations() {
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px">' + items.map(renderAutoCard).join('') + '</div>' +
       '</div>';
     }).filter(Boolean);
-    const other = bdgSvcs.filter(s => !renderedKeys.has(s.service_key));
+    const other = bdgSvcs.filter(s => !renderedKeys.has(s.service_key)).sort(byFrequency);
     if (other.length) {
       sections.push('<div style="border-top:1px solid var(--border);padding-top:12px"><div style="margin-bottom:10px"><strong style="font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--heading-accent)">Other Services</strong></div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px">' + other.map(renderAutoCard).join('') + '</div></div>');
     }
