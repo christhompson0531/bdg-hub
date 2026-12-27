@@ -4274,6 +4274,7 @@ async function pullRotatingSample5Pack(db: D1Database): Promise<
       `SELECT id, company_name, root_domain, city, category, contact_email, COALESCE(exported_count, 0) AS exported_count
        FROM leads
        WHERE pool_status = 'partner_pool'
+         AND email_kind = 'role_desk'
          AND COALESCE(mx_valid, 0) = 1
          AND COALESCE(TRIM(contact_email), '') != ''
          AND unsubscribed_at IS NULL

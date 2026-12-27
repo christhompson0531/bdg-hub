@@ -119,3 +119,9 @@ test('Email templates enforce Outlook MSO safety, Dark Mode meta, preheader, CAN
   assert.ok(emailSrc.includes('sanitizeOutreachPlainBody'), 'Missing runtime SSL trace sanitizer');
   assert.ok(!emailSrc.includes('Santa Clara, CA'), 'Stale Santa Clara city reference found in src/emails.ts');
 });
+
+test('Lead Monetization rotating sample 5-pack enforces role_desk only guardrail', () => {
+  const fnMatch = indexSrc.match(/async function pullRotatingSample5Pack[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'pullRotatingSample5Pack not found in src/index.ts');
+  assert.ok(fnMatch[0].includes("email_kind = 'role_desk'"), 'pullRotatingSample5Pack must restrict to role_desk emails only');
+});
