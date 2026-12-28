@@ -4773,9 +4773,27 @@ app.patch('/api/campaigns/:id', async (c) => {
   return c.json({ ok: true, id });
 });
 
+const _leadsSummaryCache = new Map<string, { ts: number; payload: Record<string, unknown> }>();
+const LEADS_SUMMARY_CACHE_MS = 60_000;
+
+app.get('/api/leads/domains', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const { results } = await c.env.DB.prepare('SELECT DISTINCT root_domain FROM leads WHERE root_domain != \'\'').all<{ root_domain: string }>();
+  const domains = (results || []).map((r) => r.root_domain);
+  return c.json({ ok: true, count: domains.length, domains });
+});
+
 app.get('/api/leads/summary', async (c) => {
   const campaign = c.req.query('campaign');
   const isFiltered = Boolean(campaign && campaign !== 'all');
+  const cacheKey = isFiltered ? String(campaign) : 'all';
+  const bypass = c.req.query('fresh') === '1';
+  if (!bypass) {
+    const hit = _leadsSummaryCache.get(cacheKey);
+    if (hit && Date.now() - hit.ts < LEADS_SUMMARY_CACHE_MS) {
+      return c.json(hit.payload);
+    }
+  }
   const where = isFiltered ? 'WHERE campaign = ?' : '';
   const binds = isFiltered ? [campaign] : [];
 
@@ -4858,7 +4876,7 @@ app.get('/api/leads/summary', async (c) => {
   const base = row || {};
   const contacted = Number(base.prospects_contacted || base.sent || 0);
   const totalMessages = Math.max(Number(attemptsRow?.cnt || 0), contacted);
-  return c.json({
+  const payload = {
     summary: {
       ...base,
       prospects_contacted: contacted,
@@ -4872,7 +4890,9 @@ app.get('/api/leads/summary', async (c) => {
     },
     byCampaign: byCampaignRes?.results || [],
     recentActivity: recentRes?.results || [],
-  });
+  };
+  _leadsSummaryCache.set(cacheKey, { ts: Date.now(), payload });
+  return c.json(payload);
 });
 
 app.get('/api/leads', async (c) => {
