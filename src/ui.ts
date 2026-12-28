@@ -299,7 +299,8 @@ export function renderDashboardHtml(opts: {
       ${
         canViewFinance
           ? `<a class="nav-btn" href="/ecosystem" data-tab="ecosystem" onclick="return navTo('ecosystem', this, event)">Ecosystem Map</a>
-      <a class="nav-btn" href="/automations" data-tab="automations" onclick="return navTo('automations', this, event)">Automation Health</a>`
+      <a class="nav-btn" href="/automations" data-tab="automations" onclick="return navTo('automations', this, event)">Automation Health</a>
+      <a class="nav-btn" href="/capacities" data-tab="capacities" onclick="return navTo('capacities', this, event)">Capacities &amp; Quotas</a>`
           : `<span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Ecosystem Map — Restricted, accessible to Admin and Director"><span>Ecosystem Map</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
       <span class="nav-btn locked tip tip-l" role="link" aria-disabled="true" tabindex="0" data-tip="Restricted · Accessible to Admin, Director" aria-label="Automation Health — Restricted, accessible to Admin and Director"><span>Automation Health</span><svg class="nav-lock-ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`
       }
@@ -508,6 +509,25 @@ export function renderDashboardHtml(opts: {
     </div>`
         : `<div class="card" style="color:var(--muted);font-size:13px">Financial reporting, Invoices, and Financial Ledger are restricted to <strong>Director</strong> and <strong>Admin</strong> roles.</div>`
     }
+  </section>
+
+  <section id="tab-capacities" class="tab">
+    <header>
+      <div>
+        <h1>Capacities &amp; Quotas <span style="font-size:13px;font-weight:500;color:var(--muted)">· Rate Limits, Free-Tier Ceilings &amp; Upgrade Watch</span></h1>
+      </div>
+      <div class="toolbar no-print" style="margin:0">
+        <span id="cap-updated" style="font-size:12px;color:var(--muted);margin-right:8px"></span>
+        <button type="button" class="btn btn-sm" onclick="loadCapacities()">Refresh</button>
+      </div>
+    </header>
+    <div class="kpi-grid" style="margin-bottom:16px">
+      <div class="card kpi"><div class="kpi-label">Healthy (&lt;75%)</div><div class="kpi-val green" id="cap-kpi-ok">—</div><div class="kpi-sub">Comfortably inside limits</div></div>
+      <div class="card kpi"><div class="kpi-label">Watch / Amber</div><div class="kpi-val amber" id="cap-kpi-warn">—</div><div class="kpi-sub">Plan cleanup or upgrade soon</div></div>
+      <div class="card kpi"><div class="kpi-label">Critical (≥85%)</div><div class="kpi-val red" id="cap-kpi-crit">—</div><div class="kpi-sub">Auto-alerts #bdg-private (24h dedup)</div></div>
+      <div class="card kpi"><div class="kpi-label">Brevo Sent Today</div><div class="kpi-val" id="cap-kpi-brevo">—</div><div class="kpi-sub">of 300/day free ceiling</div></div>
+    </div>
+    <div id="cap-groups-container" style="display:flex;flex-direction:column;gap:16px"></div>
   </section>
 
   <section id="tab-ecosystem" class="tab">
@@ -2807,7 +2827,7 @@ let DEFAULT_INVOICE_NOTE = ${JSON.stringify(opts.defaultInvoiceNote || '').repla
 const IS_ADMIN = ${isAdmin ? 'true' : 'false'};
 const VALID_TABS = {
   overview: 'Overview',
-  ...(CAN_VIEW_FINANCE ? { ecosystem: 'Ecosystem Map', automations: 'Automation Health', monetize: 'Lead Monetization', invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
+  ...(CAN_VIEW_FINANCE ? { ecosystem: 'Ecosystem Map', automations: 'Automation Health', capacities: 'Capacities & Quotas', monetize: 'Lead Monetization', invoices: 'Invoices', ledger: 'Financial Ledger' } : {}),
   leads: 'Leads & Outreach',
   clients: 'Projects & Clients',
   inquiries: 'Inquiries',
@@ -2934,7 +2954,7 @@ function showTab(name, btn, pushUrl = false) {
     toast('Access restricted: Company Settings require Admin role.', false);
     name = 'overview';
   }
-  if (!CAN_VIEW_FINANCE && (name === 'ecosystem' || name === 'automations' || name === 'monetize' || name === 'invoices' || name === 'ledger')) {
+  if (!CAN_VIEW_FINANCE && (name === 'ecosystem' || name === 'automations' || name === 'capacities' || name === 'monetize' || name === 'invoices' || name === 'ledger')) {
     toast('Access restricted: Ecosystem Map, Automation Health, Lead Monetization, Invoices & Financial Ledger require Director or Admin role.', false);
     name = 'overview';
   }
@@ -2967,6 +2987,7 @@ function showTab(name, btn, pushUrl = false) {
   }
   if (name === 'overview') loadDashboard();
   if (name === 'ecosystem') loadEcosystem();
+  if (name === 'capacities') loadCapacities();
   if (name === 'automations') loadAutomations();
   if (name === 'invoices') loadInvoices();
   if (name === 'ledger') loadTransactions();
@@ -6987,6 +7008,61 @@ function renderFlowSvg(t, a) {
     arrow('M 832 441 L 880 441', '#a855f7', 'edge', 856, 434) +
     box(882, 404, 285, 74, 'Cakeboot SaaS & Live Map', '*.cakeboot.com · Auto-Synced', '#a855f7', 'Autonomy: ' + (a.score || 0) + '% -> 100%', 'del_cakeboot_saas_platform') +
     '</svg>';
+}
+
+async function loadCapacities() {
+  const container = document.getElementById('cap-groups-container');
+  if (!container) return;
+  const d = await fetch('/api/capacities').then(r => r.json()).catch(() => ({}));
+  if (!d.ok) { container.innerHTML = '<div class="card" style="color:var(--muted)">Failed to load capacities.</div>'; return; }
+  const s = d.summary || {};
+  document.getElementById('cap-kpi-ok').textContent = s.healthyCount ?? 0;
+  document.getElementById('cap-kpi-warn').textContent = s.warnCount ?? 0;
+  document.getElementById('cap-kpi-crit').textContent = s.critCount ?? 0;
+  document.getElementById('cap-kpi-brevo').textContent = (s.brevoToday ?? 0) + ' / 300';
+  document.getElementById('cap-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+
+  const metrics = d.metrics || [];
+  const byProv = new Map();
+  metrics.forEach(m => {
+    const p = m.provider || 'Other';
+    if (!byProv.has(p)) byProv.set(p, []);
+    byProv.get(p).push(m);
+  });
+
+  const html = [];
+  for (const [prov, items] of byProv.entries()) {
+    const cards = items.map(m => {
+      const pct = Math.max(0, Math.min(100, Number(m.pct || 0)));
+      const warn = Number(m.warn_pct || 75);
+      const crit = Number(m.crit_pct || 85);
+      const color = pct >= crit ? '#ef4444' : pct >= warn ? '#f59e0b' : '#10b981';
+      const badgeCls = pct >= crit ? 'b-down' : pct >= warn ? 'b-sent' : 'b-up';
+      const badgeTxt = pct >= crit ? 'CRITICAL' : pct >= warn ? 'WATCH' : 'OK';
+      const usedTxt = m.limit_value > 0 ? (Number(m.used_value).toLocaleString() + ' / ' + Number(m.limit_value).toLocaleString() + ' ' + (m.unit || '')) : (Number(m.used_value).toLocaleString() + ' ' + (m.unit || ''));
+      return '<div class="card" style="padding:14px;border-left:3px solid ' + color + ';display:flex;flex-direction:column;gap:8px">' +
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
+          '<div style="font-weight:700;font-size:13.5px">' + esc(m.label) + '</div>' +
+          '<span class="badge ' + badgeCls + '">' + badgeTxt + ' · ' + pct.toFixed(1) + '%</span>' +
+        '</div>' +
+        '<div style="height:8px;background:var(--bg);border:1px solid var(--border);border-radius:999px;overflow:hidden">' +
+          '<div style="height:100%;width:' + pct + '%;background:' + color + ';border-radius:999px"></div>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-soft)">' +
+          '<strong>' + esc(usedTxt) + '</strong>' +
+          '<span style="color:var(--muted)">' + esc(m.reset_note || '') + '</span>' +
+        '</div>' +
+        (m.upgrade_hint ? '<div style="font-size:11.5px;color:var(--muted);border-top:1px solid var(--border);padding-top:6px">' + esc(m.upgrade_hint) + '</div>' : '') +
+      '</div>';
+    }).join('');
+    html.push(
+      '<div style="border-top:1px solid var(--border);padding-top:12px">' +
+        '<div style="margin-bottom:10px"><strong style="font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--heading-accent)">' + esc(prov) + '</strong></div>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px">' + cards + '</div>' +
+      '</div>'
+    );
+  }
+  container.innerHTML = html.length ? html.join('') : '<div class="card" style="color:var(--muted)">No capacity metrics reported yet. Bootpie sync_capacities.py populates this hourly.</div>';
 }
 
 async function loadEcosystem() {

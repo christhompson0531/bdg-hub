@@ -1298,9 +1298,10 @@ app.use('*', async (c, next) => {
     p.startsWith('/api/auth/totp/') ||
     (m === 'POST' && p.startsWith('/api/applicants/') && p.endsWith('/hire'));
 
-  const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem' || p === '/automations' || p === '/monetize';
+  const isFinancePage = p === '/invoices' || p === '/ledger' || p === '/ecosystem' || p === '/automations' || p === '/capacities' || p === '/monetize';
   const isSpamBuyerUpsertWebhook = m === 'POST' && p === '/api/spam-buyers/upsert';
   const isAutomationReportWebhook = m === 'POST' && p === '/api/automations/report';
+  const isCapacitiesReportWebhook = m === 'POST' && p === '/api/capacities/report';
   const isFinanceApi =
     p === '/api/invoices' ||
     p.startsWith('/api/invoices/') ||
@@ -1309,6 +1310,7 @@ app.use('*', async (c, next) => {
     p === '/api/ecosystem' ||
     p.startsWith('/api/ecosystem/') ||
     ((p === '/api/automations' || p.startsWith('/api/automations/')) && !isAutomationReportWebhook) ||
+    ((p === '/api/capacities' || p.startsWith('/api/capacities/')) && !isCapacitiesReportWebhook) ||
     p === '/api/monetize' ||
     p.startsWith('/api/monetize/') ||
     ((p === '/api/spam-buyers' || p.startsWith('/api/spam-buyers/')) && !isSpamBuyerUpsertWebhook);
@@ -7398,6 +7400,136 @@ app.get('/api/automations', async (c) => {
   });
 });
 
+app.get('/api/capacities', async (c) => {
+  const [rowsRes, sentBreakdown, leadsCnt, spamSentToday] = await Promise.all([
+    c.env.DB.prepare('SELECT * FROM capacity_metrics ORDER BY pct DESC, provider ASC, label ASC').all<Record<string, unknown>>(),
+    getLiveOutreachSentTodayBreakdown(c.env.DB),
+    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM leads').first<{ cnt: number }>(),
+    countSpamOffersSentToday(c.env.DB),
+  ]);
+  const liveBrevoUsed = sentBreakdown.total + spamSentToday;
+  const metrics = (rowsRes.results || []).slice();
+  // Always inject live Brevo daily send metric directly from D1
+  const existingBrevoIdx = metrics.findIndex((m) => m.metric_key === 'brevo_daily_sends');
+  const brevoCard = {
+    metric_key: 'brevo_daily_sends',
+    provider: 'Brevo Email',
+    label: 'Daily Emails Sent (Outreach + Follow-ups + Spam)',
+    used_value: liveBrevoUsed,
+    limit_value: 300,
+    unit: 'emails/day',
+    pct: Number(((liveBrevoUsed / 300) * 100).toFixed(1)),
+    reset_note: 'Resets midnight UTC (4 PM PT)',
+    warn_pct: 75,
+    crit_pct: 90,
+    upgrade_hint: 'Starter $9/mo unlocks 5,000/mo+ without daily 300 cap',
+    source: 'd1_live',
+    updated_at: new Date().toISOString(),
+  };
+  if (existingBrevoIdx >= 0) metrics[existingBrevoIdx] = brevoCard;
+  else metrics.push(brevoCard);
+
+  const warnCount = metrics.filter((m) => Number(m.pct || 0) >= Number(m.warn_pct || 75) && Number(m.pct || 0) < Number(m.crit_pct || 85)).length;
+  const critCount = metrics.filter((m) => Number(m.pct || 0) >= Number(m.crit_pct || 85)).length;
+  return c.json({
+    ok: true,
+    metrics: metrics.sort((a, b) => Number(b.pct || 0) - Number(a.pct || 0)),
+    summary: {
+      total: metrics.length,
+      warnCount,
+      critCount,
+      healthyCount: Math.max(0, metrics.length - warnCount - critCount),
+      leadsTotal: Number(leadsCnt?.cnt || 0),
+      brevoToday: liveBrevoUsed,
+    },
+    updatedAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/capacities/report', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const b = await c.req.json<{ metrics?: Array<Record<string, unknown>> }>().catch(() => ({} as { metrics?: Array<Record<string, unknown>> }));
+  const items = Array.isArray(b.metrics) ? b.metrics : [];
+  if (!items.length) return c.json({ error: 'metrics array is required' }, 400);
+
+  const alerts: string[] = [];
+  for (const m of items) {
+    const key = String(m.metric_key || '').trim();
+    if (!key) continue;
+    const used = Number(m.used_value || 0);
+    const lim = Number(m.limit_value || 0);
+    const pct = lim > 0 ? Number(((used / lim) * 100).toFixed(1)) : Number(m.pct || 0);
+    const warnPct = Number(m.warn_pct ?? 75);
+    const critPct = Number(m.crit_pct ?? 85);
+    const prev = await c.env.DB.prepare('SELECT alerted_at FROM capacity_metrics WHERE metric_key = ?')
+      .bind(key)
+      .first<{ alerted_at: string | null }>();
+
+    let shouldAlert = false;
+    if (pct >= warnPct) {
+      const lastMs = prev?.alerted_at ? Date.parse(prev.alerted_at + (prev.alerted_at.endsWith('Z') ? '' : 'Z')) : 0;
+      if (!lastMs || Date.now() - lastMs > 24 * 60 * 60 * 1000) {
+        shouldAlert = true;
+      }
+    }
+
+    await c.env.DB.prepare(
+      `INSERT INTO capacity_metrics (metric_key, provider, label, used_value, limit_value, unit, pct, reset_note, warn_pct, crit_pct, upgrade_hint, source, alerted_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(metric_key) DO UPDATE SET
+         provider = excluded.provider,
+         label = excluded.label,
+         used_value = excluded.used_value,
+         limit_value = excluded.limit_value,
+         unit = excluded.unit,
+         pct = excluded.pct,
+         reset_note = excluded.reset_note,
+         warn_pct = excluded.warn_pct,
+         crit_pct = excluded.crit_pct,
+         upgrade_hint = excluded.upgrade_hint,
+         source = excluded.source,
+         alerted_at = CASE WHEN ? = 1 THEN datetime('now') WHEN excluded.pct < excluded.warn_pct THEN NULL ELSE capacity_metrics.alerted_at END,
+         updated_at = datetime('now')`
+    )
+      .bind(
+        key,
+        String(m.provider || 'Other'),
+        String(m.label || key),
+        used,
+        lim,
+        String(m.unit || ''),
+        pct,
+        String(m.reset_note || ''),
+        warnPct,
+        critPct,
+        String(m.upgrade_hint || ''),
+        String(m.source || 'bootpie'),
+        shouldAlert ? new Date().toISOString() : (prev?.alerted_at || null),
+        shouldAlert ? 1 : 0
+      )
+      .run();
+
+    if (shouldAlert) {
+      const icon = pct >= critPct ? ':rotating_light:' : ':warning:';
+      alerts.push(`${icon} *${String(m.provider || 'System')} — ${String(m.label || key)}:* *${pct}%* (${used}/${lim} ${String(m.unit || '')})${m.upgrade_hint ? `\n  _Tip: ${String(m.upgrade_hint)}_` : ''}`);
+    }
+  }
+
+  let slackSent = false;
+  if (alerts.length > 0 && c.env.SLACK_FINANCE_WEBHOOK_URL?.trim()) {
+    const sRes = await fetch(c.env.SLACK_FINANCE_WEBHOOK_URL.trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: `:bar_chart: *BDG Capacity & Quota Early Warning*\n${alerts.join('\n')}\nView dashboard: https://cakeboot.bootstrapdigitalgroup.com/capacities`,
+      }),
+    });
+    slackSent = sRes.ok;
+  }
+
+  return c.json({ ok: true, upserted: items.length, alertsSent: alerts.length, slackSent });
+});
+
 app.post('/api/upwork/notify', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
   const webhook = c.env.SLACK_FINANCE_WEBHOOK_URL?.trim();
@@ -10496,33 +10628,40 @@ export default {
   async scheduled(_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext): Promise<void> {
     if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) return;
     const now = new Date();
-    const tasks: Promise<unknown>[] = [
-      executeCloudflareAutomation('cf-brevo-sync', env, 'cron'),
-      executeCloudflareAutomation('cf-outreach-send', env, 'cron'),
-      executeCloudflareAutomation('cf-spam-send', env, 'cron'),
-    ];
+    const min = now.getUTCMinutes();
+    const isTopOrHalf = min < 15 || (min >= 30 && min < 45);
+    const tasks: Promise<unknown>[] = [];
+
+    // Stagger heavy subrequest jobs across :00/:30 vs :15/:45 to stay safely under CF Workers 50-subrequest free limit
+    if (isTopOrHalf) {
+      tasks.push(executeCloudflareAutomation('cf-brevo-sync', env, 'cron'));
+    } else {
+      tasks.push(
+        executeCloudflareAutomation('cf-outreach-send', env, 'cron'),
+        executeCloudflareAutomation('cf-spam-send', env, 'cron'),
+        executeCloudflareAutomation('cf-watchdog', env, 'cron')
+      );
+    }
     // Run nightly billing & lead-hygiene automation (~01:00 AM PST / 09:00 UTC)
-    if (now.getUTCHours() === 9 && now.getUTCMinutes() < 15) {
+    if (now.getUTCHours() === 9 && min < 15) {
       tasks.push(
         executeCloudflareAutomation('cf-passthrough-reconcile', env, 'cron'),
         executeCloudflareAutomation('cf-recurring-invoices', env, 'cron'),
         executeCloudflareAutomation('cf-retire-cold-leads', env, 'cron')
       );
     }
-    // Run daily Day-5 follow-up outreach (~10:00 AM PST / 18:00 UTC)
-    if (now.getUTCHours() === 18 && now.getUTCMinutes() < 15) {
+    // Run daily Day-5 follow-up outreach (~10:00 AM PST / 18:15 UTC — offset from :00 sites check)
+    if (now.getUTCHours() === 18 && min >= 15 && min < 30) {
       tasks.push(executeCloudflareAutomation('cf-day5-followup', env, 'cron'));
     }
     // Run every 6 hours: Sites HTTP Uptime Sync (~00:00, 06:00, 12:00, 18:00 UTC)
-    if (now.getUTCHours() % 6 === 0 && now.getUTCMinutes() < 15) {
+    if (now.getUTCHours() % 6 === 0 && min < 15) {
       tasks.push(executeCloudflareAutomation('cf-sites-health', env, 'cron'));
     }
     // Run weekly Monday ~06:15 PST (14:15 UTC): Payment Method Expiry Audit
-    if (now.getUTCDay() === 1 && now.getUTCHours() === 14 && now.getUTCMinutes() >= 15 && now.getUTCMinutes() < 30) {
+    if (now.getUTCDay() === 1 && now.getUTCHours() === 14 && min >= 15 && min < 30) {
       tasks.push(executeCloudflareAutomation('cf-payment-audit', env, 'cron'));
     }
-    // Run every 15 minutes: Automation Watchdog (auto first-pass retry + Slack alert if still failing)
-    tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));
     // Run daily at 7:00 AM Pacific Time (DST-aware): BDG Daily Growth & Revenue Advisor -> #bdg-private
     const ptParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(now);
     const ptHour = Number(ptParts.find((p) => p.type === 'hour')?.value || -1);
@@ -10531,7 +10670,7 @@ export default {
       tasks.push(executeCloudflareAutomation('cf-growth-advisor', env, 'cron'));
     }
     // Run monthly on the 1st at ~08:00 AM PST (16:00 UTC): Private Financial & Pipeline Digest
-    if (now.getUTCDate() === 1 && now.getUTCHours() === 16 && now.getUTCMinutes() < 15) {
+    if (now.getUTCDate() === 1 && now.getUTCHours() === 16 && min < 15) {
       tasks.push(executeCloudflareAutomation('cf-monthly-digest', env, 'cron'));
     }
     ctx.waitUntil(Promise.all(tasks));
