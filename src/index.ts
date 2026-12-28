@@ -6976,6 +6976,7 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       const nowMs = Date.now();
       const autoFixed: string[] = [];
       const stillFailing: Array<{ key: string; name: string; issue: string }> = [];
+      let inlineRetriesUsed = 0;
 
       for (const s of results || []) {
         const svcKey = String(s.service_key || '');
@@ -6996,8 +6997,14 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
           ? `Failing (${Number(s.consecutive_failures || 1)}x): ${String(s.last_error || 'Error')}`
           : `Stale (${ageMin}m since last run, expected <= ${Math.round(expMin * 1.5)}m)`;
 
-        // Auto first-pass fix: retry Cloudflare Worker tasks once
-        if (svcKey.startsWith('cf-') && svcKey !== 'cf-inbound-email-push') {
+        // Auto first-pass fix: cap at 1 inline CF Worker retry per invocation & skip heavy fan-out jobs to stay under CF's 50-subrequest free limit
+        const canRetryInline =
+          svcKey.startsWith('cf-') &&
+          svcKey !== 'cf-inbound-email-push' &&
+          svcKey !== 'cf-sites-health' &&
+          (triggerType === 'manual' || inlineRetriesUsed < 1);
+        if (canRetryInline) {
+          inlineRetriesUsed++;
           const retryRes = await executeCloudflareAutomation(svcKey, env, 'cron');
           if (retryRes && retryRes.ok) {
             autoFixed.push(`${svcKey} (${retryRes.summary || 'recovered'})`);
@@ -10657,45 +10664,48 @@ export default {
     const isTopOrHalf = min < 15 || (min >= 30 && min < 45);
     const tasks: Promise<unknown>[] = [];
 
-    // Stagger heavy subrequest jobs across :00/:30 vs :15/:45 to stay safely under CF Workers 50-subrequest free limit
+    // Check scheduled heavy slots first so cf-brevo-sync yields on :00 spikes (keeps every invocation well under CF's 50-subrequest free limit)
+    const ptParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(now);
+    const ptHour = Number(ptParts.find((p) => p.type === 'hour')?.value || -1);
+    const ptMin = Number(ptParts.find((p) => p.type === 'minute')?.value || -1);
+
+    const runNightly = now.getUTCHours() === 9 && min < 15;
+    const runSitesHealth = now.getUTCHours() % 6 === 0 && min < 15;
+    const runGrowthAdvisor = ptHour === 7 && ptMin < 15;
+    const runMonthlyDigest = now.getUTCDate() === 1 && now.getUTCHours() === 16 && min < 15;
+    const hasTopSlotJob = runNightly || runSitesHealth || runGrowthAdvisor || runMonthlyDigest;
+
     if (isTopOrHalf) {
-      tasks.push(executeCloudflareAutomation('cf-brevo-sync', env, 'cron'));
+      if (!hasTopSlotJob) {
+        tasks.push(executeCloudflareAutomation('cf-brevo-sync', env, 'cron'));
+      }
     } else {
+      const runDay5 = now.getUTCHours() === 18 && min >= 15 && min < 30;
+      const runPaymentAudit = now.getUTCDay() === 1 && now.getUTCHours() === 14 && min >= 15 && min < 30;
       tasks.push(
         executeCloudflareAutomation('cf-outreach-send', env, 'cron'),
-        executeCloudflareAutomation('cf-spam-send', env, 'cron'),
-        executeCloudflareAutomation('cf-watchdog', env, 'cron')
+        executeCloudflareAutomation('cf-spam-send', env, 'cron')
       );
+      if (!runDay5 && !runPaymentAudit) {
+        tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));
+      }
+      if (runDay5) tasks.push(executeCloudflareAutomation('cf-day5-followup', env, 'cron'));
+      if (runPaymentAudit) tasks.push(executeCloudflareAutomation('cf-payment-audit', env, 'cron'));
     }
-    // Run nightly billing & lead-hygiene automation (~01:00 AM PST / 09:00 UTC)
-    if (now.getUTCHours() === 9 && min < 15) {
+    if (runNightly) {
       tasks.push(
         executeCloudflareAutomation('cf-passthrough-reconcile', env, 'cron'),
         executeCloudflareAutomation('cf-recurring-invoices', env, 'cron'),
         executeCloudflareAutomation('cf-retire-cold-leads', env, 'cron')
       );
     }
-    // Run daily Day-5 follow-up outreach (~10:00 AM PST / 18:15 UTC — offset from :00 sites check)
-    if (now.getUTCHours() === 18 && min >= 15 && min < 30) {
-      tasks.push(executeCloudflareAutomation('cf-day5-followup', env, 'cron'));
-    }
-    // Run every 6 hours: Sites HTTP Uptime Sync (~00:00, 06:00, 12:00, 18:00 UTC)
-    if (now.getUTCHours() % 6 === 0 && min < 15) {
+    if (runSitesHealth) {
       tasks.push(executeCloudflareAutomation('cf-sites-health', env, 'cron'));
     }
-    // Run weekly Monday ~06:15 PST (14:15 UTC): Payment Method Expiry Audit
-    if (now.getUTCDay() === 1 && now.getUTCHours() === 14 && min >= 15 && min < 30) {
-      tasks.push(executeCloudflareAutomation('cf-payment-audit', env, 'cron'));
-    }
-    // Run daily at 7:00 AM Pacific Time (DST-aware): BDG Daily Growth & Revenue Advisor -> #bdg-private
-    const ptParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(now);
-    const ptHour = Number(ptParts.find((p) => p.type === 'hour')?.value || -1);
-    const ptMin = Number(ptParts.find((p) => p.type === 'minute')?.value || -1);
-    if (ptHour === 7 && ptMin < 15) {
+    if (runGrowthAdvisor) {
       tasks.push(executeCloudflareAutomation('cf-growth-advisor', env, 'cron'));
     }
-    // Run monthly on the 1st at ~08:00 AM PST (16:00 UTC): Private Financial & Pipeline Digest
-    if (now.getUTCDate() === 1 && now.getUTCHours() === 16 && min < 15) {
+    if (runMonthlyDigest) {
       tasks.push(executeCloudflareAutomation('cf-monthly-digest', env, 'cron'));
     }
     ctx.waitUntil(Promise.all(tasks));
