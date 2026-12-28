@@ -4934,15 +4934,20 @@ app.get('/api/leads', async (c) => {
   const rawLimit = Number(c.req.query('limit') || 250);
   const safeLimit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(5000, Math.round(rawLimit))) : 250;
 
+  const orderClause =
+    brevo === 'hot_opens'
+      ? 'open_count DESC, revenue_score DESC, issue_count DESC'
+      : 'revenue_score DESC, issue_count DESC';
+
   const { results } = await c.env.DB.prepare(`
     SELECT leads.*,
-      (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = leads.id AND be.event_type IN ('opened','proxy_opened','clicked')) AS open_count
+      CASE WHEN leads.sent_at IS NOT NULL OR COALESCE(leads.brevo_status, '') != ''
+        THEN (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = leads.id AND be.event_type IN ('opened','proxy_opened','clicked'))
+        ELSE 0
+      END AS open_count
     FROM leads
     WHERE ${clauses.join(' AND ')}
-    ORDER BY
-      CASE WHEN '${brevo}' = 'hot_opens' THEN open_count ELSE 0 END DESC,
-      revenue_score DESC,
-      issue_count DESC,
+    ORDER BY ${orderClause},
       CASE status WHEN 'qualified' THEN 0 WHEN 'replied' THEN 1 WHEN 'new' THEN 2 WHEN 'sent' THEN 3 WHEN 'won' THEN 4 ELSE 5 END,
       id DESC
     LIMIT ?
@@ -5118,14 +5123,22 @@ app.post('/api/leads/upsert', async (c) => {
   let updated = 0;
   let skippedBlocked = 0;
 
+  // Preload blocklist & DNC registry once per batch instead of 3 D1 queries per item
+  const [blockRows, dncRows] = await Promise.all([
+    c.env.DB.prepare('SELECT root_domain FROM lead_blocklist').all<{ root_domain: string }>(),
+    c.env.DB.prepare('SELECT email, root_domain FROM lead_do_not_contact').all<{ email: string; root_domain: string }>(),
+  ]);
+  const blockedDomains = new Set((blockRows.results || []).map((r) => String(r.root_domain || '').toLowerCase().trim()).filter(Boolean));
+  const dncEmails = new Set((dncRows.results || []).map((r) => String(r.email || '').toLowerCase().trim()).filter(Boolean));
+  const dncDomains = new Set((dncRows.results || []).map((r) => String(r.root_domain || '').toLowerCase().trim()).filter(Boolean));
+
   for (const item of items) {
     const rootDomain = String(item.root_domain || '').toLowerCase().replace(/^www\./, '').trim();
+    const emailLower = String(item.contact_email || '').toLowerCase().trim();
     const campaign = String(item.campaign || 'bdg-local').trim();
     if (!rootDomain) continue;
 
-    const blocked = await c.env.DB.prepare('SELECT root_domain FROM lead_blocklist WHERE root_domain = ?').bind(rootDomain).first();
-    const dncCheck = await lookupDncGuardrail(c.env.DB, String(item.contact_email || ''), rootDomain);
-    if (blocked || dncCheck.blocked) {
+    if (blockedDomains.has(rootDomain) || dncDomains.has(rootDomain) || (emailLower && dncEmails.has(emailLower))) {
       skippedBlocked++;
       continue;
     }
@@ -7466,7 +7479,7 @@ app.get('/api/capacities', async (c) => {
   const d1ReadCard = {
     metric_key: 'cf_d1_daily_reads',
     provider: 'Cloudflare',
-    label: 'D1 Rows Read Today (Est. — Option A)',
+    label: 'D1 Rows Read Today (Live CF GraphQL)',
     used_value: estReadsToday,
     limit_value: 5000000,
     unit: 'rows/day',
