@@ -7431,14 +7431,39 @@ app.get('/api/capacities', async (c) => {
 
   const warnCount = metrics.filter((m) => Number(m.pct || 0) >= Number(m.warn_pct || 75) && Number(m.pct || 0) < Number(m.crit_pct || 85)).length;
   const critCount = metrics.filter((m) => Number(m.pct || 0) >= Number(m.crit_pct || 85)).length;
+  // Option A: expose live D1 daily read estimate vs 5,000,000/day free cap
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const readKey = `d1_reads_${todayUtc}`;
+  const readRow = await c.env.DB.prepare('SELECT used_value FROM capacity_metrics WHERE metric_key = ?').bind(readKey).first<{ used_value: number }>();
+  const estReadsToday = Number(readRow?.used_value || 0);
+  const d1ReadIdx = metrics.findIndex((m) => m.metric_key === 'cf_d1_daily_reads');
+  const d1ReadCard = {
+    metric_key: 'cf_d1_daily_reads',
+    provider: 'Cloudflare',
+    label: 'D1 Rows Read Today (Est. — Option A)',
+    used_value: estReadsToday,
+    limit_value: 5000000,
+    unit: 'rows/day',
+    pct: Number(((estReadsToday / 5000000) * 100).toFixed(2)),
+    reset_note: 'Resets midnight UTC (4 PM PT)',
+    warn_pct: 75,
+    crit_pct: 85,
+    upgrade_hint: 'Workers Paid $5/mo unlocks 25B rows read/mo (5,000x free cap)',
+    source: 'd1_in_worker',
+    updated_at: new Date().toISOString(),
+  };
+  if (d1ReadIdx >= 0) metrics[d1ReadIdx] = d1ReadCard;
+  else metrics.push(d1ReadCard);
+  const finalWarn = metrics.filter((m) => Number(m.pct || 0) >= Number(m.warn_pct || 75) && Number(m.pct || 0) < Number(m.crit_pct || 85)).length;
+  const finalCrit = metrics.filter((m) => Number(m.pct || 0) >= Number(m.crit_pct || 85)).length;
   return c.json({
     ok: true,
-    metrics: metrics.sort((a, b) => Number(b.pct || 0) - Number(a.pct || 0)),
+    metrics: metrics.filter((m) => !String(m.metric_key || '').startsWith('d1_reads_')).sort((a, b) => Number(b.pct || 0) - Number(a.pct || 0)),
     summary: {
-      total: metrics.length,
-      warnCount,
-      critCount,
-      healthyCount: Math.max(0, metrics.length - warnCount - critCount),
+      total: metrics.filter((m) => !String(m.metric_key || '').startsWith('d1_reads_')).length,
+      warnCount: finalWarn,
+      critCount: finalCrit,
+      healthyCount: Math.max(0, metrics.filter((m) => !String(m.metric_key || '').startsWith('d1_reads_')).length - finalWarn - finalCrit),
       leadsTotal: Number(leadsCnt?.cnt || 0),
       brevoToday: liveBrevoUsed,
     },
