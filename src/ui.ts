@@ -6036,6 +6036,7 @@ async function saveLeadDetails() {
   const brevoStatus = document.getElementById('lead-brevo-status').value;
   const bouncedOrUnsubAt = document.getElementById('lead-bounced-at').value.trim();
   const isUnsub = brevoStatus === 'spam' || brevoStatus === 'unsubscribed';
+  const isBounce = Boolean(bounceType) || ['soft_bounce', 'hard_bounce', 'blocked', 'invalid', 'deferred', 'error'].includes(brevoStatus);
   const res = await fetch('/api/leads/' + id, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -6050,7 +6051,7 @@ async function saveLeadDetails() {
       opened_at: document.getElementById('lead-opened-at').value.trim(),
       clicked_at: document.getElementById('lead-clicked-at').value.trim(),
       bounce_type: bounceType,
-      bounced_at: isUnsub ? '' : bouncedOrUnsubAt,
+      bounced_at: isBounce ? bouncedOrUnsubAt : '',
       unsubscribed_at: isUnsub ? bouncedOrUnsubAt : '',
       bounce_reason: document.getElementById('lead-bounce-reason').value.trim(),
     }),
