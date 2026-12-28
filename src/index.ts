@@ -5353,11 +5353,15 @@ app.patch('/api/leads/:id{[0-9]+}', async (c) => {
       reason: nextBounceReason || 'Marked Do Not Contact in Cakeboot',
     });
   } else {
-    if (body.undo_dnc && String(lead.status || '') === 'do_not_contact') {
+    const leavingManualDnc =
+      (status && status !== 'do_not_contact' && String(lead.status || '') === 'do_not_contact') ||
+      Boolean(body.undo_dnc);
+    if (leavingManualDnc) {
       const dom = String(lead.root_domain || '').trim().toLowerCase();
+      const em = String(body.contact_email ?? lead.contact_email ?? '').trim().toLowerCase();
       await c.env.DB.prepare(
-        "DELETE FROM lead_do_not_contact WHERE source = 'manual' AND (lead_id = ? OR (? != '' AND LOWER(TRIM(root_domain)) = ?))"
-      ).bind(id, dom, dom).run();
+        "DELETE FROM lead_do_not_contact WHERE source = 'manual' AND (lead_id = ? OR (? != '' AND LOWER(TRIM(root_domain)) = ?) OR (? != '' AND LOWER(TRIM(email)) = ?))"
+      ).bind(id, dom, dom, em, em).run();
     }
     if (status === 'replied') {
       await c.env.DB.prepare("UPDATE leads SET replied_at = COALESCE(replied_at, datetime('now')) WHERE id = ?").bind(id).run();
