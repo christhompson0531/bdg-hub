@@ -1167,7 +1167,7 @@ export function renderDashboardHtml(opts: {
     </header>
     <div style="font-size:12px;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <span><strong>Tip:</strong> Use <strong>+ Add Lead</strong> manually, or wire Cakeboot directly to your website contact form to capture leads automatically — plus custom AI lead discovery &amp; management with <strong>Bootstrap Digital Group</strong> services.</span>
-      <a href="https://bootstrapdigitalgroup.com" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;white-space:nowrap">Setup Auto-Capture &rarr;</a>
+      <a href="https://bootstrapdigitalgroup.com/contact/" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;text-decoration:none;white-space:nowrap">Setup Auto-Capture &rarr;</a>
     </div>
 
     <div id="leads-queue-view">
