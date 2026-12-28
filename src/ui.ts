@@ -2619,10 +2619,32 @@ function toggleMobileNav() {
   if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
-function toast(msg, ok = true) {
+let _toastTimer = null;
+let _toastUndoFn = null;
+function triggerToastUndo() {
+  const fn = _toastUndoFn;
+  _toastUndoFn = null;
+  if (_toastTimer) { clearTimeout(_toastTimer); _toastTimer = null; }
   const el = document.getElementById('toast');
-  el.innerHTML = '<div class="alert ' + (ok ? 'alert-ok' : 'alert-warn') + '">' + esc(msg) + '</div>';
-  setTimeout(() => { el.innerHTML = ''; }, 5000);
+  if (el) el.innerHTML = '';
+  if (typeof fn === 'function') fn();
+}
+function toast(msg, ok = true, opts = null) {
+  const el = document.getElementById('toast');
+  if (_toastTimer) { clearTimeout(_toastTimer); _toastTimer = null; }
+  const hasUndo = Boolean(opts && typeof opts.onUndo === 'function');
+  _toastUndoFn = hasUndo ? opts.onUndo : null;
+  const duration = Number((opts && opts.duration) || (hasUndo ? 8000 : 5000));
+  if (hasUndo) {
+    el.innerHTML =
+      '<div class="alert ' + (ok ? 'alert-ok' : 'alert-warn') + '" style="display:flex;align-items:center;justify-content:space-between;gap:14px;">' +
+        '<span>' + esc(msg) + '</span>' +
+        '<button type="button" class="btn btn-sm btn-ghost" style="margin-left:auto;padding:2px 10px;border:1px solid currentColor;font-weight:700;cursor:pointer;" onclick="triggerToastUndo()">Undo</button>' +
+      '</div>';
+  } else {
+    el.innerHTML = '<div class="alert ' + (ok ? 'alert-ok' : 'alert-warn') + '">' + esc(msg) + '</div>';
+  }
+  _toastTimer = setTimeout(() => { _toastUndoFn = null; el.innerHTML = ''; _toastTimer = null; }, duration);
 }
 
 const NON_SORTABLE_HEADERS = new Set(['actions', 'password', '2fa & notes']);
@@ -6100,11 +6122,42 @@ async function markLeadSentManual() {
 }
 
 async function setLeadStatus(id, status) {
-  await fetch('/api/leads/' + id, {
+  const res = await fetch('/api/leads/' + id, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status })
   });
-  toast('Lead updated to ' + fmtLabel(status));
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    toast(d.error || 'Failed to update lead', false);
+    return;
+  }
+  const prevStatus = d.previous_status || '';
+  const prevPool = d.previous_pool_status || '';
+  const canUndo = prevStatus && prevStatus !== status;
+  toast(
+    'Lead updated to ' + fmtLabel(status),
+    true,
+    canUndo
+      ? {
+          duration: 8000,
+          onUndo: async () => {
+            const payload = { status: prevStatus };
+            if (prevPool) payload.pool_status = prevPool;
+            if (status === 'do_not_contact') payload.undo_dnc = true;
+            const uRes = await fetch('/api/leads/' + id, {
+              method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            if (uRes.ok) {
+              toast('Undone — lead restored to ' + fmtLabel(prevStatus));
+              loadLeads();
+            } else {
+              toast('Undo failed', false);
+            }
+          }
+        }
+      : null
+  );
   loadLeads();
 }
 

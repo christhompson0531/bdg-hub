@@ -5352,10 +5352,25 @@ app.patch('/api/leads/:id{[0-9]+}', async (c) => {
       source: nextBrevoStatus === 'spam' || nextBrevoStatus === 'unsubscribed' ? 'brevo' : 'manual',
       reason: nextBounceReason || 'Marked Do Not Contact in Cakeboot',
     });
-  } else if (status === 'replied') {
-    await c.env.DB.prepare("UPDATE leads SET replied_at = COALESCE(replied_at, datetime('now')) WHERE id = ?").bind(id).run();
+  } else {
+    if (body.undo_dnc && String(lead.status || '') === 'do_not_contact') {
+      const dom = String(lead.root_domain || '').trim().toLowerCase();
+      await c.env.DB.prepare(
+        "DELETE FROM lead_do_not_contact WHERE source = 'manual' AND (lead_id = ? OR (? != '' AND LOWER(TRIM(root_domain)) = ?))"
+      ).bind(id, dom, dom).run();
+    }
+    if (status === 'replied') {
+      await c.env.DB.prepare("UPDATE leads SET replied_at = COALESCE(replied_at, datetime('now')) WHERE id = ?").bind(id).run();
+    }
   }
-  return c.json({ ok: true, id, status: status || lead.status, brevo_status: nextBrevoStatus });
+  return c.json({
+    ok: true,
+    id,
+    status: status || lead.status,
+    previous_status: String(lead.status || ''),
+    previous_pool_status: String(lead.pool_status || ''),
+    brevo_status: nextBrevoStatus,
+  });
 });
 
 app.get('/api/leads/:id/outreach-history', async (c) => {
