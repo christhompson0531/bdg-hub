@@ -121,6 +121,7 @@ const APP_ROUTES = [
   'overview',
   'ecosystem',
   'automations',
+  'capacities',
   'leads',
   'monetize',
   'invoices',
