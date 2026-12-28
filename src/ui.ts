@@ -5410,10 +5410,31 @@ async function approveOneLead(id) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status: 'approved' }),
   });
+  const d = await res.json().catch(() => ({}));
   if (!res.ok) return toast('Failed to approve lead', false);
   const el = document.getElementById('approval-card-' + id);
   if (el) el.remove();
-  toast('Lead approved for outreach');
+  const prevStatus = d.previous_status || 'qualified';
+  const prevPool = d.previous_pool_status || '';
+  toast('Lead approved for outreach', true, {
+    duration: 8000,
+    onUndo: async () => {
+      const payload = { status: prevStatus };
+      if (prevPool) payload.pool_status = prevPool;
+      const uRes = await fetch('/api/leads/' + id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (uRes.ok) {
+        toast('Undone — lead restored to ' + fmtLabel(prevStatus));
+        loadAutoSendStatus();
+        loadLeads();
+      } else {
+        toast('Undo failed', false);
+      }
+    }
+  });
   loadAutoSendStatus();
 }
 
@@ -5423,10 +5444,31 @@ async function dismissOneLead(id) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status: 'dismissed' }),
   });
+  const d = await res.json().catch(() => ({}));
   if (!res.ok) return toast('Failed to dismiss lead', false);
   const el = document.getElementById('approval-card-' + id);
   if (el) el.remove();
-  toast('Lead dismissed');
+  const prevStatus = d.previous_status || 'qualified';
+  const prevPool = d.previous_pool_status || '';
+  toast('Lead dismissed', true, {
+    duration: 8000,
+    onUndo: async () => {
+      const payload = { status: prevStatus };
+      if (prevPool) payload.pool_status = prevPool;
+      const uRes = await fetch('/api/leads/' + id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (uRes.ok) {
+        toast('Undone — lead restored to ' + fmtLabel(prevStatus));
+        loadAutoSendStatus();
+        loadLeads();
+      } else {
+        toast('Undo failed', false);
+      }
+    }
+  });
   loadAutoSendStatus();
 }
 
@@ -6032,6 +6074,7 @@ async function openLeadModal(id) {
 
 async function saveLeadDetails() {
   const id = document.getElementById('lead-id').value;
+  const prevLead = (typeof currentLeadsCache === 'object' && currentLeadsCache && currentLeadsCache[id]) ? { ...currentLeadsCache[id] } : null;
   const bounceType = document.getElementById('lead-bounce-type').value;
   const brevoStatus = document.getElementById('lead-brevo-status').value;
   const bouncedOrUnsubAt = document.getElementById('lead-bounced-at').value.trim();
@@ -6059,7 +6102,42 @@ async function saveLeadDetails() {
   const d = await res.json().catch(() => ({}));
   if (res.ok) {
     closeModal('lead-modal');
-    toast('Lead details & Brevo signals saved!');
+    toast(
+      'Lead details & Brevo signals saved!',
+      true,
+      prevLead
+        ? {
+            duration: 8000,
+            onUndo: async () => {
+              const uRes = await fetch('/api/leads/' + id, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  status: prevLead.status,
+                  pool_status: prevLead.pool_status,
+                  contact_email: prevLead.contact_email || '',
+                  draft_subject: prevLead.draft_subject || '',
+                  draft_body: prevLead.draft_body || '',
+                  brevo_status: prevLead.brevo_status || '',
+                  delivered_at: prevLead.delivered_at || '',
+                  opened_at: prevLead.opened_at || '',
+                  clicked_at: prevLead.clicked_at || '',
+                  bounce_type: prevLead.bounce_type || '',
+                  bounced_at: prevLead.bounced_at || '',
+                  unsubscribed_at: prevLead.unsubscribed_at || '',
+                  bounce_reason: prevLead.bounce_reason || '',
+                }),
+              });
+              if (uRes.ok) {
+                toast('Undone — previous lead details restored');
+                loadLeads();
+              } else {
+                toast('Undo failed', false);
+              }
+            }
+          }
+        : null
+    );
     loadLeads();
   } else {
     toast('Save failed: ' + (d.error || 'Unknown error'), false);
@@ -6071,45 +6149,63 @@ function copyLeadPitch() {
   navigator.clipboard.writeText(txt).then(() => toast('Outreach pitch copied to clipboard!'));
 }
 
+let _pendingSendTimer = null;
 async function submitSendLead() {
   const id = document.getElementById('lead-id').value;
   const isTest = document.getElementById('lead-test-mode').checked;
+  const toEmail = document.getElementById('lead-to').value;
+  const subject = document.getElementById('lead-subject').value;
+  const message = document.getElementById('lead-body').value;
   if (currentLeadDncState && currentLeadDncState.blocked && !isTest) {
     toast('BLOCKED BY GUARDRAIL: This prospect requested no contact. Live outreach cannot be sent.', false);
     return;
   }
-  const res = await fetch('/api/leads/' + id + '/send', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      to_email: document.getElementById('lead-to').value,
-      subject: document.getElementById('lead-subject').value,
-      message: document.getElementById('lead-body').value,
-      test_mode: isTest,
-    })
-  });
-  const d = await res.json().catch(() => ({}));
-  if (res.status === 409 || d.guardrailBlocked) {
-    currentLeadDncState = d.dnc || { blocked: true, source: 'guardrail', reason: d.error };
-    refreshLeadSendGuardrailState();
-    toast(d.error || 'Guardrail blocked live send to unsubscribed contact!', false);
-    return;
-  }
+  if (_pendingSendTimer) { clearTimeout(_pendingSendTimer); _pendingSendTimer = null; }
   closeModal('lead-modal');
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  if (res.ok) {
-    if (d.testMode) {
-      toast('TEST email sent to ' + d.sentTo + ' (includes unsubscribe link: ' + (d.unsubscribeUrl || 'yes') + ')');
-    } else {
-      toast('LIVE email sent (' + d.fromEmail + ' → ' + d.sentTo + ') — attempt logged & moved to SENT!');
+  let cancelled = false;
+  toast(
+    (isTest ? 'Sending TEST email to ' : 'Sending LIVE email to ') + toEmail + ' in 8s…',
+    true,
+    {
+      duration: 8500,
+      onUndo: () => {
+        cancelled = true;
+        if (_pendingSendTimer) { clearTimeout(_pendingSendTimer); _pendingSendTimer = null; }
+        toast('Send cancelled — no email was sent to ' + toEmail);
+      }
     }
-    loadLeads();
-  }
-  else toast('Send failed: ' + (d.error || 'Unknown error'), false);
+  );
+  _pendingSendTimer = setTimeout(async () => {
+    _pendingSendTimer = null;
+    if (cancelled) return;
+    const res = await fetch('/api/leads/' + id + '/send', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to_email: toEmail, subject, message, test_mode: isTest })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.status === 409 || d.guardrailBlocked) {
+      currentLeadDncState = d.dnc || { blocked: true, source: 'guardrail', reason: d.error };
+      refreshLeadSendGuardrailState();
+      toast(d.error || 'Guardrail blocked live send to unsubscribed contact!', false);
+      return;
+    }
+    if (res.ok) {
+      if (d.testMode) {
+        toast('TEST email sent to ' + d.sentTo + ' (includes unsubscribe link: ' + (d.unsubscribeUrl || 'yes') + ')');
+      } else {
+        toast('LIVE email sent (' + d.fromEmail + ' → ' + d.sentTo + ') — attempt logged & moved to SENT!');
+      }
+      loadLeads();
+    } else {
+      toast('Send failed: ' + (d.error || 'Unknown error'), false);
+    }
+  }, 8000);
 }
 
 async function markLeadSentManual() {
   const id = document.getElementById('lead-id').value;
-  await fetch('/api/leads/' + id, {
+  const res = await fetch('/api/leads/' + id, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       status: 'sent',
@@ -6117,8 +6213,27 @@ async function markLeadSentManual() {
       draft_body: document.getElementById('lead-body').value,
     })
   });
+  const d = await res.json().catch(() => ({}));
   closeModal('lead-modal');
-  toast('Lead marked Sent and moved out of Qualified queue!');
+  const prevStatus = d.previous_status || 'qualified';
+  const prevPool = d.previous_pool_status || '';
+  toast('Lead marked Sent and moved out of Qualified queue!', true, {
+    duration: 8000,
+    onUndo: async () => {
+      const payload = { status: prevStatus };
+      if (prevPool) payload.pool_status = prevPool;
+      const uRes = await fetch('/api/leads/' + id, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (uRes.ok) {
+        toast('Undone — lead restored to ' + fmtLabel(prevStatus));
+        loadLeads();
+      } else {
+        toast('Undo failed', false);
+      }
+    }
+  });
   loadLeads();
 }
 
