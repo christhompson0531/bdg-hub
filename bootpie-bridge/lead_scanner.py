@@ -205,7 +205,7 @@ SCR_DEALER_VERTICALS = [
     ("marine boat electronics repair", "marine_repair"),
 ]
 
-EXCLUDED_TLDS = (".gov", ".edu", ".mil", ".gov.uk", ".ac.uk", ".gov.au", ".gc.ca")
+EXCLUDED_TLDS = (".gov", ".edu", ".mil", ".org", ".gov.uk", ".ac.uk", ".gov.au", ".gc.ca")
 AGENCY_KEYWORDS = (
     "seo", "digitalmarketing", "webdesign", "webdev", "marketingagency",
     "creativeagency", "brandingagency", "socialmedia", "designstudio", "mediagroup",
