@@ -5554,12 +5554,39 @@ async function countLiveOutreachSentToday(db: D1Database): Promise<number> {
   return b.initial;
 }
 
-async function getAutoSendReadyCount(db: D1Database, campaign: string, requireApproval = false): Promise<number> {
+async function getActiveOutboundCampaigns(
+  db: D1Database,
+  primaryCampaign: string,
+  fallbackCap: number
+): Promise<{
+  campaigns: Array<{ id?: number; slug: string; name: string; daily_cap: number }>;
+  combinedDailyCap: number;
+}> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, slug, name, daily_cap FROM lead_campaigns
+       WHERE campaign_type = 'outbound_leads' AND status = 'active' AND daily_cap > 0
+       ORDER BY CASE WHEN slug = ? THEN 0 ELSE 1 END, id ASC`
+    )
+    .bind(primaryCampaign)
+    .all<{ id: number; slug: string; name: string; daily_cap: number }>();
+  const campaigns =
+    results && results.length > 0
+      ? results
+      : [{ slug: primaryCampaign, name: primaryCampaign, daily_cap: fallbackCap || 50 }];
+  const combinedDailyCap = campaigns.reduce((sum, x) => sum + Number(x.daily_cap || 0), 0);
+  return { campaigns, combinedDailyCap };
+}
+
+async function getAutoSendReadyCount(db: D1Database, campaigns: string | string[], requireApproval = false): Promise<number> {
+  const list = (Array.isArray(campaigns) ? campaigns : [campaigns]).filter(Boolean);
+  if (!list.length) return 0;
   const statusFilter = requireApproval ? `status = 'approved'` : `status IN ('approved', 'qualified')`;
+  const placeholders = list.map(() => '?').join(',');
   const row = await db
     .prepare(
       `SELECT COUNT(*) as cnt FROM leads
-       WHERE campaign = ?
+       WHERE campaign IN (${placeholders})
          AND ${statusFilter}
          AND COALESCE(outreach_count, 0) = 0
          AND COALESCE(contact_email, '') != ''
@@ -5571,7 +5598,7 @@ async function getAutoSendReadyCount(db: D1Database, campaign: string, requireAp
               OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
          )`
     )
-    .bind(campaign)
+    .bind(...list)
     .first<{ cnt: number }>();
   return row?.cnt ?? 0;
 }
@@ -6048,14 +6075,25 @@ app.post('/api/leads/auto-followup', async (c) => {
 app.get('/api/leads/auto-send', async (c) => {
   const cs = await getCompanySettings(c.env.DB, c.env);
   const campaign = cs.outreach_auto_send_campaign || 'bdg-local';
-  const [breakdown, readyCount, pendingApprovalCount] = await Promise.all([
+  const { campaigns: activeCampaigns, combinedDailyCap } = await getActiveOutboundCampaigns(
+    c.env.DB,
+    campaign,
+    cs.outreach_auto_send_daily_cap
+  );
+  const [breakdown, readyCount, pendingApprovalCount, sentByCampRes] = await Promise.all([
     getLiveOutreachSentTodayBreakdown(c.env.DB),
-    getAutoSendReadyCount(c.env.DB, campaign, cs.outreach_require_approval),
+    getAutoSendReadyCount(c.env.DB, activeCampaigns.map((x) => x.slug), cs.outreach_require_approval),
     getPendingApprovalCount(c.env.DB),
+    c.env.DB.prepare(
+      `SELECT campaign, COUNT(*) AS cnt FROM lead_outreach_attempts
+       WHERE is_test_mode = 0 AND date(sent_at) = date('now') AND LOWER(TRIM(subject)) NOT LIKE 're:%'
+       GROUP BY campaign`
+    ).all<{ campaign: string; cnt: number }>(),
   ]);
+  const sentByCamp = new Map((sentByCampRes.results || []).map((r) => [r.campaign, Number(r.cnt || 0)]));
   return c.json({
     enabled: cs.outreach_auto_send_enabled,
-    dailyCap: cs.outreach_auto_send_daily_cap,
+    dailyCap: combinedDailyCap,
     manualDailyCap: cs.outreach_daily_cap,
     campaign,
     requireApproval: cs.outreach_require_approval,
@@ -6063,8 +6101,15 @@ app.get('/api/leads/auto-send', async (c) => {
     sentToday: breakdown.initial,
     followUpsToday: breakdown.followUps,
     totalSentToday: breakdown.total,
-    remainingToday: Math.max(0, cs.outreach_auto_send_daily_cap - breakdown.initial),
+    remainingToday: Math.max(0, combinedDailyCap - breakdown.initial),
     readyCount,
+    activeCampaigns: activeCampaigns.map((x) => ({
+      slug: x.slug,
+      name: x.name,
+      dailyCap: Number(x.daily_cap || 0),
+      sentToday: sentByCamp.get(x.slug) || 0,
+    })),
+    spamDailyCap: cs.spam_auto_send_daily_cap,
     stagingMode: c.env.STAGING_MODE === 'true',
   });
 });
@@ -6089,9 +6134,55 @@ app.patch('/api/leads/auto-send', async (c) => {
     .run();
 
   const cs = await getCompanySettings(c.env.DB, c.env);
+
+  if (dailyCapVal !== null) {
+    const { results: activeRows } = await c.env.DB.prepare(
+      `SELECT id, slug, daily_cap FROM lead_campaigns
+       WHERE campaign_type = 'outbound_leads' AND status = 'active' AND daily_cap > 0
+       ORDER BY CASE WHEN slug = ? THEN 0 ELSE 1 END, id ASC`
+    )
+      .bind(cs.outreach_auto_send_campaign)
+      .all<{ id: number; slug: string; daily_cap: number }>();
+
+    if (activeRows && activeRows.length > 0) {
+      const totalWeight = activeRows.reduce((s, r) => s + Math.max(1, Number(r.daily_cap || 0)), 0);
+      const minEach = dailyCapVal >= activeRows.length ? 1 : 0;
+      const allocs = activeRows.map((r) => {
+        const raw = (dailyCapVal * Math.max(1, Number(r.daily_cap || 0))) / totalWeight;
+        return Math.max(minEach, Math.floor(raw));
+      });
+      let diff = dailyCapVal - allocs.reduce((s, v) => s + v, 0);
+      if (diff > 0) {
+        allocs[0] += diff;
+      } else if (diff < 0) {
+        // Trim from largest allocations down while keeping minEach
+        const idxs = activeRows.map((_, i) => i).sort((a, b) => allocs[b] - allocs[a]);
+        for (const i of idxs) {
+          if (diff >= 0) break;
+          const canTake = Math.max(0, allocs[i] - minEach);
+          const take = Math.min(canTake, -diff);
+          allocs[i] -= take;
+          diff += take;
+        }
+      }
+      await Promise.all(
+        activeRows.map((r, i) =>
+          c.env.DB.prepare(`UPDATE lead_campaigns SET daily_cap = ?, updated_at = datetime('now') WHERE id = ?`)
+            .bind(allocs[i], r.id)
+            .run()
+        )
+      );
+    }
+  }
+
+  const { campaigns: activeCampaigns, combinedDailyCap } = await getActiveOutboundCampaigns(
+    c.env.DB,
+    cs.outreach_auto_send_campaign,
+    cs.outreach_auto_send_daily_cap
+  );
   const [sentToday, readyCount, pendingApprovalCount] = await Promise.all([
     countLiveOutreachSentToday(c.env.DB),
-    getAutoSendReadyCount(c.env.DB, cs.outreach_auto_send_campaign, cs.outreach_require_approval),
+    getAutoSendReadyCount(c.env.DB, activeCampaigns.map((x) => x.slug), cs.outreach_require_approval),
     getPendingApprovalCount(c.env.DB),
   ]);
   const ctx = await resolveRequestRole(c.req.raw, c.env);
@@ -6099,17 +6190,17 @@ app.patch('/api/leads/auto-send', async (c) => {
     actor: ctx.username,
     role: ctx.actualRole,
     action: 'outreach.auto_send.update',
-    target: `enabled=${cs.outreach_auto_send_enabled},cap=${cs.outreach_auto_send_daily_cap},campaign=${cs.outreach_auto_send_campaign},requireApproval=${cs.outreach_require_approval}`,
+    target: `enabled=${cs.outreach_auto_send_enabled},cap=${combinedDailyCap},campaign=${cs.outreach_auto_send_campaign},requireApproval=${cs.outreach_require_approval}`,
   });
   return c.json({
     ok: true,
     enabled: cs.outreach_auto_send_enabled,
-    dailyCap: cs.outreach_auto_send_daily_cap,
+    dailyCap: combinedDailyCap,
     campaign: cs.outreach_auto_send_campaign,
     requireApproval: cs.outreach_require_approval,
     pendingApprovalCount,
     sentToday,
-    remainingToday: Math.max(0, cs.outreach_auto_send_daily_cap - sentToday),
+    remainingToday: Math.max(0, combinedDailyCap - sentToday),
     readyCount,
   });
 });
@@ -9284,6 +9375,14 @@ app.patch('/api/spam-buyers/auto-send', async (c) => {
   )
     .bind(enabledVal, dailyCapVal)
     .run();
+
+  if (dailyCapVal !== null) {
+    await c.env.DB.prepare(
+      `UPDATE lead_campaigns SET daily_cap = ?, updated_at = datetime('now') WHERE slug = 'bdg-spam-buyers'`
+    )
+      .bind(dailyCapVal)
+      .run();
+  }
 
   const cs = await getCompanySettings(c.env.DB, c.env);
   const [sentToday, readyCount] = await Promise.all([

@@ -1173,7 +1173,7 @@ export function renderDashboardHtml(opts: {
     <div id="leads-queue-view">
       <div class="card" id="auto-send-bar" style="margin-bottom:12px;padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <strong style="font-size:13px;">BDG Local Auto-Send</strong>
+          <strong style="font-size:13px;">Outbound Auto-Send</strong>
           <span class="badge b-closed" id="auto-send-status-badge">Loading...</span>
           <span style="font-size:12px;color:var(--text-soft);" id="auto-send-meta"></span>
         </div>
@@ -1184,7 +1184,7 @@ export function renderDashboardHtml(opts: {
           </label>
           <button type="button" class="btn btn-sm btn-ghost" onclick="saveAutoSendConfig()">Save Cap</button>
           <button type="button" class="btn btn-sm" id="btn-auto-send-toggle" onclick="toggleAutoSend()">Pause</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-auto-send-run" onclick="runAutoSendNow()" title="Send the next qualified BDG Local lead right now">Send 1 Now</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-auto-send-run" onclick="runAutoSendNow()" title="Send the next qualified lead across active campaigns right now">Send 1 Now</button>
         </div>
       </div>
       <div class="grid-4" id="lead-kpi-cards"></div>
@@ -5489,9 +5489,11 @@ async function approveAllPendingLeads() {
 }
 
 let campaignsCache = {};
+let campaignsLoaded = false;
 async function loadCampaigns() {
   const d = await fetch('/api/campaigns').then(r => r.json()).catch(() => ({ campaigns: [] }));
   const list = d.campaigns || [];
+  if (list.length) campaignsLoaded = true;
   campaignsCache = {};
   const tb = document.getElementById('campaigns-list-body');
   if (tb) {
@@ -5788,10 +5790,14 @@ async function loadAutoSendStatus() {
         ? ' · ' + d.followUpsToday + ' follow-up' + (d.followUpsToday === 1 ? '' : 's') + ' · ' + (d.totalSentToday || d.sentToday || 0) + ' total'
         : '';
       const modePart = d.requireApproval ? ' · Manual Approval Gate' : ' · Auto-Approve On';
-      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 15) + ' new today' + fuPart + ' · ' + (d.readyCount || 0) + ' ready (' + (d.campaign || 'bdg-local') + ')' + modePart + ' · paced every 15 min';
+      const shortNames = { 'bdg-usa-heartland': 'Heartland', 'bdg-us-industrial': 'Industrial', 'bdg-local': 'Local' };
+      const campPart = Array.isArray(d.activeCampaigns) && d.activeCampaigns.length
+        ? d.activeCampaigns.map(c => (shortNames[c.slug] || c.slug) + ' ' + (c.sentToday || 0) + '/' + (c.dailyCap || 0)).join(', ')
+        : (d.campaign || 'bdg-local');
+      meta.textContent = (d.sentToday || 0) + ' / ' + (d.dailyCap || 235) + ' new today' + fuPart + ' · ' + (d.readyCount || 0) + ' ready (' + campPart + ')' + modePart + ' · paced every 15 min';
     }
     updateApprovalModeUi(Boolean(d.requireApproval), d.pendingApprovalCount);
-    if (capEl && document.activeElement !== capEl) capEl.value = String(d.dailyCap || 10);
+    if (capEl && document.activeElement !== capEl) capEl.value = String(d.dailyCap || 235);
     if (togBtn) {
       togBtn.textContent = d.enabled ? 'Pause' : 'Resume';
       togBtn.className = d.enabled ? 'btn btn-sm btn-ghost' : 'btn btn-sm';
@@ -5880,6 +5886,7 @@ function drillLeadTile(statusVal) {
 }
 
 async function loadLeads() {
+  if (!campaignsLoaded) loadCampaigns();
   loadAutoSendStatus();
   const camp = document.getElementById('lead-campaign-filter').value;
   const st = document.getElementById('lead-status-filter').value;
