@@ -237,19 +237,25 @@ export function classifyInboundSpamPitch(opts: {
   const meta = offerMap[category];
   const greetName = name && !name.includes('@') ? name.split(/\s+/)[0] : 'there';
   const cleanSubj = subj ? subj.replace(/^(re|fwd):\s*/i, '').slice(0, 90) : 'Your outreach to Bootstrap Digital Group';
-  const draftSubject = `Re: ${cleanSubj} — End-of-2026 special: 30 audited SMB leads for $10?`;
+  const draftSubject = `Re: ${cleanSubj} — 87% off: 30 verified SMB bug leads for $10 (ends Dec 31)`;
   const draftBody = [
     `Hi ${greetName},`,
     '',
     `Thanks for reaching out! Bootstrap Digital Group handles web engineering, cloud, SSL, and AI automation in-house here in Silicon Valley, so we don't need outside ${meta.pitchAngle} for our own site.`,
     '',
-    `That said — since you're actively prospecting for new SMB clients: our automated auditor scans 1,500+ US & California SMB websites every month and packages ${meta.sampleDesc}.`,
+    `That said — since your team is actively pitching SMBs right now, we're clearing out our Q4 overflow audit queue before Jan 1:`,
     '',
-    `End-of-2026 Flash Special: grab 30 pre-audited US SMB leads (verified website bugs + MX-checked business-desk emails) for $10 flat ($0.33/lead, normally $125 for 50).`,
+    `Why these aren't generic scraped lists (100% live-verified & high-value):`,
+    `- Live-audited US & California SMBs (${meta.sampleDesc}) with timestamped proof of active website issues — so your outreach opens with an undeniable reason to reply`,
+    `- MX-verified business-desk emails checked live via DNS (no dead domains, no junk personal emails)`,
+    `- High-ticket local verticals (contractors, dental/medical, legal, home services) that actually buy web, SEO, and growth services`,
+    '',
+    `END-OF-2026 FLASH SPECIAL — 87% OFF (Ends Dec 31 at Midnight PT):`,
+    `Grab 30 confirmed, pre-audited SMB leads for $10 flat ($0.33/lead — normally $75 at our $2.50/lead rate, $125 for 50). Price resets Jan 1.`,
     '',
     ...buildLeadPackPaymentLines(),
     '',
-    `Want to test the data quality first? Just reply "5" and I'll send a free 5-company sample pack right away — no strings attached.`,
+    `Want to verify the quality before spending $10? Reply "5" and I'll send a free 5-company sample pack right away — no strings attached.`,
     '',
     `Best,`,
     `Chris Thompson`,
