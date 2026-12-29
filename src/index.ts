@@ -1716,6 +1716,8 @@ app.get('/api/health', async (c) => {
   return c.json({ ok: true, service: 'bdg-hub', timestamp: new Date().toISOString() });
 });
 
+let _dashActivityCache: { ts: number; value: { found24h: number; qual24h: number; leadEmails24h: number; spamEmails24h: number } } | null = null;
+
 // === Dashboard KPIs ===
 app.get('/api/dashboard', async (c) => {
   const ctx = await resolveRequestRole(c.req.raw, c.env);
@@ -1746,6 +1748,28 @@ app.get('/api/dashboard', async (c) => {
     c.env.DB.prepare("SELECT DISTINCT substr(tx_date, 1, 4) AS y FROM transactions WHERE length(tx_date) >= 4 ORDER BY y DESC").all(),
   ]);
 
+  let activity = _dashActivityCache && Date.now() - _dashActivityCache.ts < 60_000 ? _dashActivityCache.value : null;
+  if (!activity) {
+    const [lead24, sent24, spam24] = await Promise.all([
+      c.env.DB.prepare("SELECT COUNT(*) AS found_24h, SUM(CASE WHEN status IN ('qualified','approved') THEN 1 ELSE 0 END) AS qual_24h FROM leads WHERE created_at >= datetime('now', '-24 hours')")
+        .first<{ found_24h: number; qual_24h: number }>()
+        .catch(() => null),
+      c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM lead_outreach_attempts WHERE is_test_mode = 0 AND sent_at >= datetime('now', '-24 hours')")
+        .first<{ cnt: number }>()
+        .catch(() => null),
+      c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM spam_prospects WHERE pitched_at IS NOT NULL AND pitched_at >= datetime('now', '-24 hours')")
+        .first<{ cnt: number }>()
+        .catch(() => null),
+    ]);
+    activity = {
+      found24h: Number(lead24?.found_24h || 0),
+      qual24h: Number(lead24?.qual_24h || 0),
+      leadEmails24h: Number(sent24?.cnt || 0),
+      spamEmails24h: Number(spam24?.cnt || 0),
+    };
+    _dashActivityCache = { ts: Date.now(), value: activity };
+  }
+
   const revenue = Number((rev?.total ?? 0).toFixed(2));
   const expenses = Number((exp?.total ?? 0).toFixed(2));
   const net = Number((revenue - expenses).toFixed(2));
@@ -1770,6 +1794,11 @@ app.get('/api/dashboard', async (c) => {
       sitesTotal: siteStats?.total ?? 0,
       sitesCloudflareCdn: siteStats?.cf_cdn ?? 0,
       sitesDown: siteStats?.down ?? 0,
+      leadsFound24h: activity.found24h,
+      leadsQualified24h: activity.qual24h,
+      emailsSent24h: activity.leadEmails24h + activity.spamEmails24h,
+      leadEmailsSent24h: activity.leadEmails24h,
+      spamEmailsSent24h: activity.spamEmails24h,
     },
     upcomingBilling: canViewFinance ? upcoming.results : [],
     expensesByCategory: canViewFinance ? byCat.results : [],

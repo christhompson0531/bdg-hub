@@ -3104,6 +3104,8 @@ async function loadDashboard() {
     { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledPassThroughTotal), s: k.unbilledPassThroughCount + ' item(s) to invoice', c: k.unbilledPassThroughCount ? 'red' : 'green', fin: true },
     { l: 'Open Invoices', v: fmt(k.unpaidTotal), s: k.unpaidCount + ' unpaid/closed/invoiced', c: 'amber', fin: true },
     { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue', fin: false },
+    { l: 'Leads Found (24h)', v: (k.leadsFound24h || 0).toLocaleString(), s: (k.leadsQualified24h || 0) + ' qualified/approved', c: 'green', fin: false },
+    { l: 'Emails Sent (24h)', v: (k.emailsSent24h || 0).toLocaleString(), s: (k.leadEmailsSent24h || 0) + ' outreach · ' + (k.spamEmailsSent24h || 0) + ' buyer offers', c: 'blue', fin: false },
   ];
   renderDashKpis();
 
