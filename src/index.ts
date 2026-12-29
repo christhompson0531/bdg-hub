@@ -161,6 +161,9 @@ interface CompanySettings {
   outreach_require_approval: boolean;
   spam_auto_send_enabled: boolean;
   spam_auto_send_daily_cap: number;
+  ai_auto_reply_enabled: boolean;
+  ai_auto_reply_min_confidence: number;
+  ai_auto_reply_delay_min: number;
   admin_display_name: string;
   admin_avatar_url: string;
   session_ttl_days: number;
@@ -222,6 +225,9 @@ async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanyS
     outreach_require_approval: Boolean(Number(row?.outreach_require_approval ?? 0)),
     spam_auto_send_enabled: Boolean(Number(row?.spam_auto_send_enabled ?? 1)),
     spam_auto_send_daily_cap: Math.max(1, Math.min(200, Math.round(Number(row?.spam_auto_send_daily_cap ?? 3)))),
+    ai_auto_reply_enabled: Boolean(Number(row?.ai_auto_reply_enabled ?? 0)),
+    ai_auto_reply_min_confidence: Math.max(50, Math.min(100, Math.round(Number(row?.ai_auto_reply_min_confidence ?? 85)))),
+    ai_auto_reply_delay_min: Math.max(5, Math.min(1440, Math.round(Number(row?.ai_auto_reply_delay_min ?? 120)))),
     admin_display_name: String(row?.admin_display_name || 'admin'),
     admin_avatar_url: String(row?.admin_avatar_url || env.USER_AVATAR_URL || ''),
     session_ttl_days: ttlDays,
@@ -4567,65 +4573,89 @@ function detectNonBuyerPitch(subject: string, text: string): { isJunk: boolean; 
 type AiReplyTriage = {
   is_real: boolean;
   sentiment: 'positive' | 'neutral' | 'negative' | 'opt_out' | 'spam_pitch' | 'auto_reply';
+  confidence: number;
   summary: string;
+  reply_draft: string;
   used_ai: boolean;
 };
 
 async function triageInboundReplyWithAI(
   env: AppEnv,
-  opts: { kind: 'lead' | 'buyer'; from: string; subject: string; text: string }
+  opts: { kind: 'lead' | 'buyer'; from: string; subject: string; text: string; companyName?: string; rootDomain?: string; issuesJson?: string }
 ): Promise<AiReplyTriage> {
   const cleanBody = String(opts.text || '').trim().slice(0, 1400);
   const cleanSubj = String(opts.subject || '').trim().slice(0, 200);
   const auto = detectAutoReply(cleanSubj, cleanBody);
   if (auto.isAuto) {
-    return { is_real: false, sentiment: 'auto_reply', summary: `Auto-reply (${auto.reason})`, used_ai: false };
+    return { is_real: false, sentiment: 'auto_reply', confidence: 95, summary: `Auto-reply (${auto.reason})`, reply_draft: '', used_ai: false };
   }
   if (opts.kind === 'buyer') {
     const junk = detectNonBuyerPitch(cleanSubj, cleanBody);
     if (junk.isJunk) {
-      return { is_real: false, sentiment: 'spam_pitch', summary: `Filtered vendor self-pitch (${junk.reason})`, used_ai: false };
+      return { is_real: false, sentiment: 'spam_pitch', confidence: 92, summary: `Filtered vendor self-pitch (${junk.reason})`, reply_draft: '', used_ai: false };
     }
   }
+  let issuesSummary = '';
+  if (opts.issuesJson) {
+    try {
+      const arr = JSON.parse(opts.issuesJson) as Array<{ detail?: string; code?: string } | string>;
+      issuesSummary = (Array.isArray(arr) ? arr : [])
+        .map((x) => (typeof x === 'string' ? x : x.detail || x.code || ''))
+        .filter(Boolean)
+        .slice(0, 5)
+        .join('; ');
+    } catch {
+      issuesSummary = '';
+    }
+  }
+  const fallbackDraft =
+    opts.kind === 'lead'
+      ? `Hi ${opts.companyName || 'there'},\n\nThanks for getting back to me! Here's a quick recap of what we spotted on ${opts.rootDomain || 'your site'}${issuesSummary ? `: ${issuesSummary}` : ''}.\n\nOur flat-fee quick-fix is $150–$250 total (usually done within 24–48 hours, no redesign or lock-in required), plus an optional $79/mo care plan for ongoing automated checks.\n\nWant me to knock out the quick fix first so you can see how we work?\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`
+      : '';
   if (!env.AI || (!cleanBody && !cleanSubj)) {
-    return { is_real: true, sentiment: 'neutral', summary: cleanBody.slice(0, 160) || cleanSubj, used_ai: false };
+    return { is_real: true, sentiment: 'neutral', confidence: 65, summary: cleanBody.slice(0, 160) || cleanSubj, reply_draft: fallbackDraft, used_ai: false };
   }
   try {
     const contextDesc =
       opts.kind === 'lead'
-        ? 'We sent a cold outreach email to a small business offering to fix website/SSL/SEO bugs.'
-        : 'We sent a counter-offer to an agency offering to sell them pre-audited SMB lead packs ($50 intro / $149/mo).';
+        ? `We sent cold outreach to ${opts.companyName || opts.rootDomain || 'a small business'} (${opts.rootDomain || ''}) offering to fix verified website issues${issuesSummary ? ` (${issuesSummary})` : ''}. Our pricing: $150-$250 flat-fee quick-fix (24-48h turnaround, no redesign), $60/hr intro rate, optional $79/mo care plan.`
+        : 'We sent a counter-offer to an agency offering 50 pre-audited US/CA SMBs (verified website bugs + MX emails) for $50 intro one-time (normally $125) or $149/mo ongoing feed, plus a free 5-lead sample pack.';
     const prompt =
-      `You are a strict B2B email triage classifier. ${contextDesc}\n` +
-      `Analyze this inbound email reply and return ONLY valid JSON with keys:\n` +
-      `- "is_real": boolean (true ONLY if a real human is responding meaningfully to our outreach/offer; false if spam, unsolicited vendor/freelancer pitching us their services or portfolio, auto-reply/OOO, bounce, or nonsense)\n` +
+      `You are a strict B2B email triage + reply assistant for Chris Thompson at Bootstrap Digital Group (San Jose, CA). ${contextDesc}\n` +
+      `Analyze this inbound reply and return ONLY valid JSON with keys:\n` +
+      `- "is_real": boolean (true ONLY if a real human is responding meaningfully to our outreach/offer; false if spam, vendor/freelancer pitching us their services or portfolio, auto-reply/OOO, bounce, or nonsense)\n` +
       `- "sentiment": one of "positive", "neutral", "negative", "opt_out", "spam_pitch", "auto_reply"\n` +
-      `- "summary": short 1-sentence summary (max 140 chars)\n\n` +
+      `- "confidence": integer 0-100 representing your confidence in both classification and reply_draft quality\n` +
+      `- "summary": short 1-sentence summary (max 140 chars)\n` +
+      `- "reply_draft": concise, natural plain-text reply from Chris Thompson (if is_real is true; empty string if false). Include the specific verified issues and straightforward $150-$250 quick-fix pricing if they asked for details or breakdown. Sign as Chris Thompson, Bootstrap Digital Group | San Jose, CA.\n\n` +
       `From: ${opts.from}\nSubject: ${cleanSubj}\nBody:\n${cleanBody || '(no body)'}`;
 
     const raw = (await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
       messages: [
-        { role: 'system', content: 'Return strictly compact JSON with keys is_real, sentiment, summary. No markdown.' },
+        { role: 'system', content: 'Return strictly valid JSON with keys is_real, sentiment, confidence, summary, reply_draft. No markdown fences.' },
         { role: 'user', content: prompt },
       ],
-      max_tokens: 160,
-      temperature: 0.1,
+      max_tokens: 450,
+      temperature: 0.2,
     })) as { response?: string };
     const respStr = String(raw?.response || '').trim();
     const jsonMatch = respStr.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]) as { is_real?: unknown; sentiment?: unknown; summary?: unknown };
+      const parsed = JSON.parse(jsonMatch[0]) as { is_real?: unknown; sentiment?: unknown; confidence?: unknown; summary?: unknown; reply_draft?: unknown };
       const allowed = new Set(['positive', 'neutral', 'negative', 'opt_out', 'spam_pitch', 'auto_reply']);
       const sentRaw = String(parsed.sentiment || 'neutral').toLowerCase();
       const sentiment = (allowed.has(sentRaw) ? sentRaw : 'neutral') as AiReplyTriage['sentiment'];
       const isReal = Boolean(parsed.is_real) && !['spam_pitch', 'auto_reply', 'opt_out'].includes(sentiment);
+      const confNum = Number(parsed.confidence);
+      const confidence = Number.isFinite(confNum) ? Math.max(0, Math.min(100, Math.round(confNum))) : 75;
       const summary = String(parsed.summary || cleanBody.slice(0, 140) || cleanSubj).replace(/\s+/g, ' ').trim().slice(0, 160);
-      return { is_real: isReal, sentiment, summary, used_ai: true };
+      const replyDraft = isReal ? String(parsed.reply_draft || fallbackDraft).trim().slice(0, 3000) : '';
+      return { is_real: isReal, sentiment, confidence, summary, reply_draft: replyDraft, used_ai: true };
     }
   } catch (err) {
     console.error(JSON.stringify({ event: 'ai_triage_error', error: String(err) }));
   }
-  return { is_real: true, sentiment: 'neutral', summary: cleanBody.slice(0, 160) || cleanSubj, used_ai: false };
+  return { is_real: true, sentiment: 'neutral', confidence: 65, summary: cleanBody.slice(0, 160) || cleanSubj, reply_draft: fallbackDraft, used_ai: false };
 }
 
 function detectAutoReply(subject: string, text: string): { isAuto: boolean; reason: string } {
@@ -4804,7 +4834,15 @@ app.post('/api/webhooks/lead-reply', async (c) => {
       });
       unsubscribed++;
     } else {
-      const triage = await triageInboundReplyWithAI(c.env, { kind: 'lead', from: fromEmail, subject: subj, text: text || rawText });
+      const triage = await triageInboundReplyWithAI(c.env, {
+        kind: 'lead',
+        from: fromEmail,
+        subject: subj,
+        text: text || rawText,
+        companyName: String(lead.company_name || ''),
+        rootDomain: lead.root_domain,
+        issuesJson: String(lead.issues_json || '[]'),
+      });
       if (triage.sentiment === 'opt_out') {
         await recordLeadOptOut(c.env.DB, {
           leadId: lead.id,
@@ -4822,15 +4860,39 @@ app.post('/api/webhooks/lead-reply', async (c) => {
         continue;
       }
       const taggedLeadSnippet = `[AI: ${triage.sentiment.charAt(0).toUpperCase() + triage.sentiment.slice(1)}] ${triage.summary || snippet}`.slice(0, 500);
+      const aiSubj = subj ? (subj.toLowerCase().startsWith('re:') ? subj : `Re: ${subj}`) : `Re: Quick note on ${lead.root_domain}`;
       await c.env.DB.prepare(
         `UPDATE leads SET
           status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
           replied_at = COALESCE(replied_at, ?),
           reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END,
+          ai_reply_subject = CASE WHEN ? != '' THEN ? ELSE ai_reply_subject END,
+          ai_reply_draft = CASE WHEN ? != '' THEN ? ELSE ai_reply_draft END,
+          ai_reply_sentiment = ?,
+          ai_reply_confidence = ?,
+          ai_reply_status = CASE WHEN ? != '' THEN 'ready' ELSE ai_reply_status END,
+          draft_subject = CASE WHEN ? != '' THEN ? ELSE draft_subject END,
+          draft_body = CASE WHEN ? != '' THEN ? ELSE draft_body END,
           updated_at = datetime('now')
          WHERE id = ?`
       )
-        .bind(ts, taggedLeadSnippet, taggedLeadSnippet, lead.id)
+        .bind(
+          ts,
+          taggedLeadSnippet,
+          taggedLeadSnippet,
+          triage.reply_draft,
+          aiSubj,
+          triage.reply_draft,
+          triage.reply_draft,
+          triage.sentiment,
+          triage.confidence,
+          triage.reply_draft,
+          triage.reply_draft,
+          aiSubj,
+          triage.reply_draft,
+          triage.reply_draft,
+          lead.id
+        )
         .run();
       await c.env.DB.prepare(
         `UPDATE lead_outreach_attempts
@@ -5941,6 +6003,7 @@ async function sendLeadOutreachEmail(
         draft_subject = ?,
         draft_body = ?,
         contact_email = ?,
+        ai_reply_status = CASE WHEN ai_reply_status = 'ready' THEN 'sent' ELSE ai_reply_status END,
         updated_at = datetime('now')
        WHERE id = ?`
     )
@@ -6386,6 +6449,116 @@ app.post('/api/leads/hot-opens-followup', async (c) => {
     dryRun: Boolean(b.dryRun),
   });
   return c.json({ ok: true, ...res });
+});
+
+async function runAiAutoReplyBatch(env: AppEnv, opts: { maxToSend?: number; dryRun?: boolean } = {}) {
+  if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) {
+    return { skipped: true, reason: 'staging_or_missing_key', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const cs = await getCompanySettings(env.DB, env);
+  if (!cs.ai_auto_reply_enabled) {
+    return { skipped: true, reason: 'disabled', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const maxToSend = Math.max(1, Math.min(5, Math.round(Number(opts.maxToSend ?? 3))));
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM leads
+     WHERE status = 'replied'
+       AND ai_reply_status = 'ready'
+       AND ai_reply_confidence >= ?
+       AND COALESCE(TRIM(ai_reply_draft), '') != ''
+       AND COALESCE(TRIM(contact_email), '') != ''
+       AND replied_at IS NOT NULL
+       AND replied_at <= datetime('now', ?)
+       AND unsubscribed_at IS NULL
+       AND bounced_at IS NULL
+     ORDER BY ai_reply_confidence DESC, replied_at ASC
+     LIMIT ?`
+  )
+    .bind(cs.ai_auto_reply_min_confidence, `-${cs.ai_auto_reply_delay_min} minutes`, maxToSend)
+    .all<Record<string, unknown>>();
+
+  const candidates = results || [];
+  if (opts.dryRun) {
+    return {
+      dryRun: true,
+      candidates: candidates.map((l) => ({
+        id: Number(l.id),
+        root_domain: String(l.root_domain || ''),
+        email: String(l.contact_email || ''),
+        confidence: Number(l.ai_reply_confidence || 0),
+        sentiment: String(l.ai_reply_sentiment || ''),
+      })),
+    };
+  }
+  const reqUrl = env.APP_BASE_URL || 'https://cakeboot.bootstrapdigitalgroup.com';
+  const sentLeads: Array<{ id: number; root_domain: string; email: string; messageId: string }> = [];
+  const errors: Array<{ id: number; root_domain: string; error: string }> = [];
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) await sleepMs(1500);
+    const lead = candidates[i];
+    const id = Number(lead.id);
+    const email = String(lead.contact_email || '').trim().toLowerCase();
+    const rootDomain = String(lead.root_domain || '');
+    const dnc = await lookupDncGuardrail(env.DB, email, rootDomain, id);
+    if (dnc.blocked) continue;
+    const subject = String(lead.ai_reply_subject || lead.draft_subject || `Re: Quick note on ${rootDomain}`).trim();
+    const message = String(lead.ai_reply_draft || '').trim();
+    const res = await sendLeadOutreachEmail(env, reqUrl, lead, {
+      toEmail: email,
+      subject,
+      message,
+      testMode: false,
+      enforceDailyCap: false,
+    });
+    if (res.ok) {
+      sentLeads.push({ id, root_domain: rootDomain, email, messageId: res.messageId || '' });
+    } else {
+      errors.push({ id, root_domain: rootDomain, error: res.error || 'Unknown error' });
+      if (res.rateLimited) break;
+    }
+  }
+  return { sentNow: sentLeads.length, sentLeads, errors };
+}
+
+app.get('/api/leads/ai-reply-config', async (c) => {
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const readyRow = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM leads WHERE status = 'replied' AND ai_reply_status = 'ready' AND COALESCE(TRIM(ai_reply_draft), '') != ''"
+  )
+    .first<{ cnt: number }>()
+    .catch(() => null);
+  return c.json({
+    ok: true,
+    enabled: cs.ai_auto_reply_enabled,
+    minConfidence: cs.ai_auto_reply_min_confidence,
+    delayMin: cs.ai_auto_reply_delay_min,
+    readyCount: Number(readyRow?.cnt || 0),
+  });
+});
+
+app.patch('/api/leads/ai-reply-config', async (c) => {
+  const b = await c.req.json<{ enabled?: boolean; minConfidence?: number; delayMin?: number }>().catch(() => ({} as { enabled?: boolean; minConfidence?: number; delayMin?: number }));
+  const enabledVal = b.enabled !== undefined ? (b.enabled ? 1 : 0) : null;
+  const minConfVal = b.minConfidence !== undefined ? Math.max(50, Math.min(100, Math.round(Number(b.minConfidence)))) : null;
+  const delayVal = b.delayMin !== undefined ? Math.max(5, Math.min(1440, Math.round(Number(b.delayMin)))) : null;
+  await c.env.DB.prepare(
+    `UPDATE company_settings SET
+      ai_auto_reply_enabled = COALESCE(?, ai_auto_reply_enabled),
+      ai_auto_reply_min_confidence = COALESCE(?, ai_auto_reply_min_confidence),
+      ai_auto_reply_delay_min = COALESCE(?, ai_auto_reply_delay_min),
+      updated_at = datetime('now')
+     WHERE id = 1`
+  )
+    .bind(enabledVal, minConfVal, delayVal)
+    .run();
+  _companySettingsCache = null;
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  return c.json({
+    ok: true,
+    enabled: cs.ai_auto_reply_enabled,
+    minConfidence: cs.ai_auto_reply_min_confidence,
+    delayMin: cs.ai_auto_reply_delay_min,
+  });
 });
 
 app.get('/api/leads/auto-send', async (c) => {
@@ -7826,16 +7999,24 @@ app.post('/api/webhooks/inbound-email', async (c) => {
 
   const isOptOut = /\b(unsubscribe|opt[\s-]?out|remove\s+me|stop\s+emailing|do\s+not\s+contact|take\s+me\s+off)\b/i.test(text + ' ' + subject);
   const matchedLead = await c.env.DB.prepare(
-    `SELECT id, root_domain, status FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY sent_at DESC, id DESC LIMIT 1`
+    `SELECT id, company_name, root_domain, status, issues_json FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY sent_at DESC, id DESC LIMIT 1`
   )
     .bind(from)
-    .first<{ id: number; root_domain: string; status: string }>();
+    .first<{ id: number; company_name: string; root_domain: string; status: string; issues_json: string }>();
 
   let action = 'unmatched';
   let matchedBuyerId: number | null = null;
   let aiSentiment: string | undefined;
   if (matchedLead) {
-    const triage = await triageInboundReplyWithAI(c.env, { kind: 'lead', from, subject, text });
+    const triage = await triageInboundReplyWithAI(c.env, {
+      kind: 'lead',
+      from,
+      subject,
+      text,
+      companyName: String(matchedLead.company_name || ''),
+      rootDomain: matchedLead.root_domain,
+      issuesJson: String(matchedLead.issues_json || '[]'),
+    });
     aiSentiment = triage.sentiment;
     if ((isOptOut || triage.sentiment === 'opt_out') && matchedLead.status !== 'won') {
       await recordLeadOptOut(c.env.DB, {
@@ -7850,17 +8031,40 @@ app.post('/api/webhooks/inbound-email', async (c) => {
       action = `ai_filtered_${triage.sentiment}`;
     } else {
       const tagged = `[AI: ${triage.sentiment.charAt(0).toUpperCase() + triage.sentiment.slice(1)}] ${triage.summary || snippet}`.slice(0, 500);
+      const aiSubj = subject ? (subject.toLowerCase().startsWith('re:') ? subject : `Re: ${subject}`) : `Re: Quick note on ${matchedLead.root_domain}`;
       await c.env.DB.prepare(
         `UPDATE leads SET status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
            replied_at = COALESCE(replied_at, datetime('now')),
            reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END,
+           ai_reply_subject = CASE WHEN ? != '' THEN ? ELSE ai_reply_subject END,
+           ai_reply_draft = CASE WHEN ? != '' THEN ? ELSE ai_reply_draft END,
+           ai_reply_sentiment = ?,
+           ai_reply_confidence = ?,
+           ai_reply_status = CASE WHEN ? != '' THEN 'ready' ELSE ai_reply_status END,
+           draft_subject = CASE WHEN ? != '' THEN ? ELSE draft_subject END,
+           draft_body = CASE WHEN ? != '' THEN ? ELSE draft_body END,
            updated_at = datetime('now')
          WHERE id = ?`
       )
-        .bind(tagged, tagged, matchedLead.id)
+        .bind(
+          tagged,
+          tagged,
+          triage.reply_draft,
+          aiSubj,
+          triage.reply_draft,
+          triage.reply_draft,
+          triage.sentiment,
+          triage.confidence,
+          triage.reply_draft,
+          triage.reply_draft,
+          aiSubj,
+          triage.reply_draft,
+          triage.reply_draft,
+          matchedLead.id
+        )
         .run();
       _dashActivityCache = null;
-      action = `lead_replied:${triage.sentiment}`;
+      action = `lead_replied:${triage.sentiment}(${triage.confidence}%)`;
     }
   } else {
     const matchedBuyer = await c.env.DB.prepare(
@@ -11388,7 +11592,8 @@ export default {
       const runPaymentAudit = now.getUTCDay() === 1 && now.getUTCHours() === 14 && min >= 15 && min < 30;
       tasks.push(
         executeCloudflareAutomation('cf-outreach-send', env, 'cron'),
-        executeCloudflareAutomation('cf-spam-send', env, 'cron')
+        executeCloudflareAutomation('cf-spam-send', env, 'cron'),
+        runAiAutoReplyBatch(env, { maxToSend: 3 })
       );
       if (!runDay5 && !runPaymentAudit) {
         tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));

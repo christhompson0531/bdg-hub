@@ -1188,6 +1188,25 @@ export function renderDashboardHtml(opts: {
           <button type="button" class="btn btn-sm btn-ghost" id="btn-auto-send-run" onclick="runAutoSendNow()" title="Send the next qualified lead across active campaigns right now">Send 1 Now</button>
         </div>
       </div>
+      <div class="card" id="ai-reply-bar" style="margin-bottom:12px;padding:10px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <strong style="font-size:13px;">AI Reply Drafts &amp; Auto-Send</strong>
+          <span class="badge b-closed" id="ai-reply-status-badge">Loading...</span>
+          <span style="font-size:12px;color:var(--text-soft);" id="ai-reply-meta"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label style="font-size:12px;color:var(--text-soft);display:inline-flex;align-items:center;gap:5px;margin:0;">
+            Min Conf %
+            <input type="number" min="50" max="100" id="ai-reply-min-conf" value="85" style="width:62px;padding:4px 6px;" />
+          </label>
+          <label style="font-size:12px;color:var(--text-soft);display:inline-flex;align-items:center;gap:5px;margin:0;">
+            Age (min)
+            <input type="number" min="5" max="1440" id="ai-reply-delay-min" value="120" style="width:68px;padding:4px 6px;" />
+          </label>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="saveAiReplyConfig()">Save</button>
+          <button type="button" class="btn btn-sm" id="btn-ai-reply-toggle" onclick="toggleAiReplyAutoSend()">Enable Auto-Send</button>
+        </div>
+      </div>
       <div class="grid-4" id="lead-kpi-cards"></div>
       <div class="card" style="overflow-x:auto">
         <table>
@@ -5772,6 +5791,52 @@ function renderLeadsSummarySubtab(sumRes) {
 
 let autoSendState = { enabled: true, dailyCap: 10, campaign: 'bdg-local', sentToday: 0, remainingToday: 10, readyCount: 0, stagingMode: false };
 
+let aiReplyState = { enabled: false, minConfidence: 85, delayMin: 120, readyCount: 0 };
+async function loadAiReplyConfig() {
+  const badge = document.getElementById('ai-reply-status-badge');
+  const meta = document.getElementById('ai-reply-meta');
+  const confEl = document.getElementById('ai-reply-min-conf');
+  const delEl = document.getElementById('ai-reply-delay-min');
+  const togBtn = document.getElementById('btn-ai-reply-toggle');
+  if (!badge) return;
+  try {
+    const d = await fetch('/api/leads/ai-reply-config').then(r => r.json());
+    aiReplyState = d;
+    badge.className = d.enabled ? 'badge b-paid' : 'badge b-closed';
+    badge.textContent = d.enabled ? 'AUTO-REPLY ON' : 'REVIEW FIRST';
+    if (meta) {
+      meta.textContent = (d.readyCount || 0) + ' AI draft(s) ready · ' + (d.enabled ? ('auto-sends >= ' + (d.minConfidence || 85) + '% after ' + (d.delayMin || 120) + 'm') : 'drafts pre-loaded in Send modal');
+    }
+    if (confEl && document.activeElement !== confEl) confEl.value = String(d.minConfidence || 85);
+    if (delEl && document.activeElement !== delEl) delEl.value = String(d.delayMin || 120);
+    if (togBtn) {
+      togBtn.textContent = d.enabled ? 'Pause Auto-Reply' : 'Enable Auto-Send';
+      togBtn.className = d.enabled ? 'btn btn-sm btn-ghost' : 'btn btn-sm';
+    }
+  } catch {}
+}
+async function saveAiReplyConfig() {
+  const minConfidence = Math.max(50, Math.min(100, Math.round(Number(document.getElementById('ai-reply-min-conf')?.value || 85))));
+  const delayMin = Math.max(5, Math.min(1440, Math.round(Number(document.getElementById('ai-reply-delay-min')?.value || 120))));
+  const res = await fetch('/api/leads/ai-reply-config', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ minConfidence, delayMin }),
+  });
+  if (res.ok) { toast('AI auto-reply thresholds saved (' + minConfidence + '% / ' + delayMin + 'm)'); loadAiReplyConfig(); }
+  else toast('Failed to save AI reply config', false);
+}
+async function toggleAiReplyAutoSend() {
+  const next = !aiReplyState.enabled;
+  const res = await fetch('/api/leads/ai-reply-config', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: next }),
+  });
+  if (res.ok) { toast(next ? 'AI Auto-Reply enabled' : 'AI Auto-Reply set to Review First'); loadAiReplyConfig(); }
+  else toast('Failed to toggle AI Auto-Reply', false);
+}
+
 async function loadAutoSendStatus() {
   const badge = document.getElementById('auto-send-status-badge');
   const meta = document.getElementById('auto-send-meta');
@@ -5894,6 +5959,7 @@ function drillLeadTile(statusVal) {
 async function loadLeads() {
   if (!campaignsLoaded) loadCampaigns();
   loadAutoSendStatus();
+  loadAiReplyConfig();
   const camp = document.getElementById('lead-campaign-filter').value;
   const st = document.getElementById('lead-status-filter').value;
   const ct = document.getElementById('lead-contact-filter').value;
@@ -6021,7 +6087,11 @@ async function openLeadModal(id) {
   try { issues = JSON.parse(l.issues_json || '[]'); } catch {}
   document.getElementById('lead-id').value = id;
   document.getElementById('lead-modal-title').textContent = (l.company_name || l.root_domain) + ' — ' + l.root_domain;
-  document.getElementById('lead-modal-bugs').innerHTML = '<strong>Verified Findings:</strong> ' + (issues.map(x => esc(typeof x === 'string' ? x : (x.detail || x.code))).join(' | ') || 'None');
+  document.getElementById('lead-modal-bugs').innerHTML =
+    (l.ai_reply_status === 'ready' && l.ai_reply_draft
+      ? '<div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.35);font-size:12px;color:#34d399;"><strong>AI Reply Draft Ready</strong> (' + Number(l.ai_reply_confidence || 0) + '% confidence · ' + esc(l.ai_reply_sentiment || 'positive') + ') — review, edit if needed, and click Send.</div>'
+      : '') +
+    '<strong>Verified Findings:</strong> ' + (issues.map(x => esc(typeof x === 'string' ? x : (x.detail || x.code))).join(' | ') || 'None');
   document.getElementById('lead-to').value = l.contact_email || '';
   document.getElementById('lead-status-input').value = l.status || 'qualified';
   const poolEl = document.getElementById('lead-pool-input');
