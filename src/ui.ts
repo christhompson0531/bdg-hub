@@ -1887,12 +1887,25 @@ export function renderDashboardHtml(opts: {
       </select>
     </div>
 
-    <div id="lead-brevo-panel" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:12px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--heading-accent);">Brevo Email Signals</div>
-        <div id="lead-brevo-badge-wrap" style="font-size:12px;"></div>
+    <div class="form-group"><label>Subject</label><input id="lead-subject" /></div>
+    <div class="form-group" style="margin-bottom:8px;"><label>Email Draft (Review Full Message &amp; Pricing Before Sending)</label><textarea id="lead-body" rows="14" style="min-height:260px;line-height:1.45;"></textarea></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+        Auto-appends 1-click unsubscribe link &amp; reply opt-out footer (<em>&ldquo;If you don&rsquo;t want to hear from us again on this, click here to unsubscribe or reply and just let us know.&rdquo;</em>).
       </div>
-      <div id="lead-brevo-meta" style="font-size:11.5px;color:var(--muted);margin-bottom:10px;"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Open Contact Form</a>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="copyLeadPitch()">Copy Pitch</button>
+        <button type="button" id="lead-mark-sent-btn" class="btn btn-sm btn-ghost" onclick="markLeadSentManual()" title="Mark as Sent after submitting contact form">Mark Sent (Form)</button>
+      </div>
+    </div>
+
+    <details id="lead-brevo-panel" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:12px;">
+      <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;list-style:none;">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--heading-accent);">Brevo Signals &amp; Diagnostics (Click to expand)</div>
+        <div id="lead-brevo-badge-wrap" style="font-size:12px;"></div>
+      </summary>
+      <div id="lead-brevo-meta" style="font-size:11.5px;color:var(--muted);margin:8px 0 10px;"></div>
       <div class="split">
         <div class="form-group"><label>Brevo Delivery Signal</label>
           <select id="lead-brevo-status">
@@ -1934,20 +1947,7 @@ export function renderDashboardHtml(opts: {
       </div>
       <div class="form-group" style="margin-bottom:6px;"><label>Bounce / Error Reason</label><input id="lead-bounce-reason" placeholder="SMTP diagnostic or bounce reason (auto-captured from Brevo)" /></div>
       <div id="lead-brevo-events-list" style="font-size:11.5px;color:var(--muted);margin-top:6px;"></div>
-    </div>
-
-    <div class="form-group"><label>Subject</label><input id="lead-subject" /></div>
-    <div class="form-group" style="margin-bottom:8px;"><label>Personalized Pitch (Proof-Backed)</label><textarea id="lead-body" rows="7"></textarea></div>
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-      <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
-        Auto-appends 1-click unsubscribe link &amp; reply opt-out footer (<em>&ldquo;If you don&rsquo;t want to hear from us again on this, click here to unsubscribe or reply and just let us know.&rdquo;</em>).
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <a id="lead-form-link" class="btn btn-sm btn-ghost" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Open Contact Form</a>
-        <button type="button" class="btn btn-sm btn-ghost" onclick="copyLeadPitch()">Copy Pitch</button>
-        <button type="button" id="lead-mark-sent-btn" class="btn btn-sm btn-ghost" onclick="markLeadSentManual()" title="Mark as Sent after submitting contact form">Mark Sent (Form)</button>
-      </div>
-    </div>
+    </details>
     <div style="display:flex;gap:14px;justify-content:space-between;flex-wrap:wrap;align-items:flex-end;padding-top:12px;border-top:1px solid var(--border);">
       <div id="lead-attempts-box" style="flex:1 1 320px;min-width:260px;font-size:12px;line-height:1.45;background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:9px 12px;">
         <span style="color:var(--muted);">Checking previous outreach history...</span>
@@ -5234,7 +5234,7 @@ function renderLeadsTable() {
       '<td><div><span class="badge b-' + (l.status === 'qualified' ? 'sent' : l.status === 'won' || l.status === 'replied' ? 'paid' : l.status === 'do_not_contact' ? 'unpaid' : l.status === 'sent' ? 'closed' : 'unknown') + '">' + esc(fmtLabel(l.status)) + '</span></div>' +
       (l.brevo_status || l.sent_at ? '<div style="margin-top:5px">' + renderBrevoSignalHtml(l, false) + '</div>' : '') +
       (l.bounce_reason && (l.brevo_status === 'hard_bounce' || l.brevo_status === 'soft_bounce' || l.brevo_status === 'invalid' || l.brevo_status === 'blocked' || l.brevo_status === 'error') ? '<div style="font-size:10.5px;color:var(--red);margin-top:2px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(l.bounce_reason) + '">' + esc(l.bounce_reason) + '</div>' : '') +
-      (l.reply_snippet ? '<div style="font-size:10.5px;color:var(--green);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.reply_snippet) + '">Reply: ' + esc(l.reply_snippet) + '</div>' : '') +
+      (l.reply_snippet ? '<div style="font-size:11px;color:var(--green);margin-top:4px;max-width:280px;white-space:normal;line-height:1.35;" title="' + esc(l.reply_snippet) + '"><strong>Reply:</strong> ' + esc(l.reply_snippet) + '</div>' : '') +
       (l.unsubscribe_reason && l.status === 'do_not_contact' ? '<div style="font-size:10.5px;color:var(--red);margin-top:3px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(l.unsubscribe_reason) + '">Opt-out (' + esc(l.unsubscribe_source || 'DNC') + '): ' + esc(l.unsubscribe_reason) + '</div>' : '') +
       '</td>' +
       '<td style="white-space:nowrap;font-size:12px;">' + (lastAct.ts ? ('<div style="font-weight:600;color:var(--text)">' + esc(lastAct.label) + '</div><div style="font-size:11px;color:var(--muted);margin-top:2px;" title="' + esc(String(lastAct.ts) + ' UTC') + '">' + esc(fmtLocalTs(lastAct.ts)) + '</div>') : '<span style="color:var(--muted)">—</span>') + '</td>' +

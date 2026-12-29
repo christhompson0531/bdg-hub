@@ -5030,7 +5030,7 @@ async function triageInboundReplyWithAI(
   }
   const fallbackDraft =
     opts.kind === 'lead'
-      ? `Hi ${opts.companyName || 'there'},\n\nThanks for getting back to me! Here's a quick recap of what we spotted on ${opts.rootDomain || 'your site'}${issuesSummary ? `: ${issuesSummary}` : ''}.\n\nOur flat-fee quick-fix is $150–$250 total (usually done within 24–48 hours, no redesign or lock-in required), plus an optional $79/mo care plan for ongoing automated checks.\n\nWant me to knock out the quick fix first so you can see how we work?\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`
+      ? `Hi ${opts.companyName || 'there'},\n\nThanks for getting back to me! Here's a quick recap of what we spotted on ${opts.rootDomain || 'your site'}${issuesSummary ? `: ${issuesSummary}` : ''}.\n\nFor our End-of-2026 Special (ends Dec 31), we're taking $100 off our normal $195 quick-fix rate — so it's $95 flat total (usually done within 24–48 hours, no redesign or lock-in required), plus an optional $79/mo care plan if you ever want ongoing monitoring.\n\nWant me to knock out the $95 quick fix first so you can see how we work?\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`
       : '';
   if (!env.AI || (!cleanBody && !cleanSubj)) {
     return { is_real: true, sentiment: 'neutral', confidence: 65, summary: cleanBody.slice(0, 160) || cleanSubj, reply_draft: fallbackDraft, used_ai: false };
@@ -5038,8 +5038,8 @@ async function triageInboundReplyWithAI(
   try {
     const contextDesc =
       opts.kind === 'lead'
-        ? `We sent cold outreach to ${opts.companyName || opts.rootDomain || 'a small business'} (${opts.rootDomain || ''}) offering to fix verified website issues${issuesSummary ? ` (${issuesSummary})` : ''}. Our pricing: $150-$250 flat-fee quick-fix (24-48h turnaround, no redesign), $60/hr intro rate, optional $79/mo care plan.`
-        : 'We sent a counter-offer to an agency offering 50 pre-audited US/CA SMBs (verified website bugs + MX emails) for $50 intro one-time (normally $125) or $149/mo ongoing feed, plus a free 5-lead sample pack.';
+        ? `We sent cold outreach to ${opts.companyName || opts.rootDomain || 'a small business'} (${opts.rootDomain || ''}) offering to fix verified website issues${issuesSummary ? ` (${issuesSummary})` : ''}. Our End-of-2026 Special pricing: $95 flat-fee quick-fix ($100 off our normal $195 rate, ends Dec 31, 24-48h turnaround, no redesign), plus optional $79/mo care plan.`
+        : `We sent a counter-offer to an agency offering our End-of-2026 Flash Special (87% off, ends Dec 31): 30 pre-audited US/CA SMBs (verified website bugs + MX emails) for $10 flat (normally $75 at $2.50/lead). 1-Click Square checkout: ${BDG_LEAD_PACK_PAYMENT_LINKS.square}, Zelle: ${BDG_LEAD_PACK_PAYMENT_LINKS.zelleTag}, or reply "5" for a free 5-lead sample pack.`;
     const prompt =
       `You are a strict B2B email triage + reply assistant for Chris Thompson at Bootstrap Digital Group (San Jose, CA). ${contextDesc}\n` +
       `Analyze this inbound reply and return ONLY valid JSON with keys:\n` +
@@ -5047,7 +5047,7 @@ async function triageInboundReplyWithAI(
       `- "sentiment": one of "positive", "neutral", "negative", "opt_out", "spam_pitch", "auto_reply"\n` +
       `- "confidence": integer 0-100 representing your confidence in both classification and reply_draft quality\n` +
       `- "summary": short 1-sentence summary (max 140 chars)\n` +
-      `- "reply_draft": concise, natural plain-text reply from Chris Thompson (if is_real is true; empty string if false). Include the specific verified issues and straightforward $150-$250 quick-fix pricing if they asked for details or breakdown. Sign as Chris Thompson, Bootstrap Digital Group | San Jose, CA.\n\n` +
+      `- "reply_draft": concise, natural plain-text reply from Chris Thompson (if is_real is true; empty string if false). Include the specific verified issues and the End-of-2026 Special pricing ($95 flat — $100 off our usual $195 quick-fix rate, ends Dec 31) if they asked for details or breakdown. Sign as Chris Thompson, Bootstrap Digital Group | San Jose, CA.\n\n` +
       `From: ${opts.from}\nSubject: ${cleanSubj}\nBody:\n${cleanBody || '(no body)'}`;
 
     const raw = (await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
