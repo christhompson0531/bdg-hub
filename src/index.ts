@@ -6909,7 +6909,7 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
   }
   if (key === 'cf-outreach-send') {
     return runTrackedAutomation(env, key, triggerType, async () => {
-      const r = await runAutoSendBatch(env, { maxToSend: 4 });
+      const r = await runAutoSendBatch(env, { maxToSend: 5 });
       const msg = r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${r.sentNow} (${r.campaign}: ${r.sentTodayAfter}/${r.dailyCap} today)`;
       return { summary: msg, details: r as unknown as Record<string, unknown> };
     });
