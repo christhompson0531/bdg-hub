@@ -5311,7 +5311,7 @@ async function triageInboundReplyWithAI(
   }
   const fallbackDraft =
     opts.kind === 'lead'
-      ? `Hi ${opts.companyName || 'there'},\n\nThanks for getting back to me! Here's a quick recap of what we spotted on ${opts.rootDomain || 'your site'}${issuesSummary ? `: ${issuesSummary}` : ''}.\n\nFor our End-of-2026 Special (ends Dec 31), we're taking $100 off our normal $195 quick-fix rate — so it's $95 flat total (usually done within 24–48 hours, no redesign or lock-in required), plus an optional $79/mo care plan if you ever want ongoing monitoring.\n\nWant me to knock out the $95 quick fix first so you can see how we work?\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`
+      ? `Hi ${opts.companyName || 'there'},\n\nThanks for getting back to me! Here's a quick recap of what we spotted on ${opts.rootDomain || 'your site'}${issuesSummary ? `: ${issuesSummary}` : ''}.\n\nFor our End-of-Year Special (available through midnight 1/1/2027), we're taking $100 off our normal $195 quick-fix rate — so it's $95 flat total (usually done within 24–48 hours, no redesign or lock-in required). We're also completely open to whatever you prefer if you'd like to share feedback or tackle other priorities beyond the flaws we spotted.\n\nNo pressure at all and I won't nag you — just reply if you'd like to kick off or chat through what makes the most sense for your business.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`
       : '';
   if (!env.AI || (!cleanBody && !cleanSubj)) {
     return { is_real: true, sentiment: 'neutral', confidence: 65, summary: cleanBody.slice(0, 160) || cleanSubj, reply_draft: fallbackDraft, used_ai: false };
@@ -5319,8 +5319,8 @@ async function triageInboundReplyWithAI(
   try {
     const contextDesc =
       opts.kind === 'lead'
-        ? `We sent cold outreach to ${opts.companyName || opts.rootDomain || 'a small business'} (${opts.rootDomain || ''}) offering to fix verified website issues${issuesSummary ? ` (${issuesSummary})` : ''}. Our End-of-2026 Special pricing: $95 flat-fee quick-fix ($100 off our normal $195 rate, ends Dec 31, 24-48h turnaround, no redesign), plus optional $79/mo care plan.`
-        : `We sent a counter-offer to an agency offering our End-of-2026 Flash Special (87% off, ends Dec 31): 30 pre-audited US/CA SMBs (verified website bugs + MX emails) for $10 flat (normally $75 at $2.50/lead). 1-Click Square checkout: ${BDG_LEAD_PACK_PAYMENT_LINKS.square}, Zelle: ${BDG_LEAD_PACK_PAYMENT_LINKS.zelleTag}, or reply "5" for a free 5-lead sample pack.`;
+        ? `We sent cold outreach to ${opts.companyName || opts.rootDomain || 'a small business'} (${opts.rootDomain || ''}) offering to fix verified website issues${issuesSummary ? ` (${issuesSummary})` : ''}. Our End-of-Year Special pricing: $95 flat-fee quick-fix ($100 off our normal $195 rate, available through midnight 1/1/2027, 24-48h turnaround, no redesign), plus optional $79/mo care plan. BDG service philosophy: always respectful, zero-pressure, explicitly reassure them we will not nag/pester them, and stay flexible & consultative (open to whatever the client prefers and happy to gather feedback or handle other priorities in addition to the flaws we already found).`
+        : `We sent a counter-offer to an agency offering our End-of-Year Flash Special (87% off, available through midnight 1/1/2027): 30 pre-audited US/CA SMBs (verified website bugs + MX emails) for $10 flat (normally $75 at $2.50/lead). 1-Click Square checkout: ${BDG_LEAD_PACK_PAYMENT_LINKS.square}, Zelle: ${BDG_LEAD_PACK_PAYMENT_LINKS.zelleTag}, or reply "5" for a free 5-lead sample pack. BDG service philosophy: respectful, zero-pressure, never nag, open to whatever format/vertical they prefer.`;
     const prompt =
       `You are a strict B2B email triage + reply assistant for Chris Thompson at Bootstrap Digital Group (San Jose, CA). ${contextDesc}\n` +
       `Analyze this inbound reply and return ONLY valid JSON with keys:\n` +
@@ -5328,7 +5328,7 @@ async function triageInboundReplyWithAI(
       `- "sentiment": one of "positive", "neutral", "negative", "opt_out", "spam_pitch", "auto_reply"\n` +
       `- "confidence": integer 0-100 representing your confidence in both classification and reply_draft quality\n` +
       `- "summary": short 1-sentence summary (max 140 chars)\n` +
-      `- "reply_draft": concise, natural plain-text reply from Chris Thompson (if is_real is true; empty string if false). Include the specific verified issues and the End-of-2026 Special pricing ($95 flat — $100 off our usual $195 quick-fix rate, ends Dec 31) if they asked for details or breakdown. Sign as Chris Thompson, Bootstrap Digital Group | San Jose, CA.\n\n` +
+      `- "reply_draft": concise, natural, zero-pressure plain-text reply from Chris Thompson (if is_real is true; empty string if false). Include the specific verified issues, the End-of-Year Special ($95 flat — $100 off our usual $195 rate, good through midnight 1/1/2027) if they asked for details, reassure them we won't nag, and invite their feedback/preferences on anything else they'd like addressed. Sign as Chris Thompson, Bootstrap Digital Group | San Jose, CA.\n\n` +
       `From: ${opts.from}\nSubject: ${cleanSubj}\nBody:\n${cleanBody || '(no body)'}`;
 
     const raw = (await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
@@ -6411,11 +6411,12 @@ app.get('/api/leads/:id/outreach-history', async (c) => {
           .first<{ cnt: number }>(),
         c.env.DB.prepare(
           `SELECT id, lead_id, campaign, root_domain, to_email, from_email, subject, brevo_message_id,
-                  delivery_status, status_detail, sent_at, status_updated_at
+                  delivery_status, status_detail, sent_at, status_updated_at,
+                  COALESCE(direction, 'outbound') AS direction, COALESCE(body_text, '') AS body_text
            FROM lead_outreach_attempts
            WHERE is_test_mode = 0 AND LOWER(TRIM(to_email)) = ?
            ORDER BY sent_at DESC, id DESC
-           LIMIT 5`
+           LIMIT 15`
         )
           .bind(queryEmail)
           .all<Record<string, unknown>>(),
@@ -6674,8 +6675,8 @@ async function sendLeadOutreachEmail(
 
   await env.DB.prepare(
     `INSERT INTO lead_outreach_attempts (
-      lead_id, campaign, root_domain, to_email, from_email, subject, brevo_message_id, is_test_mode, delivery_status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sent')`
+      lead_id, campaign, root_domain, to_email, from_email, subject, brevo_message_id, is_test_mode, delivery_status, direction, body_text
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sent', 'outbound', ?)`
   )
     .bind(
       id,
@@ -6685,7 +6686,8 @@ async function sendLeadOutreachEmail(
       fromEmail,
       subject,
       respData.messageId || '',
-      opts.testMode ? 1 : 0
+      opts.testMode ? 1 : 0,
+      plainBody.slice(0, 4000)
     )
     .run();
 
@@ -8801,6 +8803,13 @@ app.post('/api/webhooks/inbound-email', async (c) => {
           matchedLead.id
         )
         .run();
+      await c.env.DB.prepare(
+        `INSERT INTO lead_outreach_attempts (lead_id, campaign, root_domain, to_email, from_email, subject, is_test_mode, delivery_status, direction, body_text)
+         VALUES (?, 'inbound', ?, ?, ?, ?, 0, 'replied', 'inbound', ?)`
+      )
+        .bind(matchedLead.id, matchedLead.root_domain, from, from, subject || 'Inbound Reply', text.slice(0, 4000))
+        .run()
+        .catch(() => {});
       _dashActivityCache = null;
       action = `lead_replied:${triage.sentiment}(${triage.confidence}%)`;
     }

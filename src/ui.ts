@@ -6059,16 +6059,29 @@ async function loadLeadOutreachHistory(id, emailOverride) {
       return;
     }
 
-    const headerNote = cnt > 5 ? ' (showing last 5)' : '';
-    const rowsHtml = list.map((a, idx) =>
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;' + (idx > 0 ? 'border-top:1px dashed var(--border);' : '') + '">' +
-      '<div style="display:flex;align-items:center;gap:6px;min-width:0;">' +
-      formatAttemptBadge(a.delivery_status) +
-      '<span style="color:var(--text-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px;" title="' + esc(a.subject || '') + '">' + esc(a.subject || a.campaign || 'Outreach') + '</span>' +
-      '</div>' +
-      '<code style="font-size:11px;color:var(--muted);white-space:nowrap;">' + esc(String(a.sent_at || '').slice(0, 16)) + ' UTC</code>' +
-      '</div>'
-    ).join('');
+    const headerNote = cnt > 15 ? ' (showing last 15)' : '';
+    const chrono = list.slice().reverse();
+    const rowsHtml = chrono.map((a, idx) => {
+      const isInbound = a.direction === 'inbound' || a.delivery_status === 'replied';
+      const dirBadge = isInbound
+        ? '<span class="badge b-paid">Prospect Reply</span>'
+        : formatAttemptBadge(a.delivery_status);
+      const bodyStr = String(a.body_text || '').trim();
+      return (
+        '<div style="padding:7px 9px;margin-top:' + (idx > 0 ? '6px' : '0') + ';border-radius:8px;background:' + (isInbound ? 'rgba(59,130,246,.12)' : 'rgba(148,163,184,.07)') + ';border:1px solid ' + (isInbound ? 'rgba(59,130,246,.35)' : 'var(--border)') + ';">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+        '<div style="display:flex;align-items:center;gap:6px;min-width:0;">' +
+        dirBadge +
+        '<strong style="font-size:11.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:250px;" title="' + esc(a.subject || '') + '">' + esc(a.subject || a.campaign || 'Outreach') + '</strong>' +
+        '</div>' +
+        '<code style="font-size:10.5px;color:var(--muted);white-space:nowrap;">' + esc(String(a.sent_at || '').slice(0, 16)) + ' UTC</code>' +
+        '</div>' +
+        (bodyStr
+          ? '<details style="margin-top:4px;"><summary style="cursor:pointer;font-size:11px;color:var(--accent);">Read full message</summary><div style="margin-top:5px;font-size:11.5px;color:var(--text-soft);white-space:pre-wrap;line-height:1.45;max-height:180px;overflow:auto;">' + esc(bodyStr) + '</div></details>'
+          : '') +
+        '</div>'
+      );
+    }).join('');
 
     box.innerHTML =
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
