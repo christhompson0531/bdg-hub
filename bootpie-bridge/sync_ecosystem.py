@@ -238,6 +238,28 @@ def main():
             "n8n_workflow_id": "",
             "notes": "Self-destructing HTTPS onboarding link that encrypts client registrar/hosting/CMS logins straight into domain_secrets Vault + pings Slack.",
         },
+        {
+            "process_key": "mkt_monthly_newsletter",
+            "department": "sales",
+            "name": "Monthly BDG Newsletter Bot (Brag Metrics + 5-Star Reviews)",
+            "tool_stack": "Bootpie Cron (bdg_newsletter_bot.py) + /api/marketing/brag-metrics + Brevo",
+            "autonomy": "autopilot",
+            "status": "live",
+            "schedule": "1st of Month 09:00 PT",
+            "n8n_workflow_id": "",
+            "notes": "Auto-enrolls every new client, pulls live fleet uptime % brag metrics, latest blog post & 5-star Google reviews, and sends CAN-SPAM compliant HTML dispatches.",
+        },
+        {
+            "process_key": "mkt_weekly_blog",
+            "department": "sales",
+            "name": "Weekly BDG SEO Blog Publisher Bot (WordPress + Yoast)",
+            "tool_stack": "Bootpie Cron (bdg_blog_bot.py) + WP-CLI + Yoast SEO + LiteSpeed Cache",
+            "autonomy": "autopilot",
+            "status": "live",
+            "schedule": "Tuesdays 10:00 AM PT",
+            "n8n_workflow_id": "",
+            "notes": "Publishes weekly SEO-optimized engineering & SMB posts with featured images, Yoast meta/tags/schema, and live client uptime brag metrics directly to bootstrapdigitalgroup.com.",
+        },
 
         # === 2. FINANCE & BILLING ===
         {
