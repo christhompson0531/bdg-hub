@@ -7221,10 +7221,10 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       const roiMap = new Map((roiRes.results || []).map((r) => [r.campaign, r]));
       const roiRows = roiOrder.map((c) => roiMap.get(c) || { campaign: c, email_ready: 0, sent: 0, opened: 0, clicked: 0, replied: 0, hard_bounce: 0 });
       const totalEmailReady = roiRows.reduce((acc, r) => acc + Number(r.email_ready || 0), 0);
-      const runwayDays = Number((totalEmailReady / 80).toFixed(1));
-      const braveTrigger = totalEmailReady < 160
-        ? `*EVALUATE $5/mo* (${totalEmailReady} ready ≈ ${runwayDays}d runway < 2d target)`
-        : `*HOLD $0/mo* (${totalEmailReady} ready ≈ ${runwayDays}d runway @ 80/day)`;
+      const runwayDays = Number((totalEmailReady / 235).toFixed(1));
+      const braveTrigger = totalEmailReady < 470
+        ? `*EVALUATE $5/mo* (${totalEmailReady} ready ≈ ${runwayDays}d runway < 2d target @ 235/day)`
+        : `*HOLD $0/mo* (${totalEmailReady} ready ≈ ${runwayDays}d runway @ 235/day)`;
       const fmtPct = (n: number, d: number) => (d > 0 ? `${((n / d) * 100).toFixed(1)}%` : '0%');
       const roiLines = roiRows.map((r) => {
         const s = Number(r.sent || 0);
@@ -7232,6 +7232,56 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
         if (s === 0) return `  • \`${r.campaign}\`: *${rdy}* ready · 0 sent yet`;
         return `  • \`${r.campaign}\`: *${rdy}* ready · *${s}* sent · *${fmtPct(Number(r.opened || 0), s)}* open · *${fmtPct(Number(r.clicked || 0), s)}* click · *${Number(r.replied || 0)}* repl · *${fmtPct(Number(r.hard_bounce || 0), s)}* bounce`;
       });
+
+      // Opportunities & Waste Detector (flags unused capacity, 0-yield/402 sources, expiring quotas, & top campaigns)
+      const [capRows, leadSvcRows, activeCapRow] = await Promise.all([
+        env.DB.prepare("SELECT metric_key, used_value, limit_value, pct FROM capacity_metrics WHERE metric_key IN ('brave_bdg_monthly','brave_scr_monthly') OR metric_key LIKE 'd1_reads_%' ORDER BY updated_at DESC LIMIT 6")
+          .all<{ metric_key: string; used_value: number; limit_value: number; pct: number }>()
+          .catch(() => ({ results: [] })),
+        env.DB.prepare("SELECT service_key, last_summary, status FROM automation_services WHERE runtime = 'bootpie_cron' AND category = 'leads'")
+          .all<{ service_key: string; last_summary: string; status: string }>()
+          .catch(() => ({ results: [] })),
+        env.DB.prepare("SELECT COALESCE(SUM(daily_cap), 0) AS cap FROM lead_campaigns WHERE campaign_type = 'outbound_leads' AND status = 'active'")
+          .first<{ cap: number }>()
+          .catch(() => ({ cap: 235 })),
+      ]);
+      const opportunities: string[] = [];
+      const totalSent = roiRows.reduce((a, r) => a + Number(r.sent || 0), 0);
+      const totalHardB = roiRows.reduce((a, r) => a + Number(r.hard_bounce || 0), 0);
+      const hbRate = totalSent > 0 ? totalHardB / totalSent : 0;
+      const curOutCap = Number(activeCapRow?.cap || 235);
+      if (curOutCap < 235 && totalEmailReady >= curOutCap * 2 && hbRate < 0.02) {
+        opportunities.push(`  • *Unused Brevo headroom:* *${totalEmailReady}* ready queue & *${(hbRate * 100).toFixed(1)}%* hard bounce — safe to raise outbound cap from \`${curOutCap}\` toward \`235\` (285 total w/ spam + follow-up).`);
+      }
+      if (totalEmailReady < 400) {
+        opportunities.push(`  • *Low queue runway:* *${totalEmailReady}* email-ready leads (~${runwayDays}d) — boost OSM metro sweeps or check Brave.`);
+      }
+      const winner = roiRows
+        .filter((r) => Number(r.sent || 0) >= 10)
+        .sort((a, b) => ((Number(b.replied || 0) * 5 + Number(b.opened || 0)) / Number(b.sent)) - ((Number(a.replied || 0) * 5 + Number(a.opened || 0)) / Number(a.sent)))[0];
+      if (winner) {
+        const ws = Number(winner.sent || 0);
+        opportunities.push(`  • *Top campaign:* \`${winner.campaign}\` (*${fmtPct(Number(winner.opened || 0), ws)}* open, *${Number(winner.replied || 0)}* repl) — prioritize queue share.`);
+      }
+      for (const sv of leadSvcRows.results || []) {
+        const ls = String(sv.last_summary || '');
+        if (/402|Payment Required/i.test(ls)) {
+          opportunities.push(`  • *Blocked API key:* \`${sv.service_key}\` hit \`HTTP 402\` — add billing or wait for monthly reset.`);
+        } else if (/Audited=0|0 audited/i.test(ls) && sv.service_key !== 'pi-deep-crawl-enricher') {
+          opportunities.push(`  • *Zero-yield source:* \`${sv.service_key}\` returned \`0 audited\` — rotate metros/categories.`);
+        }
+      }
+      const nowD = new Date();
+      const daysLeftMo = new Date(Date.UTC(nowD.getUTCFullYear(), nowD.getUTCMonth() + 1, 0)).getUTCDate() - nowD.getUTCDate();
+      for (const cp of capRows.results || []) {
+        if (cp.metric_key.startsWith('brave_') && daysLeftMo <= 7 && Number(cp.pct || 0) < 50) {
+          opportunities.push(`  • *Expiring quota:* \`${cp.metric_key}\` at *${cp.pct}%* with *${daysLeftMo}d* left before reset.`);
+        }
+        if (cp.metric_key.startsWith('d1_reads_') && Number(cp.pct || 0) >= 80) {
+          opportunities.push(`  • *D1 read watch:* \`${cp.metric_key}\` hit *${cp.pct}%* (*${Number(cp.used_value || 0).toLocaleString()}*/5M).`);
+        }
+      }
+      const oppLines = opportunities.length ? opportunities : ['  • All sources, quotas, and send caps look well-balanced!'];
 
       const rev = Number(fin?.rev || 0);
       const exp = Number(fin?.exp || 0);
@@ -7275,6 +7325,9 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
         `*4. Experiment ROI Scoreboard (Brave Spend Gate)*`,
         ...roiLines,
         `• Brave Gate: ${braveTrigger}`,
+        ``,
+        `*5. :mag: Opportunities & Waste Detector*`,
+        ...oppLines,
         ``,
         `*Today's Top 3 Revenue Moves*`,
         ...actions.slice(0, 3).map((a, i) => `${i + 1}. ${a}`),
