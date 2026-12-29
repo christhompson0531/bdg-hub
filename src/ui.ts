@@ -1552,7 +1552,7 @@ export function renderDashboardHtml(opts: {
         </div>
         <div class="form-group" style="margin-bottom:0">
           <label for="set-brave-quota">Monthly Search Quota Cap</label>
-          <input id="set-brave-quota" type="number" min="0" max="1000000" placeholder="950" />
+          <input id="set-brave-quota" type="number" min="0" max="1000000" placeholder="995" />
         </div>
       </div>
 
@@ -7672,7 +7672,7 @@ async function loadSettings() {
   const bEn = document.getElementById('set-brave-enabled');
   if (bEn) bEn.value = s.brave_enabled === false ? '0' : '1';
   const bQ = document.getElementById('set-brave-quota');
-  if (bQ) bQ.value = String(s.brave_monthly_quota ?? 950);
+  if (bQ) bQ.value = String(s.brave_monthly_quota ?? 995);
   const bKey = document.getElementById('set-brave-key');
   if (bKey) bKey.value = '';
   const bBadge = document.getElementById('set-brave-badge');
@@ -7858,7 +7858,7 @@ async function saveSettings() {
     admin_avatar_url: document.getElementById('set-admin-avatar').value.trim(),
     session_ttl_days: Number(document.getElementById('set-session-ttl')?.value || 7),
     brave_enabled: document.getElementById('set-brave-enabled')?.value !== '0',
-    brave_monthly_quota: Number(document.getElementById('set-brave-quota')?.value || 950),
+    brave_monthly_quota: Number(document.getElementById('set-brave-quota')?.value || 995),
     brevo_enabled: document.getElementById('set-brevo-enabled')?.value !== '0',
     brevo_sender_name: document.getElementById('set-brevo-sender-name')?.value.trim() || '',
     brevo_sender_email: document.getElementById('set-brevo-sender-email')?.value.trim() || '',

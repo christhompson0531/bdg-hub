@@ -216,7 +216,7 @@ async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanyS
     session_ttl_days: ttlDays,
     admin_totp_enabled: Boolean(Number(row?.admin_totp_enabled || 0)),
     brave_enabled: Boolean(Number(row?.brave_enabled ?? 1)),
-    brave_monthly_quota: Math.max(0, Math.round(Number(row?.brave_monthly_quota ?? 950))),
+    brave_monthly_quota: Math.max(0, Math.round(Number(row?.brave_monthly_quota ?? 995))),
     has_brave_api_key: Boolean(String(row?.brave_api_key_enc || '').trim()),
     brave_api_key_hint: String(row?.brave_api_key_hint || ''),
     brevo_enabled: Boolean(Number(row?.brevo_enabled ?? 1)),
