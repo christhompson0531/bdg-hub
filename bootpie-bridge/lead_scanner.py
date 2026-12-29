@@ -912,6 +912,18 @@ def audit_lead(candidate, dnc_emails=None):
     if ttfb_ms and ttfb_ms > 2500:
         issues.append({"code": "slow_ttfb", "detail": f"Slow server response time ({ttfb_ms / 1000:.1f}s TTFB)"})
 
+    # Smart cookie-consent check: only flag when real tracking/ad scripts load with no visible CMP/cookie banner
+    _tracker_re = re.compile(
+        r"(googletagmanager\.com/gtag|googletagmanager\.com/gtm\.js|google-analytics\.com/analytics\.js|connect\.facebook\.net/[^\s>]*fbevents\.js|\bfbq\(|hotjar\.com|js\.hs-scripts\.com|analytics\.tiktok\.com|snap\.licdn\.com/li\.lms-analytics|googlesyndication\.com)",
+        re.I,
+    )
+    _cmp_re = re.compile(
+        r"(cookieyes|onetrust|cookiebot|complianz|cmplz|borlabs-cookie|termly\.io|iubenda|quantcast\.mgr|usercentrics|didomi|cookie-law-info|gdpr-cookie|cookie-notice|cookieconsent|cookie-banner|cookienotice|cky-consent|wp-consent-api|moove_gdpr)",
+        re.I,
+    )
+    if _tracker_re.search(html_body) and not _cmp_re.search(html_body):
+        issues.append({"code": "missing_cookie_banner", "detail": "Tracking/analytics scripts detected with no visible cookie consent banner"})
+
     hrefs = re.findall(r'href=["\']([^"\'#]+)["\']', html_body, re.I)
     internal_urls = []
     contact_form_url = ""
