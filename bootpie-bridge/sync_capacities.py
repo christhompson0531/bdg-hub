@@ -279,8 +279,8 @@ def main():
             import datetime as _dt
             today_utc = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
             gql = {
-                "query": "query($acct: string!, $d: string!, $db: string!) { viewer { accounts(filter: {accountTag: $acct}) { d1AnalyticsAdaptiveGroups(limit: 5, filter: {date_geq: $d, date_leq: $d, databaseId: $db}) { sum { rowsRead rowsWritten readQueries writeQueries } } } } }",
-                "variables": {"acct": cf_acct, "d": today_utc, "db": "6a891639-fbed-4380-851f-fcc7131710d2"},
+                "query": "query($acct: string!, $d: string!) { viewer { accounts(filter: {accountTag: $acct}) { d1AnalyticsAdaptiveGroups(limit: 10, filter: {date_geq: $d, date_leq: $d}) { sum { rowsRead rowsWritten readQueries writeQueries } } workersInvocationsAdaptive(limit: 20, filter: {date_geq: $d, date_leq: $d}) { sum { requests errors } } } } }",
+                "variables": {"acct": cf_acct, "d": today_utc},
             }
             greq = urllib.request.Request(
                 "https://api.cloudflare.com/client/v4/graphql",
@@ -289,21 +289,55 @@ def main():
             )
             with urllib.request.urlopen(greq, timeout=15) as gr:
                 gdata = json.loads(gr.read().decode())
-            groups = (((gdata.get("data") or {}).get("viewer") or {}).get("accounts") or [{}])[0].get("d1AnalyticsAdaptiveGroups") or []
+            acct_node = (((gdata.get("data") or {}).get("viewer") or {}).get("accounts") or [{}])[0]
+            groups = acct_node.get("d1AnalyticsAdaptiveGroups") or []
             rows_read = sum(int((g.get("sum") or {}).get("rowsRead", 0) or 0) for g in groups)
+            rows_written = sum(int((g.get("sum") or {}).get("rowsWritten", 0) or 0) for g in groups)
             read_q = sum(int((g.get("sum") or {}).get("readQueries", 0) or 0) for g in groups)
+            write_q = sum(int((g.get("sum") or {}).get("writeQueries", 0) or 0) for g in groups)
+            wgroups = acct_node.get("workersInvocationsAdaptive") or []
+            worker_reqs = sum(int((g.get("sum") or {}).get("requests", 0) or 0) for g in wgroups)
+            worker_errs = sum(int((g.get("sum") or {}).get("errors", 0) or 0) for g in wgroups)
             metrics.append({
                 "metric_key": f"d1_reads_{today_utc}",
                 "provider": "Cloudflare",
-                "label": "D1 Rows Read Today (Live CF GraphQL)",
+                "label": "D1 Rows Read Today (All 4 DBs)",
                 "used_value": rows_read,
                 "limit_value": 5000000,
                 "unit": "rows/day",
                 "pct": round((rows_read / 5000000.0) * 100.0, 2),
-                "reset_note": f"{read_q} queries today · resets midnight UTC (4 PM PT)",
+                "reset_note": f"{read_q:,} queries today · resets midnight UTC (4 PM PT)",
                 "warn_pct": 75,
                 "crit_pct": 85,
                 "upgrade_hint": "Workers Paid $5/mo unlocks 25B D1 row reads/mo + higher subrequest limits",
+                "source": "cf_graphql",
+            })
+            metrics.append({
+                "metric_key": "cf_d1_daily_writes",
+                "provider": "Cloudflare",
+                "label": "D1 Rows Written Today (All 4 DBs)",
+                "used_value": rows_written,
+                "limit_value": 100000,
+                "unit": "writes/day",
+                "pct": round((rows_written / 100000.0) * 100.0, 2),
+                "reset_note": f"{write_q:,} write queries today · resets midnight UTC (4 PM PT)",
+                "warn_pct": 85,
+                "crit_pct": 95,
+                "upgrade_hint": "Workers Paid $5/mo unlocks 50M D1 row writes/mo",
+                "source": "cf_graphql",
+            })
+            metrics.append({
+                "metric_key": "cf_workers_requests_today",
+                "provider": "Cloudflare",
+                "label": "Workers Requests Today (All 6 Workers)",
+                "used_value": worker_reqs,
+                "limit_value": 100000,
+                "unit": "reqs/day",
+                "pct": round((worker_reqs / 100000.0) * 100.0, 2),
+                "reset_note": f"{worker_errs:,} errors today · resets midnight UTC (4 PM PT)",
+                "warn_pct": 75,
+                "crit_pct": 90,
+                "upgrade_hint": "Workers Paid $5/mo includes 10M reqs/mo",
                 "source": "cf_graphql",
             })
             print(f"[CAP] CF D1 GraphQL {today_utc}: {rows_read:,} rowsRead across {read_q:,} queries", flush=True)

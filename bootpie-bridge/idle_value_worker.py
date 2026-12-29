@@ -86,12 +86,12 @@ def report(status, dur_ms, msg):
         pass
 
 
-def cf_d1_rows_read_today():
+def cf_d1_usage_today():
     try:
         cf_env = {}
         cf_path = "/home/chris/.config/bootstrap/cloudflare.env"
         if not os.path.exists(cf_path):
-            return 0
+            return 0, 0
         for line in open(cf_path):
             if "=" in line and not line.strip().startswith("#"):
                 k, v = line.strip().split("=", 1)
@@ -99,11 +99,11 @@ def cf_d1_rows_read_today():
         tok = cf_env.get("CLOUDFLARE_API_TOKEN", "")
         acct = cf_env.get("CLOUDFLARE_ACCOUNT_ID", "")
         if not tok or not acct:
-            return 0
+            return 0, 0
         today_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
         gql = {
-            "query": "query($acct: string!, $d: string!, $db: string!) { viewer { accounts(filter: {accountTag: $acct}) { d1AnalyticsAdaptiveGroups(limit: 5, filter: {date_geq: $d, date_leq: $d, databaseId: $db}) { sum { rowsRead } } } } }",
-            "variables": {"acct": acct, "d": today_utc, "db": "6a891639-fbed-4380-851f-fcc7131710d2"},
+            "query": "query($acct: string!, $d: string!) { viewer { accounts(filter: {accountTag: $acct}) { d1AnalyticsAdaptiveGroups(limit: 10, filter: {date_geq: $d, date_leq: $d}) { sum { rowsRead rowsWritten } } } } }",
+            "variables": {"acct": acct, "d": today_utc},
         }
         req = urllib.request.Request(
             "https://api.cloudflare.com/client/v4/graphql",
@@ -113,9 +113,11 @@ def cf_d1_rows_read_today():
         with urllib.request.urlopen(req, timeout=10) as r:
             gdata = json.loads(r.read().decode())
         groups = (((gdata.get("data") or {}).get("viewer") or {}).get("accounts") or [{}])[0].get("d1AnalyticsAdaptiveGroups") or []
-        return sum(int((g.get("sum") or {}).get("rowsRead", 0) or 0) for g in groups)
+        rr = sum(int((g.get("sum") or {}).get("rowsRead", 0) or 0) for g in groups)
+        rw = sum(int((g.get("sum") or {}).get("rowsWritten", 0) or 0) for g in groups)
+        return rr, rw
     except Exception:
-        return 0
+        return 0, 0
 
 
 def format_result_summary(task_name, rc, stdout, dur_s):
@@ -179,7 +181,7 @@ def main():
                     break
         except Exception:
             pass
-        min_mem = 120.0 if swap_free_mb >= 1500.0 else 180.0
+        min_mem = 64.0 if swap_free_mb >= 1500.0 else 180.0
         if avail_mb < min_mem:
             msg = f"Skipped: low memory ({avail_mb:.0f} MiB free, {swap_free_mb:.0f} MiB swap)"
             print(f"[IDLE] {msg}")
@@ -206,9 +208,33 @@ def main():
             task_name = f"scr-dealer-scout (used={scr_used}/995, {days_left}d left)"
             cmd = ["/usr/bin/python3", f"{BRIDGE_DIR}/scr_dealer_scout.py", "--max-queries", "15"]
         else:
-            d1_reads = cf_d1_rows_read_today()
+            d1_reads, d1_writes = cf_d1_usage_today()
             if d1_reads >= 4_000_000:
-                msg = f"Skipped: D1 daily brake ({d1_reads / 1_000_000:.2f}M / 4.00M rows read)"
+                msg = f"Skipped: D1 read brake ({d1_reads / 1_000_000:.2f}M / 4.00M rows read)"
+                print(f"[IDLE] {msg}")
+                report("success", int((time.monotonic() - t0) * 1000), msg)
+                return 0
+            if d1_writes >= 85_000:
+                today_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+                alert_flag = os.path.join(BRIDGE_DIR, ".d1_writes_85_alert_date.txt")
+                try:
+                    prev_d = open(alert_flag).read().strip() if os.path.exists(alert_flag) else ""
+                    if prev_d != today_utc:
+                        env_s = {}
+                        if os.path.exists(SLACK_ENV):
+                            for _l in open(SLACK_ENV):
+                                if "=" in _l and not _l.strip().startswith("#"):
+                                    _k, _v = _l.strip().split("=", 1)
+                                    env_s[_k.strip()] = _v.strip().strip("\"").strip("\x27")
+                        _gen_url = env_s.get("SLACK_WEBHOOK") or env_s.get("SLACK_WEBHOOK_URL")
+                        if _gen_url:
+                            _body = json.dumps({"text": f":warning: *D1 Rows Written hit 85%* ({d1_writes:,} / 100,000 today UTC `{today_utc}`) — pausing idle discovery campaigns until 4:00 PM PT reset."}).encode()
+                            urllib.request.urlopen(urllib.request.Request(_gen_url, data=_body, headers={"Content-Type": "application/json"}), timeout=10)
+                            with open(alert_flag, "w") as _af:
+                                _af.write(today_utc)
+                except Exception:
+                    pass
+                msg = f"Skipped: D1 write brake ({d1_writes:,} / 85,000 rows written — 85%)"
                 print(f"[IDLE] {msg}")
                 report("success", int((time.monotonic() - t0) * 1000), msg)
                 return 0
