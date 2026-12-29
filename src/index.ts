@@ -1716,7 +1716,7 @@ app.get('/api/health', async (c) => {
   return c.json({ ok: true, service: 'bdg-hub', timestamp: new Date().toISOString() });
 });
 
-let _dashActivityCache: { ts: number; value: { found24h: number; qual24h: number; leadEmails24h: number; spamEmails24h: number } } | null = null;
+let _dashActivityCache: { ts: number; value: { found24h: number; qual24h: number; leadEmails24h: number; spamEmails24h: number; hotOpens7d: number; engagedLeads7d: number; engagedBuyers7d: number } } | null = null;
 
 // === Dashboard KPIs ===
 app.get('/api/dashboard', async (c) => {
@@ -1750,7 +1750,7 @@ app.get('/api/dashboard', async (c) => {
 
   let activity = _dashActivityCache && Date.now() - _dashActivityCache.ts < 60_000 ? _dashActivityCache.value : null;
   if (!activity) {
-    const [lead24, sent24, spam24] = await Promise.all([
+    const [lead24, sent24, spam24, hot7, engLeads7, engBuyers7] = await Promise.all([
       c.env.DB.prepare("SELECT COUNT(*) AS found_24h, SUM(CASE WHEN status IN ('qualified','approved') THEN 1 ELSE 0 END) AS qual_24h FROM leads WHERE created_at >= datetime('now', '-24 hours')")
         .first<{ found_24h: number; qual_24h: number }>()
         .catch(() => null),
@@ -1760,12 +1760,33 @@ app.get('/api/dashboard', async (c) => {
       c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM spam_prospects WHERE pitched_at IS NOT NULL AND pitched_at >= datetime('now', '-24 hours')")
         .first<{ cnt: number }>()
         .catch(() => null),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM leads
+         WHERE status NOT IN ('replied', 'won', 'do_not_contact', 'archived', 'dismissed')
+           AND sent_at IS NOT NULL
+           AND sent_at >= datetime('now', '-7 days')
+           AND (
+             (clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120)
+             OR (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = leads.id AND be.event_type IN ('opened','proxy_opened','clicked') AND (julianday(be.event_at) - julianday(leads.sent_at)) * 86400 >= 120) >= 2
+           )`
+      )
+        .first<{ cnt: number }>()
+        .catch(() => null),
+      c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM leads WHERE (status = 'replied' OR replied_at IS NOT NULL) AND COALESCE(replied_at, updated_at) >= datetime('now', '-7 days')")
+        .first<{ cnt: number }>()
+        .catch(() => null),
+      c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM spam_prospects WHERE (status = 'replied' OR replied_at IS NOT NULL) AND COALESCE(replied_at, updated_at) >= datetime('now', '-7 days')")
+        .first<{ cnt: number }>()
+        .catch(() => null),
     ]);
     activity = {
       found24h: Number(lead24?.found_24h || 0),
       qual24h: Number(lead24?.qual_24h || 0),
       leadEmails24h: Number(sent24?.cnt || 0),
       spamEmails24h: Number(spam24?.cnt || 0),
+      hotOpens7d: Number(hot7?.cnt || 0),
+      engagedLeads7d: Number(engLeads7?.cnt || 0),
+      engagedBuyers7d: Number(engBuyers7?.cnt || 0),
     };
     _dashActivityCache = { ts: Date.now(), value: activity };
   }
@@ -1799,6 +1820,10 @@ app.get('/api/dashboard', async (c) => {
       emailsSent24h: activity.leadEmails24h + activity.spamEmails24h,
       leadEmailsSent24h: activity.leadEmails24h,
       spamEmailsSent24h: activity.spamEmails24h,
+      hotOpens7d: activity.hotOpens7d,
+      engagedProspects7d: activity.engagedLeads7d + activity.engagedBuyers7d,
+      engagedLeads7d: activity.engagedLeads7d,
+      engagedBuyers7d: activity.engagedBuyers7d,
     },
     upcomingBilling: canViewFinance ? upcoming.results : [],
     expensesByCategory: canViewFinance ? byCat.results : [],

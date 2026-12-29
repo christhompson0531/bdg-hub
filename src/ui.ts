@@ -3106,6 +3106,8 @@ async function loadDashboard() {
     { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue', fin: false },
     { l: 'Leads Found (24h)', v: (k.leadsFound24h || 0).toLocaleString(), s: (k.leadsQualified24h || 0) + ' qualified/approved', c: 'green', fin: false },
     { l: 'Emails Sent (24h)', v: (k.emailsSent24h || 0).toLocaleString(), s: (k.leadEmailsSent24h || 0) + ' outreach · ' + (k.spamEmailsSent24h || 0) + ' buyer offers', c: 'blue', fin: false },
+    { l: 'Hot Opens (7d)', v: (k.hotOpens7d || 0).toLocaleString(), s: 'Human-delayed (>=2m) · click to view', c: (k.hotOpens7d || 0) > 0 ? 'amber' : 'blue', fin: false, click: "showTab('leads', null, true); filterHotOpens();" },
+    { l: 'Engaged Prospects (7d)', v: (k.engagedProspects7d || 0).toLocaleString(), s: (k.engagedLeads7d || 0) + ' leads · ' + (k.engagedBuyers7d || 0) + ' buyer offers', c: (k.engagedProspects7d || 0) > 0 ? 'green' : 'blue', fin: false, click: "showTab('leads', null, true); drillLeadTile('replied');" },
   ];
   renderDashKpis();
 
@@ -3145,7 +3147,8 @@ function renderDashKpis() {
   el.innerHTML = lastDashKpis.map(c => {
     const val = (hidden && c.fin) ? '••••••' : c.v;
     const sub = (hidden && c.fin) ? 'Hidden' : c.s;
-    return '<div class="card"><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + val + '</div><div class="kpi-sub">' + sub + '</div></div>';
+    const attrs = c.click ? ' style="cursor:pointer" onclick="' + c.click + '"' : '';
+    return '<div class="card"' + attrs + '><div class="kpi-label">' + c.l + '</div><div class="kpi-val ' + c.c + '">' + val + '</div><div class="kpi-sub">' + sub + '</div></div>';
   }).join('');
 }
 function toggleDashPrivacy() {
