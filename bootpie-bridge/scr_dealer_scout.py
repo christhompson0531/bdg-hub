@@ -67,7 +67,10 @@ def fetch_email_from_site(url):
 
 
 def report_dual_telemetry(tok, queries_run, month_used, discovered_cnt, imported_cnt, skipped_cnt, elapsed_ms):
-    summary = f"{month_used}/{MONTHLY_CAP} monthly queries · {imported_cnt} new dealers imported ({skipped_cnt} dupes skipped)"
+    if queries_run == 0 and month_used >= MONTHLY_CAP:
+        summary = f"{month_used}/{MONTHLY_CAP} monthly free cap reached — paused cleanly until 1st of month UTC reset"
+    else:
+        summary = f"{month_used}/{MONTHLY_CAP} monthly queries · {imported_cnt} new dealers imported ({skipped_cnt} dupes skipped)"
     details = {"queries_run": queries_run, "month_used": month_used, "month_cap": MONTHLY_CAP, "discovered": discovered_cnt, "imported": imported_cnt, "skipped": skipped_cnt}
     hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json", "User-Agent": "SCR-DealerScout/2.0"}
     # 1. Report to SCR's own Cakeboot 2.0 Automation Health
@@ -162,6 +165,7 @@ def main():
         budget = min(args.max_queries, remaining)
     if budget <= 0:
         print(f"SCR Brave monthly cap reached ({quota['used']}/{MONTHLY_CAP}). Stopping cleanly.")
+        report_dual_telemetry(tok, 0, quota["used"], 0, 0, 0, 120)
         return
 
     cursor = load_json(CURSOR_FILE, {"hub_idx": 0, "tpl_idx": 0})
