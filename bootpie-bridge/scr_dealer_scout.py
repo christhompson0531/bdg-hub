@@ -233,6 +233,7 @@ def main():
         report_dual_telemetry(tok, queries_run, quota["used"], len(discovered), int(res.get("imported", 0)), int(res.get("skipped", 0)), int((time.monotonic() - t_start) * 1000))
         print(f"SCR_SCOUT_DONE: queries={queries_run} (month={quota['used']}/{MONTHLY_CAP}) | discovered={len(discovered)} | upsert={res}")
     else:
+        report_dual_telemetry(tok, queries_run, quota["used"], 0, 0, 0, int((time.monotonic() - t_start) * 1000))
         print(f"SCR_SCOUT_DONE: queries={queries_run} (month={quota['used']}/{MONTHLY_CAP}) | discovered=0")
 
 if __name__ == "__main__":
