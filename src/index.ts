@@ -5940,6 +5940,8 @@ async function runAutoSendBatch(
      WHERE campaign = ?
        AND ${statusClause}
        AND COALESCE(outreach_count, 0) = 0
+       AND replied_at IS NULL
+       AND COALESCE(TRIM(reply_snippet), '') = ''
        AND COALESCE(contact_email, '') != ''
        AND COALESCE(mx_valid, 0) = 1
        AND COALESCE(TRIM(draft_body), '') != ''
@@ -5947,6 +5949,11 @@ async function runAutoSendBatch(
          SELECT 1 FROM lead_do_not_contact d
          WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
             OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM spam_prospects sp
+         WHERE lower(trim(sp.sender_email)) = lower(trim(leads.contact_email))
+           AND (sp.replied_at IS NOT NULL OR sp.status IN ('replied', 'customer', 'do_not_contact'))
        )
      ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, revenue_score DESC, issue_count DESC, id ASC
      LIMIT ?`;
@@ -6038,6 +6045,7 @@ async function runAutoFollowUpBatch(
        AND COALESCE(outreach_count, 0) = 1
        AND brevo_status IN ('delivered', 'opened', 'clicked')
        AND replied_at IS NULL
+       AND COALESCE(TRIM(reply_snippet), '') = ''
        AND unsubscribed_at IS NULL
        AND bounced_at IS NULL
        AND sent_at IS NOT NULL
@@ -6047,6 +6055,11 @@ async function runAutoFollowUpBatch(
          SELECT 1 FROM lead_do_not_contact d
          WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
             OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM spam_prospects sp
+         WHERE lower(trim(sp.sender_email)) = lower(trim(leads.contact_email))
+           AND (sp.replied_at IS NOT NULL OR sp.status IN ('replied', 'customer', 'do_not_contact'))
        )
      ORDER BY (CASE WHEN brevo_status = 'clicked' THEN 0 WHEN brevo_status = 'opened' THEN 1 ELSE 2 END), sent_at ASC
      LIMIT ?`
@@ -6121,6 +6134,7 @@ async function runHotOpensFollowUpBatch(
      WHERE status = 'sent'
        AND COALESCE(outreach_count, 0) = 1
        AND replied_at IS NULL
+       AND COALESCE(TRIM(reply_snippet), '') = ''
        AND unsubscribed_at IS NULL
        AND bounced_at IS NULL
        AND sent_at IS NOT NULL
@@ -6139,6 +6153,11 @@ async function runHotOpensFollowUpBatch(
          SELECT 1 FROM lead_do_not_contact d
          WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
             OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM spam_prospects sp
+         WHERE lower(trim(sp.sender_email)) = lower(trim(leads.contact_email))
+           AND (sp.replied_at IS NOT NULL OR sp.status IN ('replied', 'customer', 'do_not_contact'))
        )
      ORDER BY
        (CASE WHEN clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120 THEN 0 ELSE 1 END),
@@ -9527,6 +9546,8 @@ async function runSpamBuyerAutoSendBatch(
     `SELECT * FROM spam_prospects
      WHERE status = 'qualified_buyer'
        AND pitched_at IS NULL
+       AND replied_at IS NULL
+       AND COALESCE(TRIM(reply_snippet), '') = ''
        AND unsubscribed_at IS NULL
        AND COALESCE(TRIM(sender_email), '') != ''
        AND COALESCE(TRIM(draft_body), '') != ''
@@ -9534,6 +9555,11 @@ async function runSpamBuyerAutoSendBatch(
          SELECT 1 FROM lead_do_not_contact d
          WHERE (d.email != '' AND lower(d.email) = lower(spam_prospects.sender_email))
             OR (d.root_domain != '' AND lower(d.root_domain) = lower(spam_prospects.sender_domain))
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM leads l
+         WHERE lower(trim(l.contact_email)) = lower(trim(spam_prospects.sender_email))
+           AND (l.replied_at IS NOT NULL OR l.status IN ('replied', 'won', 'do_not_contact'))
        )
      ORDER BY buyer_fit_score DESC, pitch_count DESC, id ASC
      LIMIT ?`
