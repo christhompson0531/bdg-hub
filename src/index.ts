@@ -7679,11 +7679,26 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
   return null;
 }
 
+function unwrapSrsEmail(raw: string): string {
+  const s = String(raw || '').trim().toLowerCase();
+  const at = s.lastIndexOf('@');
+  if (at <= 0) return s;
+  const local = s.slice(0, at);
+  // SRS0=<hash>=<timestamp>=<orig_domain>=<orig_local>@<forward_domain>
+  const m0 = local.match(/^srs0=[^=]+=[^=]+=([^=]+)=(.+)$/);
+  if (m0 && m0[1] && m0[2]) return `${m0[2]}@${m0[1]}`;
+  // SRS1=<hash>=<orig_fwd>=<hash2>=<tt>=<orig_domain>=<orig_local>@<forward_domain>
+  const m1 = local.match(/^srs1=.*=([^=]+)=(.+)$/);
+  if (m1 && m1[1] && m1[2] && m1[1].includes('.')) return `${m1[2]}@${m1[1]}`;
+  return s;
+}
+
 app.post('/api/webhooks/inbound-email', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
   const t0 = Date.now();
   const b = await c.req.json<Record<string, unknown>>();
-  const from = String(b.from || '').trim().toLowerCase();
+  const rawFrom = String(b.from || '').trim().toLowerCase();
+  const from = unwrapSrsEmail(rawFrom);
   const subject = String(b.subject || '').trim();
   const text = String(b.text || b.body || '').trim();
   const snippet = (subject ? `${subject} — ` : '') + text.slice(0, 260);
@@ -7697,6 +7712,7 @@ app.post('/api/webhooks/inbound-email', async (c) => {
     .first<{ id: number; root_domain: string; status: string }>();
 
   let action = 'unmatched';
+  let matchedBuyerId: number | null = null;
   if (matchedLead) {
     const autoCheck = detectAutoReply(subject, text);
     if (isOptOut && matchedLead.status !== 'won') {
@@ -7722,6 +7738,39 @@ app.post('/api/webhooks/inbound-email', async (c) => {
         .run();
       action = 'lead_replied';
     }
+  } else {
+    const matchedBuyer = await c.env.DB.prepare(
+      `SELECT id, sender_domain, status FROM spam_prospects WHERE LOWER(TRIM(sender_email)) = ? LIMIT 1`
+    )
+      .bind(from)
+      .first<{ id: number; sender_domain: string; status: string }>();
+    if (matchedBuyer) {
+      matchedBuyerId = matchedBuyer.id;
+      const autoCheck = detectAutoReply(subject, text);
+      if (isOptOut && matchedBuyer.status !== 'customer') {
+        await recordLeadOptOut(c.env.DB, {
+          email: from,
+          rootDomain: matchedBuyer.sender_domain,
+          source: 'reply',
+          reason: snippet.slice(0, 240) || 'Spam buyer replied with opt-out',
+        });
+        action = 'buyer_opt_out';
+      } else if (autoCheck.isAuto) {
+        action = `auto_reply_ignored:${autoCheck.reason}`;
+      } else {
+        await c.env.DB.prepare(
+          `UPDATE spam_prospects SET status = CASE WHEN status IN ('customer', 'do_not_contact') THEN status ELSE 'replied' END,
+             replied_at = COALESCE(replied_at, datetime('now')),
+             reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END,
+             updated_at = datetime('now')
+           WHERE id = ?`
+        )
+          .bind(snippet, snippet, matchedBuyer.id)
+          .run();
+        _monetizeOverviewCache = null;
+        action = 'buyer_replied';
+      }
+    }
   }
 
   await recordAutomationRun(c.env.DB, {
@@ -7735,9 +7784,9 @@ app.post('/api/webhooks/inbound-email', async (c) => {
     durationMs: Date.now() - t0,
     triggerType: 'email',
     summary: `${action}: ${from}`,
-    details: { from, subject: subject.slice(0, 120), action, lead_id: matchedLead?.id ?? null },
+    details: { from, raw_from: rawFrom !== from ? rawFrom : undefined, subject: subject.slice(0, 120), action, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId },
   });
-  return c.json({ ok: true, action, lead_id: matchedLead?.id ?? null });
+  return c.json({ ok: true, action, from, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId });
 });
 
 app.get('/api/automations', async (c) => {
