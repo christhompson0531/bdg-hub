@@ -4325,9 +4325,11 @@ async function sendBuyerReplyAlertEmail(
   const baseUrl = getAppBaseUrl(env, reqUrl);
   const monetizeUrl = `${baseUrl}/monetize`;
 
-  const wantsSample = /\b(sample|5[\s-]*pack|test\s*(pack|list|leads)|preview|example|show\s*me)\b/i.test(
-    `${info.subject}\n${info.replyText}`
-  );
+  const wantsSample =
+    /^\s*(?:yes[,.!\s]+)?(?:please\s+)?send\s+(?:the\s+|a\s+)?(?:sample|5[\s-]*pack)\b/im.test(`${info.subject}\n${info.replyText}`) ||
+    /\b(?:send|share|email|shoot\s+over|forward|request(?:ing)?|want|love\s+(?:to\s+see|a)|like\s+(?:to\s+see|a)|interested\s+in)\b.{0,30}\b(?:sample(?:\s+pack)?|5[\s-]*pack|test\s*(?:pack|list|leads))\b/i.test(
+      `${info.subject}\n${info.replyText}`
+    );
   const sampleRows = wantsSample ? await pullRotatingSample5Pack(env.DB) : [];
   const sampleLines = sampleRows.length
     ? sampleRows
@@ -4474,6 +4476,22 @@ async function sendLeadReplyAlertEmail(
   }
 }
 
+function detectNonBuyerPitch(subject: string, text: string): { isJunk: boolean; reason: string } {
+  const combined = `${String(subject || '')}\n${String(text || '').slice(0, 4000)}`;
+  // Explicit buyer intent always wins so we never drop a real customer
+  if (/\b(buy|purchase|order\s+(?:a|the|50)|5[\s-]*pack|send\s+(?:a\s+|the\s+|me\s+)?sample|test\s+(?:pack|list|leads)|\$125|\$149|how\s+much|pricing|overflow\s+(?:smb\s+)?leads|interested\s+in\s+(?:your\s+)?leads|invoice)\b/i.test(combined)) {
+    return { isJunk: false, reason: '' };
+  }
+  if (/\b(collaborate\s+with\s+you|available\s+for\s+new\s+work|my\s+rates\s+are\s+flexible|here['’]?s\s+my\s+work.{0,20}portfolio|hire\s+me|ai-assisted\s+workflows|long-term\s+design\s+partner|guest\s+post|link\s+exchange|backlink\s+package|white[\s-]*label\s+rates|send\s+you\s+my\s+portfolio)\b/i.test(combined)) {
+    return { isJunk: true, reason: 'vendor_self_pitch' };
+  }
+  // Long unsolicited SEO/marketing essay with zero buyer intent
+  if (String(text || '').trim().length > 1200) {
+    return { isJunk: true, reason: 'unsolicited_long_pitch' };
+  }
+  return { isJunk: false, reason: '' };
+}
+
 function detectAutoReply(subject: string, text: string): { isAuto: boolean; reason: string } {
   const s = String(subject || '').trim();
   const t = String(text || '').slice(0, 1500);
@@ -4589,6 +4607,16 @@ app.post('/api/webhooks/lead-reply', async (c) => {
         });
         unsubscribed++;
       } else {
+        const junkCheck = detectNonBuyerPitch(subj, text || rawText);
+        if (junkCheck.isJunk) {
+          await c.env.DB.prepare(
+            "UPDATE spam_prospects SET status = CASE WHEN status = 'customer' THEN status ELSE 'ignored_scam' END, reply_snippet = ?, updated_at = datetime('now') WHERE id = ?"
+          )
+            .bind(`[filtered:${junkCheck.reason}] ${snippet}`.slice(0, 500), buyer.id)
+            .run();
+          autoRepliesIgnored++;
+          continue;
+        }
         await c.env.DB.prepare(
           "UPDATE spam_prospects SET status = CASE WHEN status = 'customer' THEN status ELSE 'replied' END, replied_at = COALESCE(replied_at, ?), reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END, updated_at = datetime('now') WHERE id = ?"
         )
