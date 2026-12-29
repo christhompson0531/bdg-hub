@@ -1250,6 +1250,7 @@ app.use('*', async (c, next) => {
     c.req.path === '/favicon.svg' ||
     c.req.path === '/favicon.ico' ||
     /^\/i\/[A-Za-z0-9_-]{24,64}$/.test(c.req.path) ||
+    /^\/secure-intake\/[A-Za-z0-9_-]{24,80}$/.test(c.req.path) ||
     /^\/unsubscribe\/[A-Za-z0-9_-]{16,80}$/.test(c.req.path) ||
     /^\/unsubscribe-buyer\/[A-Za-z0-9_-]{16,80}$/.test(c.req.path)
   ) {
@@ -3658,6 +3659,220 @@ app.delete('/api/transactions/:id', async (c) => {
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'transaction.delete', target: existing ? `${existing.description} ($${existing.amount})` : `tx#${id}` });
   return c.json({ ok: true, id });
+});
+
+// === Secure One-Time Client Credential Intake (AES-256-GCM straight to Vault) ===
+app.post('/api/intake-tokens', async (c) => {
+  const b = await c.req.json<{
+    company_name?: string;
+    contact_name?: string;
+    contact_email?: string;
+    domain?: string;
+    lead_id?: number;
+    inquiry_id?: number;
+    project_summary?: string;
+    payment_link_url?: string;
+    ttl_days?: number;
+  }>().catch(() => ({} as Record<string, unknown>));
+
+  const domain = String(b.domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0];
+  const company = String(b.company_name || domain || 'Client').trim();
+  if (!domain) return c.json({ error: 'domain is required' }, 400);
+
+  const token = generateUrlSafeToken(28);
+  const ttlDays = Math.max(1, Math.min(30, Number(b.ttl_days || 14)));
+  const expiresAt = new Date(Date.now() + ttlDays * 86400 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+
+  await c.env.DB.prepare(
+    `INSERT INTO client_intake_tokens (token, company_name, contact_name, contact_email, domain, lead_id, inquiry_id, project_summary, payment_link_url, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      token,
+      company,
+      String(b.contact_name || '').trim(),
+      String(b.contact_email || '').trim().toLowerCase(),
+      domain,
+      b.lead_id ? Number(b.lead_id) : null,
+      b.inquiry_id ? Number(b.inquiry_id) : null,
+      String(b.project_summary || 'Website Quick-Fix & Security/Mobile Optimization').trim(),
+      String(b.payment_link_url || '').trim(),
+      expiresAt
+    )
+    .run();
+
+  const baseUrl = getAppBaseUrl(c.env, c.req.url);
+  return c.json({ ok: true, token, url: `${baseUrl}/secure-intake/${token}`, expires_at: expiresAt }, 201);
+});
+
+app.get('/secure-intake/:token', async (c) => {
+  const token = c.req.param('token');
+  const row = await c.env.DB.prepare('SELECT * FROM client_intake_tokens WHERE token = ? LIMIT 1')
+    .bind(token)
+    .first<Record<string, unknown>>();
+
+  const pageShell = (title: string, bodyHtml: string) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(title)} — Bootstrap Digital Group</title>
+  <style>
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1220; color:#e2e8f0; line-height:1.5; padding:24px 16px; }
+    .wrap { max-width:680px; margin:0 auto; }
+    .card { background:#111a2e; border:1px solid #24324d; border-radius:14px; padding:24px; box-shadow:0 16px 40px rgba(0,0,0,.35); }
+    h1 { margin:0 0 6px; font-size:22px; color:#f8fafc; }
+    h2 { margin:20px 0 10px; font-size:15px; color:#93c5fd; border-bottom:1px solid #1e2d47; padding-bottom:6px; }
+    .sub { color:#94a3b8; font-size:13.5px; margin-bottom:16px; }
+    .badge { display:inline-block; background:rgba(16,185,129,.14); border:1px solid rgba(16,185,129,.4); color:#34d399; border-radius:999px; padding:4px 12px; font-size:12px; font-weight:600; margin-bottom:14px; }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    @media (max-width:600px) { .grid { grid-template-columns:1fr; } }
+    label { display:block; font-size:12.5px; font-weight:600; color:#cbd5e1; margin-bottom:4px; }
+    input, textarea { width:100%; box-sizing:border-box; background:#0b1220; border:1px solid #2a3a58; color:#f8fafc; border-radius:8px; padding:9px 11px; font-size:14px; margin-bottom:10px; }
+    input:focus, textarea:focus { outline:none; border-color:#3b82f6; }
+    .btn { display:inline-block; background:#10b981; color:#042f2e; font-weight:700; border:none; border-radius:9px; padding:12px 20px; font-size:14.5px; cursor:pointer; text-decoration:none; }
+    .btn:hover { background:#34d399; }
+    .pay-box { background:rgba(59,130,246,.1); border:1px solid rgba(59,130,246,.35); border-radius:10px; padding:12px 14px; margin-bottom:16px; font-size:13px; }
+    .foot { text-align:center; color:#64748b; font-size:12px; margin-top:16px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">${bodyHtml}</div>
+    <div class="foot">Bootstrap Digital Group &middot; 6469 Almaden Expressway, Ste 80, Unit #802, San Jose, CA 95120 &middot; <a href="https://bootstrapdigitalgroup.com" style="color:#60a5fa;">bootstrapdigitalgroup.com</a></div>
+  </div>
+</body>
+</html>`;
+
+  if (!row) {
+    return c.html(pageShell('Link Not Found', '<h1>Secure Intake Link Not Found</h1><p class="sub">This one-time link is invalid or has been removed. Please reply to Chris Thompson at Bootstrap Digital Group for a fresh link.</p>'), 404);
+  }
+  if (row.submitted_at) {
+    return c.html(pageShell('Already Submitted', '<div class="badge">Encrypted &amp; Received</div><h1>Credentials Already Submitted</h1><p class="sub">For your security, this one-time link was automatically deactivated right after your submission was encrypted into our vault. If you need to share additional access, just reply to Chris and we will generate a fresh link.</p>'));
+  }
+  if (String(row.expires_at || '') < new Date().toISOString().slice(0, 19).replace('T', ' ')) {
+    return c.html(pageShell('Link Expired', '<h1>Secure Intake Link Expired</h1><p class="sub">For security, this link has expired. Reply to Chris Thompson at Bootstrap Digital Group and we will send you a fresh link immediately.</p>'), 410);
+  }
+
+  const payHtml = row.payment_link_url
+    ? `<div class="pay-box"><strong>Quick 1-Click Payment:</strong> Ready to kick off? <a href="${escapeHtml(String(row.payment_link_url))}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;font-weight:700;">Pay securely online via Square (Card / Apple Pay / Google Pay) &rarr;</a></div>`
+    : '';
+
+  return c.html(
+    pageShell(
+      `Secure Onboarding — ${String(row.company_name || row.domain)}`,
+      `<div class="badge">HTTPS Encrypted &middot; AES-256-GCM Vault &middot; One-Time Link</div>
+      <h1>Secure Website Access Intake</h1>
+      <p class="sub"><strong>${escapeHtml(String(row.company_name || ''))}</strong> (${escapeHtml(String(row.domain || ''))}) &mdash; ${escapeHtml(String(row.project_summary || ''))}<br/>Please submit your login details below instead of sending passwords over email. This link burns immediately after you click Submit.</p>
+      ${payHtml}
+      <form method="POST" action="/secure-intake/${escapeHtml(token)}">
+        <h2>1. Domain Registrar / DNS Access (e.g., GoDaddy, Network Solutions, Namecheap, Cloudflare)</h2>
+        <div class="grid">
+          <div><label>Registrar / Provider Name</label><input name="reg_provider" placeholder="e.g., GoDaddy or Network Solutions" /></div>
+          <div><label>Login URL (optional)</label><input name="reg_url" placeholder="https://..." /></div>
+        </div>
+        <div class="grid">
+          <div><label>Username / Email</label><input name="reg_user" autocomplete="off" /></div>
+          <div><label>Password</label><input name="reg_pass" type="password" autocomplete="new-password" /></div>
+        </div>
+        <div><label>2FA Phone / Email / Notes (if 2-step verification is enabled)</label><input name="reg_2fa" placeholder="e.g., Text goes to 800-950-2653 or jason@..." /></div>
+
+        <h2>2. Web Hosting / cPanel / FTP / CMS Access (e.g., WordPress, cPanel, Bluehost, HostGator)</h2>
+        <div class="grid">
+          <div><label>Hosting / CMS Provider</label><input name="host_provider" placeholder="e.g., WordPress, cPanel, Bluehost" /></div>
+          <div><label>Login URL (optional)</label><input name="host_url" placeholder="https://..." /></div>
+        </div>
+        <div class="grid">
+          <div><label>Username / Email</label><input name="host_user" autocomplete="off" /></div>
+          <div><label>Password</label><input name="host_pass" type="password" autocomplete="new-password" /></div>
+        </div>
+
+        <h2>3. Project Notes &amp; Best Contact</h2>
+        <div><label>Anything else we should know? (e.g., don't touch email MX records, best time to call for 2FA code)</label><textarea name="notes" rows="3" placeholder="Optional notes..."></textarea></div>
+        <div style="margin-top:14px;"><button type="submit" class="btn">Encrypt &amp; Submit Securely</button></div>
+      </form>`
+    )
+  );
+});
+
+app.post('/secure-intake/:token', async (c) => {
+  const token = c.req.param('token');
+  const row = await c.env.DB.prepare('SELECT * FROM client_intake_tokens WHERE token = ? LIMIT 1')
+    .bind(token)
+    .first<Record<string, unknown>>();
+  if (!row || row.submitted_at) {
+    return c.text('This secure intake link is invalid or has already been used.', 410);
+  }
+
+  const fd = await c.req.parseBody();
+  const str = (k: string) => String(fd[k] || '').trim();
+  const domain = String(row.domain || '').trim();
+  const company = String(row.company_name || domain).trim();
+
+  const regProvider = str('reg_provider');
+  const regUrl = str('reg_url');
+  const regUser = str('reg_user');
+  const regPass = str('reg_pass');
+  const reg2fa = str('reg_2fa');
+  const hostProvider = str('host_provider');
+  const hostUrl = str('host_url');
+  const hostUser = str('host_user');
+  const hostPass = str('host_pass');
+  const extraNotes = str('notes');
+
+  let savedCount = 0;
+  if (regProvider || regUser || regPass) {
+    const passEnc = regPass ? await encryptVaultText(regPass, c.env) : '';
+    const notesEnc = extraNotes ? await encryptVaultText(`Submitted via Secure Intake (${domain}): ${extraNotes}`, c.env) : '';
+    await c.env.DB.prepare(
+      `INSERT INTO domain_secrets (domain, customer_group, account_label, category, login_url, username, password_enc, notes_enc, has_password, has_notes, twofa_hint, created_at, updated_at)
+       VALUES (?, ?, ?, 'registrar', ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+    )
+      .bind(domain, company, `${regProvider || 'Domain Registrar / DNS'} (Client Intake)`, regUrl, regUser, passEnc, notesEnc, regPass ? 1 : 0, extraNotes ? 1 : 0, reg2fa)
+      .run();
+    savedCount++;
+  }
+
+  if (hostProvider || hostUser || hostPass) {
+    const passEnc = hostPass ? await encryptVaultText(hostPass, c.env) : '';
+    const notesEnc = extraNotes ? await encryptVaultText(`Submitted via Secure Intake (${domain}): ${extraNotes}`, c.env) : '';
+    await c.env.DB.prepare(
+      `INSERT INTO domain_secrets (domain, customer_group, account_label, category, login_url, username, password_enc, notes_enc, has_password, has_notes, twofa_hint, created_at, updated_at)
+       VALUES (?, ?, ?, 'hosting', ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+    )
+      .bind(domain, company, `${hostProvider || 'Web Hosting / CMS'} (Client Intake)`, hostUrl, hostUser, passEnc, notesEnc, hostPass ? 1 : 0, extraNotes ? 1 : 0, reg2fa)
+      .run();
+    savedCount++;
+  }
+
+  if (savedCount === 0 && extraNotes) {
+    const notesEnc = await encryptVaultText(`Client Intake Notes (${domain}): ${extraNotes}`, c.env);
+    await c.env.DB.prepare(
+      `INSERT INTO domain_secrets (domain, customer_group, account_label, category, login_url, username, password_enc, notes_enc, has_password, has_notes, twofa_hint, created_at, updated_at)
+       VALUES (?, ?, ?, 'other', '', ?, '', ?, 0, 1, ?, datetime('now'), datetime('now'))`
+    )
+      .bind(domain, company, 'Client Onboarding Notes', String(row.contact_email || ''), notesEnc, reg2fa)
+      .run();
+    savedCount++;
+  }
+
+  const clientIp = c.req.header('CF-Connecting-IP') || '';
+  await c.env.DB.prepare("UPDATE client_intake_tokens SET submitted_at = datetime('now'), submitted_ip = ? WHERE id = ?")
+    .bind(clientIp, Number(row.id))
+    .run();
+
+  const slackWh = c.env.SLACK_WEBHOOK_URL?.trim();
+  if (slackWh) {
+    await fetch(slackWh, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: `🔐 *SECURE CLIENT INTAKE RECEIVED!* *${company}* (\`${domain}\`) submitted ${savedCount} encrypted credential record(s) directly into Cakeboot Vault. One-time link has been burned.`,
+      }),
+    }).catch(() => {});
+  }
+
+  return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Credentials Encrypted — Bootstrap Digital Group</title></head><body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#0b1220;color:#e2e8f0;padding:32px 16px;"><div style="max-width:560px;margin:0 auto;background:#111a2e;border:1px solid #24324d;border-radius:14px;padding:28px;"><div style="display:inline-block;background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.45);color:#34d399;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:700;margin-bottom:12px;">AES-256-GCM Encrypted &middot; One-Time Link Burned</div><h1 style="margin:0 0 10px;font-size:22px;color:#f8fafc;">Thank You — Access Received Securely!</h1><p style="color:#94a3b8;font-size:14.5px;line-height:1.6;">Your access details for <strong>${escapeHtml(domain)}</strong> have been encrypted directly into Bootstrap Digital Group's secure vault and this link has been permanently deactivated. Chris Thompson has been notified and will follow up shortly.</p></div></body></html>`);
 });
 
 // === Bank Deposit Auto-Reconciliation Webhook (NEED 10) ===
