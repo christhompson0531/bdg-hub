@@ -6088,6 +6088,9 @@ async function openLeadModal(id) {
   document.getElementById('lead-id').value = id;
   document.getElementById('lead-modal-title').textContent = (l.company_name || l.root_domain) + ' — ' + l.root_domain;
   document.getElementById('lead-modal-bugs').innerHTML =
+    (l.reply_snippet
+      ? '<div style="margin-bottom:8px;padding:10px 12px;border-radius:8px;background:rgba(59,130,246,.12);border:1px solid rgba(59,130,246,.38);font-size:12.5px;color:#e2e8f0;line-height:1.45;"><strong style="color:#60a5fa;">Prospect&#39;s Inbound Reply' + (l.replied_at ? ' (' + esc(String(l.replied_at).slice(0, 16)) + ' UTC)' : '') + ':</strong><div style="margin-top:4px;white-space:pre-wrap;">' + esc(l.reply_snippet) + '</div></div>'
+      : '') +
     (l.ai_reply_status === 'ready' && l.ai_reply_draft
       ? '<div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.35);font-size:12px;color:#34d399;"><strong>AI Reply Draft Ready</strong> (' + Number(l.ai_reply_confidence || 0) + '% confidence · ' + esc(l.ai_reply_sentiment || 'positive') + ') — review, edit if needed, and click Send.</div>'
       : '') +
