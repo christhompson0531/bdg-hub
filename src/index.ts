@@ -184,11 +184,21 @@ function maskApiKeyHint(k: string): string {
   return s.slice(0, 4) + '••••' + s.slice(-4);
 }
 
+let _companySettingsCache: { ts: number; value: CompanySettings } | null = null;
+let _scoutStateCache: { ts: number; payload: Record<string, unknown> } | null = null;
+let _campaignsCache: { ts: number; payload: Record<string, unknown> } | null = null;
+let _monetizeOverviewCache: { ts: number; payload: Record<string, unknown> } | null = null;
+let _automationsCache: { ts: number; payload: Record<string, unknown> } | null = null;
+let _capacitiesCache: { ts: number; payload: Record<string, unknown> } | null = null;
+
 async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanySettings> {
+  if (_companySettingsCache && Date.now() - _companySettingsCache.ts < 60_000) {
+    return _companySettingsCache.value;
+  }
   const row = await db.prepare('SELECT * FROM company_settings WHERE id = 1').first<Record<string, unknown>>();
   const rawTtl = Number(row?.session_ttl_days ?? 7);
   const ttlDays = Number.isFinite(rawTtl) && rawTtl >= 1 && rawTtl <= 30 ? Math.round(rawTtl) : 7;
-  return {
+  const value: CompanySettings = {
     company_name: String(row?.company_name || env.BUSINESS_NAME || 'Bootstrap Digital Group'),
     legal_name: String(row?.legal_name || ''),
     tagline: String(row?.tagline || 'Cakeboot v2.0 by BDG'),
@@ -227,6 +237,8 @@ async function getCompanySettings(db: D1Database, env: AppEnv): Promise<CompanyS
     has_brevo_webhook_secret: Boolean(String(row?.brevo_webhook_secret_enc || '').trim() || env.BREVO_WEBHOOK_SECRET?.trim()),
     updated_at: row?.updated_at ? String(row.updated_at) : undefined,
   };
+  _companySettingsCache = { ts: Date.now(), value };
+  return value;
 }
 
 async function logAudit(
@@ -954,6 +966,7 @@ app.post('/auth/reset', async (c) => {
     await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
       .bind(newHash)
       .run();
+    _companySettingsCache = null;
     if (row.username === 'admin') {
       await c.env.DB.prepare("UPDATE team_members SET password_hash = ? WHERE role = 'admin' AND status = 'active'")
         .bind(newHash)
@@ -1404,6 +1417,7 @@ app.post('/api/auth/change-password', async (c) => {
     await c.env.DB.prepare("UPDATE company_settings SET admin_password_hash = ?, updated_at = datetime('now') WHERE id = 1")
       .bind(newHash)
       .run();
+    _companySettingsCache = null;
     if (ctx.username === 'admin') {
       await c.env.DB.prepare("UPDATE team_members SET password_hash = ? WHERE role = 'admin' AND status = 'active'")
         .bind(newHash)
@@ -1465,6 +1479,7 @@ app.post('/api/auth/totp/enable', async (c) => {
   await c.env.DB.prepare("UPDATE company_settings SET admin_totp_secret_enc = ?, admin_totp_enabled = 1, updated_at = datetime('now') WHERE id = 1")
     .bind(enc)
     .run();
+  _companySettingsCache = null;
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'auth.totp_enabled' });
   return c.json({ ok: true, adminTotpEnabled: true });
 });
@@ -1477,6 +1492,7 @@ app.post('/api/auth/totp/disable', async (c) => {
     return c.json({ error: 'Admin password is required to disable 2FA.' }, 400);
   }
   await c.env.DB.prepare("UPDATE company_settings SET admin_totp_secret_enc = '', admin_totp_enabled = 0, updated_at = datetime('now') WHERE id = 1").run();
+  _companySettingsCache = null;
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'auth.totp_disabled' });
   return c.json({ ok: true, adminTotpEnabled: false });
 });
@@ -3979,6 +3995,7 @@ async function recordLeadOptOut(
       .bind(domain, `do_not_contact_${opts.source}`)
       .run();
   }
+  _scoutStateCache = null;
 
   if (email || opts.leadId) {
     await db
@@ -4696,6 +4713,9 @@ app.post('/api/webhooks/lead-reply', async (c) => {
 
 // === Lead & Monetization Campaigns (Create, View, Stats) ===
 app.get('/api/campaigns', async (c) => {
+  if (_campaignsCache && Date.now() - _campaignsCache.ts < 60_000) {
+    return c.json(_campaignsCache.payload);
+  }
   const [campsRes, leadStatsRes, spamStatsRow] = await Promise.all([
     c.env.DB.prepare(
       `SELECT * FROM lead_campaigns ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, id ASC`
@@ -4741,7 +4761,9 @@ app.get('/api/campaigns', async (c) => {
     };
   });
 
-  return c.json({ ok: true, campaigns });
+  const payload = { ok: true, campaigns };
+  _campaignsCache = { ts: Date.now(), payload };
+  return c.json(payload);
 });
 
 app.post('/api/campaigns', async (c) => {
@@ -4770,6 +4792,7 @@ app.post('/api/campaigns', async (c) => {
       dailyCap,
       String(b.notes || '').trim().slice(0, 800)
     ).run();
+    _campaignsCache = null;
     return c.json({ ok: true, id: ins.meta.last_row_id, slug: rawSlug }, 201);
   } catch (err) {
     return c.json({ error: String(err).includes('UNIQUE') ? 'A campaign with that slug already exists' : String(err) }, 409);
@@ -4799,6 +4822,7 @@ app.patch('/api/campaigns/:id', async (c) => {
     b.notes !== undefined ? String(b.notes).trim().slice(0, 800) : String(existing.notes || ''),
     id
   ).run();
+  _campaignsCache = null;
   return c.json({ ok: true, id });
 });
 
@@ -5010,6 +5034,9 @@ app.get('/api/leads', async (c) => {
 });
 
 app.get('/api/leads/scout-state', async (c) => {
+  if (c.req.query('nocache') !== '1' && _scoutStateCache && Date.now() - _scoutStateCache.ts < 300_000) {
+    return c.json(_scoutStateCache.payload);
+  }
   const [domRes, blkRes, dncRes, formOnlyRes, bounceRetryRes] = await Promise.all([
     c.env.DB.prepare('SELECT DISTINCT LOWER(TRIM(root_domain)) AS d FROM leads WHERE TRIM(root_domain) != \'\'').all<{ d: string }>(),
     c.env.DB.prepare('SELECT DISTINCT LOWER(TRIM(root_domain)) AS d FROM lead_blocklist WHERE TRIM(root_domain) != \'\'').all<{ d: string }>(),
@@ -5041,13 +5068,15 @@ app.get('/api/leads/scout-state', async (c) => {
     if (r.e) dncEmails.add(r.e);
   }
 
-  return c.json({
+  const payload = {
     existingDomains: (domRes.results || []).map((r) => r.d).filter(Boolean),
     blocklistDomains: Array.from(blockDomains),
     dncEmails: Array.from(dncEmails),
     formOnlyQualified: formOnlyRes.results || [],
     hardBouncedHighScore: bounceRetryRes.results || [],
-  });
+  };
+  _scoutStateCache = { ts: Date.now(), payload };
+  return c.json(payload);
 });
 
 app.get('/api/leads/blocklist', async (c) => {
@@ -5323,6 +5352,10 @@ app.post('/api/leads/upsert', async (c) => {
         .run();
       updated++;
     }
+  }
+  if (inserted > 0 || updated > 0) {
+    _scoutStateCache = null;
+    _campaignsCache = null;
   }
   return c.json({ ok: true, inserted, updated, skippedBlocked });
 });
@@ -6247,6 +6280,8 @@ app.patch('/api/leads/auto-send', async (c) => {
   )
     .bind(enabledVal, dailyCapVal, campaignVal, requireApprovalVal)
     .run();
+  _companySettingsCache = null;
+  _campaignsCache = null;
 
   const cs = await getCompanySettings(c.env.DB, c.env);
 
@@ -6761,6 +6796,7 @@ async function retireStaleNonResponders(db: D1Database, opts: { minDays?: number
     )
     .bind(`-${minDays} days`)
     .run();
+  await db.prepare("DELETE FROM automation_runs WHERE created_at < datetime('now', '-8 days')").run().catch(() => null);
   return { retired: Number(res.meta?.changes ?? 0) };
 }
 
@@ -7659,7 +7695,49 @@ app.post('/api/webhooks/inbound-email', async (c) => {
 app.get('/api/automations', async (c) => {
   const filterKey = (c.req.query('service_key') || '').trim();
   const filterStatus = (c.req.query('status') || '').trim();
+  const summaryOnly = c.req.query('summary_only') === '1';
   const limit = Math.min(200, Math.max(10, Number(c.req.query('limit') || 100)));
+
+  if (!summaryOnly && !filterKey && !filterStatus && limit === 100 && _automationsCache && Date.now() - _automationsCache.ts < 30_000) {
+    return c.json(_automationsCache.payload);
+  }
+
+  if (summaryOnly) {
+    const svcRes = await c.env.DB.prepare('SELECT * FROM automation_services ORDER BY runtime ASC, category ASC, name ASC').all<Record<string, unknown>>();
+    const nowMs = Date.now();
+    const services = (svcRes.results || []).map((s) => {
+      const lastRunAt = String(s.last_run_at || '');
+      const expMin = Number(s.expected_interval_min || 60);
+      let ageMin: number | null = null;
+      if (lastRunAt) {
+        const parsed = Date.parse(lastRunAt.replace(' ', 'T') + (lastRunAt.endsWith('Z') ? '' : 'Z'));
+        if (!Number.isNaN(parsed)) ageMin = Math.max(0, Math.round((nowMs - parsed) / 60000));
+      }
+      let healthState = String(s.status || 'unknown');
+      if (healthState !== 'failing' && ageMin !== null && ageMin > expMin * 1.5) {
+        healthState = 'stale';
+      }
+      return { ...s, health_state: healthState, age_min: ageMin };
+    });
+    const healthyCount = services.filter((s) => s.health_state === 'healthy').length;
+    const failingCount = services.filter((s) => s.health_state === 'failing').length;
+    const staleCount = services.filter((s) => s.health_state === 'stale').length;
+    return c.json({
+      kpis: {
+        totalServices: services.length,
+        healthyCount,
+        failingCount,
+        staleCount,
+        runs24h: 0,
+        errors24h: 0,
+        failureRate24h: 0,
+      },
+      services,
+      runs: [],
+      summaryOnly: true,
+      updatedAt: new Date().toISOString(),
+    });
+  }
 
   const [svcRes, stats24Res, stats7dRes] = await Promise.all([
     c.env.DB.prepare('SELECT * FROM automation_services ORDER BY runtime ASC, category ASC, name ASC').all<Record<string, unknown>>(),
@@ -7739,7 +7817,7 @@ app.get('/api/automations', async (c) => {
   const failingCount = services.filter((s) => s.health_state === 'failing').length;
   const staleCount = services.filter((s) => s.health_state === 'stale').length;
 
-  return c.json({
+  const payload = {
     kpis: {
       totalServices: services.length,
       healthyCount,
@@ -7752,10 +7830,17 @@ app.get('/api/automations', async (c) => {
     services,
     runs: runsRes.results || [],
     updatedAt: new Date().toISOString(),
-  });
+  };
+  if (!filterKey && !filterStatus && limit === 100) {
+    _automationsCache = { ts: Date.now(), payload };
+  }
+  return c.json(payload);
 });
 
 app.get('/api/capacities', async (c) => {
+  if (_capacitiesCache && Date.now() - _capacitiesCache.ts < 30_000) {
+    return c.json(_capacitiesCache.payload);
+  }
   const [rowsRes, sentBreakdown, leadsCnt, spamSentToday] = await Promise.all([
     c.env.DB.prepare('SELECT * FROM capacity_metrics ORDER BY pct DESC, provider ASC, label ASC').all<Record<string, unknown>>(),
     getLiveOutreachSentTodayBreakdown(c.env.DB),
@@ -7814,7 +7899,7 @@ app.get('/api/capacities', async (c) => {
     .sort((a, b) => Number(b.pct || 0) - Number(a.pct || 0));
   const finalWarn = visibleMetrics.filter((m) => Number(m.pct || 0) >= Number(m.warn_pct || 75) && Number(m.pct || 0) < Number(m.crit_pct || 85)).length;
   const finalCrit = visibleMetrics.filter((m) => Number(m.pct || 0) >= Number(m.crit_pct || 85)).length;
-  return c.json({
+  const payload = {
     ok: true,
     metrics: visibleMetrics,
     summary: {
@@ -7826,7 +7911,9 @@ app.get('/api/capacities', async (c) => {
       brevoToday: liveBrevoUsed,
     },
     updatedAt: new Date().toISOString(),
-  });
+  };
+  _capacitiesCache = { ts: Date.now(), payload };
+  return c.json(payload);
 });
 
 app.post('/api/capacities/report', async (c) => {
@@ -7910,6 +7997,7 @@ app.post('/api/capacities/report', async (c) => {
     slackSent = sRes.ok;
   }
 
+  _capacitiesCache = null;
   return c.json({ ok: true, upserted: items.length, alertsSent: alerts.length, slackSent });
 });
 
@@ -7976,6 +8064,7 @@ app.post('/api/automations/report', async (c) => {
       await c.env.DB.batch(stmts).catch(() => {});
     }
   }
+  _automationsCache = null;
   return c.json({ ok: true, service_key: key, status });
 });
 
@@ -7983,6 +8072,7 @@ app.post('/api/automations/:key/run', async (c) => {
   const key = c.req.param('key');
   const res = await executeCloudflareAutomation(key, c.env, 'manual');
   if (!res) return c.json({ error: 'Manual trigger is only supported for Cloudflare Worker tasks' }, 400);
+  _automationsCache = null;
   return c.json(res, res.ok ? 200 : 500);
 });
 
@@ -8827,6 +8917,9 @@ app.post('/unsubscribe-buyer/:token', async (c) => {
 });
 
 app.get('/api/monetize/overview', async (c) => {
+  if (_monetizeOverviewCache && Date.now() - _monetizeOverviewCache.ts < 60_000) {
+    return c.json(_monetizeOverviewCache.payload);
+  }
   const [invRow, vertRes, buyersRow, bdgFirstLookRes] = await Promise.all([
     c.env.DB.prepare(`
       SELECT
@@ -8898,7 +8991,7 @@ app.get('/api/monetize/overview', async (c) => {
   const fiveBuyerNonExclusiveValue = singlePackValue * 5;
   const projectedMonthlyMrr10Buyers = 10 * 149;
 
-  return c.json({
+  const payload = {
     inventory: inv,
     byVertical: vertRes.results || [],
     bdgFirstLookTop: bdgFirstLookRes.results || [],
@@ -8912,7 +9005,9 @@ app.get('/api/monetize/overview', async (c) => {
       projectedMonthlyMrr10Buyers,
       monthlyDiscoveryPaceMx: 720,
     },
-  });
+  };
+  _monetizeOverviewCache = { ts: Date.now(), payload };
+  return c.json(payload);
 });
 
 app.post('/api/monetize/release-matured', async (c) => {
@@ -8940,6 +9035,7 @@ app.post('/api/monetize/release-matured', async (c) => {
     ).run();
     released = Number(r.meta?.changes || 0);
   }
+  _monetizeOverviewCache = null;
   return c.json({ ok: true, released });
 });
 
@@ -9198,6 +9294,7 @@ app.post('/api/spam-buyers/upsert', async (c) => {
     else if (res === 'updated') updated++;
     else skipped++;
   }
+  if (inserted > 0 || updated > 0) _monetizeOverviewCache = null;
   return c.json({ ok: true, inserted, updated, skipped });
 });
 
@@ -9274,6 +9371,7 @@ app.patch('/api/spam-buyers/:id{[0-9]+}', async (c) => {
       });
     }
   }
+  _monetizeOverviewCache = null;
   return c.json({ ok: true, id });
 });
 
@@ -9498,6 +9596,8 @@ app.patch('/api/spam-buyers/auto-send', async (c) => {
   )
     .bind(enabledVal, dailyCapVal)
     .run();
+  _companySettingsCache = null;
+  _campaignsCache = null;
 
   if (dailyCapVal !== null) {
     await c.env.DB.prepare(
@@ -9658,6 +9758,7 @@ app.patch('/api/team/:id', async (c) => {
       id
     )
     .run();
+  _companySettingsCache = null;
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, {
     actor: ctx.username,
@@ -9839,6 +9940,7 @@ app.patch('/api/settings', async (c) => {
       brevoWebhookEnc
     )
     .run();
+  _companySettingsCache = null;
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'settings.update', target: 'company_settings' });
   const settings = await getCompanySettings(c.env.DB, c.env);
@@ -10717,6 +10819,7 @@ app.post('/api/vault', async (c) => {
       paymentVerifiedAt
     )
     .run();
+  _companySettingsCache = null;
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.create', target: `${domain} / ${accountLabel}` });
   return c.json({ ok: true, id: res.meta.last_row_id }, 201);
@@ -10828,6 +10931,7 @@ app.patch('/api/vault/:id', async (c) => {
       id
     )
     .run();
+  _companySettingsCache = null;
   const ctx = await resolveRequestRole(c.req.raw, c.env);
   await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.update', target: `${domain} / ${String(existing.account_label || '')}` });
   return c.json({ ok: true, id });
