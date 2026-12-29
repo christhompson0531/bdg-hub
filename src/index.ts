@@ -43,6 +43,8 @@ type AppEnv = Env & {
   TURNSTILE_HOSTNAMES?: string;
   SLACK_WEBHOOK_URL?: string;
   SLACK_FINANCE_WEBHOOK_URL?: string;
+  SQUARE_ACCESS_TOKEN?: string;
+  SQUARE_LOCATION_ID?: string;
 };
 
 type AppVariables = {
@@ -3873,6 +3875,70 @@ app.post('/secure-intake/:token', async (c) => {
   }
 
   return c.html(`<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Credentials Encrypted — Bootstrap Digital Group</title></head><body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#0b1220;color:#e2e8f0;padding:32px 16px;"><div style="max-width:560px;margin:0 auto;background:#111a2e;border:1px solid #24324d;border-radius:14px;padding:28px;"><div style="display:inline-block;background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.45);color:#34d399;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:700;margin-bottom:12px;">AES-256-GCM Encrypted &middot; One-Time Link Burned</div><h1 style="margin:0 0 10px;font-size:22px;color:#f8fafc;">Thank You — Access Received Securely!</h1><p style="color:#94a3b8;font-size:14.5px;line-height:1.6;">Your access details for <strong>${escapeHtml(domain)}</strong> have been encrypted directly into Bootstrap Digital Group's secure vault and this link has been permanently deactivated. Chris Thompson has been notified and will follow up shortly.</p></div></body></html>`);
+});
+
+// === On-the-Fly 1-Click Square Payment Link Creator (Persistent Production API) ===
+app.post('/api/payments/square-link', async (c) => {
+  const token = c.env.SQUARE_ACCESS_TOKEN?.trim();
+  const locationId = c.env.SQUARE_LOCATION_ID?.trim();
+  if (!token || !locationId) {
+    return c.json({ error: 'SQUARE_ACCESS_TOKEN / SQUARE_LOCATION_ID not configured' }, 400);
+  }
+  const b = await c.req.json<{
+    title?: string;
+    amount_usd?: number;
+    description?: string;
+    redirect_url?: string;
+  }>().catch(() => ({} as Record<string, unknown>));
+
+  const title = String(b.title || 'Bootstrap Digital Group — Services').trim().slice(0, 250);
+  const amountUsd = Number(b.amount_usd || 0);
+  if (!Number.isFinite(amountUsd) || amountUsd < 1 || amountUsd > 50000) {
+    return c.json({ error: 'amount_usd must be between 1 and 50000' }, 400);
+  }
+  const amountCents = Math.round(amountUsd * 100);
+  const payload: Record<string, unknown> = {
+    idempotency_key: crypto.randomUUID(),
+    description: String(b.description || title).trim().slice(0, 4000),
+    quick_pay: {
+      name: title,
+      price_money: { amount: amountCents, currency: 'USD' },
+      location_id: locationId,
+    },
+    checkout_options: {
+      ask_for_shipping_address: false,
+      allow_tipping: false,
+      ...(b.redirect_url ? { redirect_url: String(b.redirect_url).trim() } : {}),
+    },
+  };
+
+  const resp = await fetch('https://connect.squareup.com/v2/online-checkout/payment-links', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Square-Version': '2024-11-20',
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    payment_link?: { id?: string; url?: string; long_url?: string; order_id?: string };
+    errors?: Array<{ detail?: string; code?: string }>;
+  };
+  if (!resp.ok || !data.payment_link?.url) {
+    const errMsg = data.errors?.map((e) => e.detail || e.code).join('; ') || `Square HTTP ${resp.status}`;
+    return c.json({ ok: false, error: errMsg }, 502);
+  }
+  return c.json({
+    ok: true,
+    url: data.payment_link.url,
+    long_url: data.payment_link.long_url || data.payment_link.url,
+    payment_link_id: data.payment_link.id || '',
+    order_id: data.payment_link.order_id || '',
+    title,
+    amount_usd: amountUsd,
+  });
 });
 
 // === Bank Deposit Auto-Reconciliation Webhook (NEED 10) ===
