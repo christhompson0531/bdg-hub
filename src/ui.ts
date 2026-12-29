@@ -7192,6 +7192,12 @@ async function loadCapacities() {
   document.getElementById('cap-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
 
   const metrics = d.metrics || [];
+  const capSev = (m) => {
+    const p = Number(m.pct || 0);
+    const w = Number(m.warn_pct || 75);
+    const c = Number(m.crit_pct || 85);
+    return p >= c ? 2 : p >= w ? 1 : 0;
+  };
   const byProv = new Map();
   metrics.forEach(m => {
     const p = m.provider || 'Other';
@@ -7199,8 +7205,23 @@ async function loadCapacities() {
     byProv.get(p).push(m);
   });
 
+  // Sort items inside each group: CRITICAL -> WATCH -> OK, then highest %
+  // Sort groups: any group with CRITICAL/WATCH first, then Cloudflare pinned up top, then highest %
+  const sortedGroups = Array.from(byProv.entries()).map(([prov, items]) => {
+    const sortedItems = items.slice().sort((a, b) => (capSev(b) - capSev(a)) || (Number(b.pct || 0) - Number(a.pct || 0)));
+    const maxSev = sortedItems.reduce((mx, x) => Math.max(mx, capSev(x)), 0);
+    const maxPct = sortedItems.reduce((mx, x) => Math.max(mx, Number(x.pct || 0)), 0);
+    return [prov, sortedItems, maxSev, maxPct];
+  }).sort((a, b) => {
+    if (b[2] !== a[2]) return b[2] - a[2];
+    const aCf = /^cloudflare$/i.test(a[0]) ? 1 : 0;
+    const bCf = /^cloudflare$/i.test(b[0]) ? 1 : 0;
+    if (bCf !== aCf) return bCf - aCf;
+    return b[3] - a[3];
+  });
+
   const html = [];
-  for (const [prov, items] of byProv.entries()) {
+  for (const [prov, items] of sortedGroups) {
     const cards = items.map(m => {
       const pct = Math.max(0, Math.min(100, Number(m.pct || 0)));
       const warn = Number(m.warn_pct || 75);
