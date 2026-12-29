@@ -145,6 +145,27 @@ def parse_and_ingest_email(sender, subject, body_text, date_iso=None, dry_run=Fa
         }, dry_run=dry_run)
         return {"source": "chase", "description": desc, "amount": amt, "result": res}
 
+    # 2b. Square / PayPal / Zelle Lead Pack Sale Receipt ($10 / $50 / $125 / $149) -> Closed-loop Finance + CSV Fulfillment
+    if any(k in hdr_and_lead for k in ("squareup.com", "square", "paypal.com", "paypal", "zelle")):
+        pay_amt_m = re.search(r"\$\s*(10(?:\.00)?|50(?:\.00)?|125(?:\.00)?|149(?:\.00)?)\b", clean)
+        is_incoming = any(k in clean_low for k in ("received", "you got paid", "payment of", "paid you", "sent you", "payment link", "order", "receipt"))
+        if pay_amt_m and is_incoming:
+            amt = float(pay_amt_m.group(1))
+            found_emails = [
+                e.lower() for e in re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", clean)
+                if not re.search(r"(bootstrapdigitalgroup\.com|squareup\.com|paypal\.com|brevo\.com|citi\.com|citibank\.com|zellepay\.com|noreply|no-reply|donotreply|support@|service@)", e, re.I)
+            ]
+            if found_emails:
+                pay_src = "square" if "square" in hdr_and_lead else "paypal" if "paypal" in hdr_and_lead else "zelle"
+                res = api("POST", "/api/webhooks/lead-pack-sale", {
+                    "buyer_email": found_emails[0],
+                    "amount": amt,
+                    "payment_source": pay_src,
+                    "external_source_id": f"fb-{pay_src}-{h}",
+                    "tx_date": today,
+                }, dry_run=dry_run)
+                return {"source": f"{pay_src}_lead_pack_sale", "amount": amt, "buyer_email": found_emails[0], "result": res}
+
     # 3. Citibank / Mercury / Relay / Zelle Deposit or Debit Alert
     if any(b in hdr_and_lead for b in ("citi", "citibank", "mercury", "relay", "zelle")):
         amt_m = re.search(r"\$([\d,]+\.\d{2})", clean)

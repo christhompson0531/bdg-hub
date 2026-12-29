@@ -18,7 +18,13 @@ import {
   type PublicServiceItem,
 } from './forms';
 import { generateInvoicePdf, type PdfInvoiceItem, type PdfInvoiceRecord } from './pdf';
-import { classifyInboundSpamPitch, classifyLeadEmailKind, maskSampleValue } from './monetize';
+import {
+  BDG_LEAD_PACK_PAYMENT_LINKS,
+  buildLeadPackPaymentLines,
+  classifyInboundSpamPitch,
+  classifyLeadEmailKind,
+  maskSampleValue,
+} from './monetize';
 import { renderDashboardHtml } from './ui';
 
 type AppEnv = Env & {
@@ -3706,6 +3712,420 @@ app.post('/api/webhooks/payment', async (c) => {
   }
 
   return c.json({ ok: true, matched: false, candidateCount: matches.length, candidates: matches });
+});
+
+function csvEscapeCell(v: unknown): string {
+  const s = String(v ?? '');
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function encodeUtf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+async function fetchCompliantLeadPack(
+  db: D1Database,
+  packSize: number,
+  opts: { markExported: boolean; preferBugs?: boolean }
+): Promise<{ rows: Array<Record<string, unknown>>; csv: string }> {
+  const lim = Math.max(1, Math.min(200, Math.round(packSize || 30)));
+  const { results } = await db.prepare(`
+    SELECT id, company_name, root_domain, website_url, city, state, country, category, contact_email, email_kind,
+           issue_count, issues_json, ttfb_ms, revenue_score, audited_at
+    FROM leads
+    WHERE contact_email != ''
+      AND mx_valid = 1
+      AND email_kind = 'role_desk'
+      AND status NOT IN ('do_not_contact')
+      AND unsubscribed_at IS NULL
+      AND LOWER(TRIM(contact_email)) NOT IN (SELECT LOWER(TRIM(email)) FROM lead_do_not_contact WHERE email != '')
+      AND LOWER(TRIM(root_domain)) NOT IN (SELECT LOWER(TRIM(root_domain)) FROM lead_do_not_contact WHERE root_domain != '')
+    ORDER BY
+      ${opts.preferBugs !== false ? 'CASE WHEN issue_count > 0 THEN 0 ELSE 1 END,' : ''}
+      COALESCE(exported_count, 0) ASC,
+      revenue_score DESC,
+      issue_count DESC,
+      id DESC
+    LIMIT ?
+  `)
+    .bind(lim)
+    .all<Record<string, unknown>>();
+
+  const rawRows = results || [];
+  const header = [
+    'company_name',
+    'domain',
+    'website_url',
+    'business_email',
+    'email_type',
+    'mx_verified',
+    'city',
+    'state',
+    'vertical',
+    'ttfb_ms',
+    'issue_count',
+    'technical_signals',
+    'audited_at',
+  ];
+
+  const mapped = rawRows.map((r) => {
+    let issuesSummary = 'Clean HTTPS / Mobile Ready';
+    try {
+      const arr = JSON.parse(String(r.issues_json || '[]')) as Array<{ detail?: string } | string>;
+      if (arr.length > 0) {
+        issuesSummary = arr.map((x) => (typeof x === 'string' ? x : x.detail || '')).filter(Boolean).join('; ');
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      id: Number(r.id),
+      company_name: String(r.company_name || r.root_domain || ''),
+      domain: String(r.root_domain || ''),
+      website_url: String(r.website_url || (r.root_domain ? `https://${r.root_domain}` : '')),
+      business_email: String(r.contact_email || ''),
+      email_type: String(r.email_kind || 'role_desk'),
+      mx_verified: 'Yes (Cloudflare DoH)',
+      city: String(r.city || ''),
+      state: String(r.state || ''),
+      vertical: String(r.category || ''),
+      ttfb_ms: r.ttfb_ms ?? '',
+      issue_count: Number(r.issue_count || 0),
+      technical_signals: issuesSummary,
+      audited_at: String(r.audited_at || '').slice(0, 10),
+    };
+  });
+
+  if (opts.markExported && mapped.length > 0) {
+    for (const row of mapped) {
+      await db.prepare('UPDATE leads SET exported_count = COALESCE(exported_count, 0) + 1 WHERE id = ?').bind(row.id).run();
+    }
+  }
+
+  const csvLines = [
+    header.join(','),
+    ...mapped.map((m) =>
+      [
+        m.company_name,
+        m.domain,
+        m.website_url,
+        m.business_email,
+        m.email_type,
+        m.mx_verified,
+        m.city,
+        m.state,
+        m.vertical,
+        m.ttfb_ms,
+        m.issue_count,
+        m.technical_signals,
+        m.audited_at,
+      ]
+        .map(csvEscapeCell)
+        .join(',')
+    ),
+  ];
+
+  return { rows: mapped, csv: csvLines.join('\r\n') };
+}
+
+async function fulfillLeadPackSale(
+  env: AppEnv,
+  opts: {
+    buyerEmail: string;
+    buyerName?: string;
+    amount: number;
+    paymentSource: string;
+    externalSourceId: string;
+    packSize?: number;
+    txDate?: string;
+    dryRun?: boolean;
+  }
+): Promise<Record<string, unknown>> {
+  const buyerEmail = String(opts.buyerEmail || '').trim().toLowerCase();
+  if (!buyerEmail || !buyerEmail.includes('@')) {
+    return { ok: false, error: 'Valid buyer_email is required' };
+  }
+  const amount = Number(opts.amount || BDG_LEAD_PACK_PAYMENT_LINKS.specialPriceUsd);
+  const packSize = Number(opts.packSize || (amount >= 45 ? 50 : BDG_LEAD_PACK_PAYMENT_LINKS.specialLeadCount));
+  const paymentSource = String(opts.paymentSource || 'square').trim().toLowerCase();
+  const txDate = String(opts.txDate || new Date().toISOString().slice(0, 10));
+  const extId = String(opts.externalSourceId || `leadpack-${paymentSource}-${txDate}-${buyerEmail}`).slice(0, 180);
+
+  // Idempotency check in BDG Finance Hub transactions
+  const existingTx = await env.DB.prepare('SELECT id, amount, tx_date FROM transactions WHERE external_source_id = ? LIMIT 1')
+    .bind(extId)
+    .first<{ id: number; amount: number; tx_date: string }>();
+  if (existingTx) {
+    return { ok: true, duplicate: true, transaction_id: existingTx.id, buyer_email: buyerEmail, external_source_id: extId };
+  }
+
+  const { rows, csv } = await fetchCompliantLeadPack(env.DB, packSize, { markExported: !opts.dryRun, preferBugs: true });
+  if (rows.length === 0) {
+    return { ok: false, error: 'No compliant role_desk leads available for pack delivery' };
+  }
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      buyer_email: buyerEmail,
+      amount,
+      pack_size: rows.length,
+      payment_source: paymentSource,
+      sample_domains: rows.slice(0, 5).map((r) => r.domain),
+    };
+  }
+
+  // 1. Log closed-loop revenue in BDG Finance Hub (transactions)
+  const desc = `Lead Pack Sale (${rows.length} Pre-Audited SMBs) — ${opts.buyerName ? `${opts.buyerName} <${buyerEmail}>` : buyerEmail} via ${paymentSource.toUpperCase()}`;
+  const txRes = await env.DB.prepare(
+    `INSERT INTO transactions (tx_date, type, category, description, amount, payment_source, external_source_id)
+     VALUES (?, 'revenue', 'lead_pack_sale', ?, ?, ?, ?)
+     ON CONFLICT(external_source_id) DO NOTHING`
+  )
+    .bind(txDate, desc, amount, paymentSource, extId)
+    .run();
+
+  // 2. Mark buyer as customer in spam_prospects (or create a customer record)
+  const existingBuyer = await env.DB.prepare('SELECT id, notes FROM spam_prospects WHERE LOWER(TRIM(sender_email)) = ? LIMIT 1')
+    .bind(buyerEmail)
+    .first<{ id: number; notes: string | null }>();
+  const saleStamp = `[PAID $${amount.toFixed(2)} ${paymentSource.toUpperCase()} ${txDate} — ${rows.length} leads delivered]`;
+  if (existingBuyer) {
+    const nextNotes = [String(existingBuyer.notes || '').trim(), saleStamp].filter(Boolean).join('\n');
+    await env.DB.prepare(
+      `UPDATE spam_prospects
+       SET status = 'customer',
+           revenue_earned = COALESCE(revenue_earned, 0) + ?,
+           notes = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    )
+      .bind(amount, nextNotes, existingBuyer.id)
+      .run();
+  } else {
+    const dom = (buyerEmail.split('@')[1] || '').replace(/^www\./, '');
+    await env.DB.prepare(
+      `INSERT INTO spam_prospects (
+        sender_email, sender_name, sender_domain, company_name, is_freemail, pitch_category, tags_json,
+        source_channel, pitch_count, last_subject, pitch_snippet, buyer_fit_score, recommended_offer,
+        status, revenue_earned, notes, first_seen_at, last_seen_at, updated_at
+      ) VALUES (?, ?, ?, ?, 0, 'lead_gen_lists', '["paid-pack-buyer"]', ?, 1, 'Direct $10 Lead Pack Purchase', ?, 98, 'End-of-2026 Special ($10 / 30 SMBs)', 'customer', ?, ?, datetime('now'), datetime('now'), datetime('now'))`
+    )
+      .bind(buyerEmail, opts.buyerName || '', dom, dom, paymentSource, desc, amount, saleStamp)
+      .run();
+  }
+
+  // 3. Deliver the CSV pack immediately via Brevo email attachment
+  let emailDelivered = false;
+  let brevoMessageId = '';
+  let emailError = '';
+  const apiKey = env.BREVO_API_KEY?.trim();
+  const cs = await getCompanySettings(env.DB, env);
+  const fromEmail = env.OUTREACH_SENDER_EMAIL || env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = env.SENDER_NAME || cs.company_name;
+  const csvFileName = `BDG-${rows.length}-PreAudited-SMB-Leads-${txDate}.csv`;
+
+  if (apiKey) {
+    const greet = opts.buyerName ? opts.buyerName.split(/\s+/)[0] : 'there';
+    const previewLines = rows
+      .slice(0, 5)
+      .map((r, i) => `${i + 1}. ${r.company_name} (${r.domain}) — ${r.business_email} | ${r.technical_signals}`)
+      .join('\n');
+    const textBody = [
+      `Hi ${greet},`,
+      '',
+      `Thank you for your $${amount.toFixed(2)} order via ${paymentSource.toUpperCase()}!`,
+      '',
+      `Attached is your fresh pack of ${rows.length} pre-audited US SMB leads (${csvFileName}). Every row includes:`,
+      `- Verified business website & live-audited technical signals (SSL, mobile, TTFB, broken links, copyright/SEO)`,
+      `- MX-verified public business-desk contact email (role-desk compliant)`,
+      `- City, state, and business vertical`,
+      '',
+      `Quick preview (first 5 of ${rows.length}):`,
+      previewLines,
+      '',
+      `Need a custom vertical, larger pack, or a $149/mo recurring feed? Just reply to this email and we'll set you up.`,
+      '',
+      `Best,`,
+      `Chris Thompson`,
+      `Bootstrap Digital Group | San Jose, CA`,
+      `https://bootstrapdigitalgroup.com`,
+    ].join('\n');
+
+    const htmlBody = `<div style="font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif; font-size: 14px; line-height: 1.55; color: #1e293b;">${textBody
+      .split('\n')
+      .map((l) => (l ? `<p style="margin:0 0 10px 0;">${escapeHtml(l)}</p>` : ''))
+      .join('')}</div>`;
+
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        sender: { email: fromEmail, name: fromName },
+        replyTo: { email: fromEmail, name: fromName },
+        to: [{ email: buyerEmail, ...(opts.buyerName ? { name: opts.buyerName } : {}) }],
+        subject: `Your ${rows.length} Pre-Audited SMB Leads (${csvFileName}) — Bootstrap Digital Group`,
+        htmlContent: htmlBody,
+        textContent: textBody,
+        attachment: [{ name: csvFileName, content: encodeUtf8Base64(csv) }],
+        tags: ['bdg-lead-pack-fulfillment'],
+      }),
+    });
+    const rj = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+    if (resp.ok) {
+      emailDelivered = true;
+      brevoMessageId = String(rj.messageId || '');
+    } else {
+      emailError = rj.message || `Brevo HTTP ${resp.status}`;
+    }
+  } else {
+    emailError = 'BREVO_API_KEY not configured';
+  }
+
+  // 4. Notify Slack (#general / finance)
+  const slackWh = env.SLACK_FINANCE_WEBHOOK_URL?.trim() || env.SLACK_WEBHOOK_URL?.trim();
+  if (slackWh) {
+    await fetch(slackWh, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: `💰 *NEW LEAD PACK SALE!* *$${amount.toFixed(2)}* via *${paymentSource.toUpperCase()}* from \`${buyerEmail}\` — logged in BDG Finance Hub & *${rows.length}-lead CSV* ${emailDelivered ? 'auto-delivered via Brevo ✅' : `delivery failed: ${emailError} ⚠️`}`,
+      }),
+    }).catch(() => {});
+  }
+
+  _monetizeOverviewCache = null;
+
+  return {
+    ok: true,
+    duplicate: false,
+    transaction_id: txRes.meta.last_row_id || null,
+    buyer_email: buyerEmail,
+    amount,
+    payment_source: paymentSource,
+    external_source_id: extId,
+    leads_delivered: rows.length,
+    csv_filename: csvFileName,
+    email_delivered: emailDelivered,
+    brevo_message_id: brevoMessageId,
+    ...(emailError ? { email_error: emailError } : {}),
+  };
+}
+
+// === Closed-Loop Lead Pack Sale Fulfillment Webhook (Square / PayPal / Zelle / Stripe) ===
+app.post('/api/webhooks/lead-pack-sale', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const b = await c.req.json<{
+    buyer_email?: string;
+    buyer_name?: string;
+    amount?: number;
+    payment_source?: string;
+    external_source_id?: string;
+    pack_size?: number;
+    tx_date?: string;
+    dry_run?: boolean;
+  }>().catch(() => ({} as Record<string, unknown>));
+
+  const res = await fulfillLeadPackSale(c.env, {
+    buyerEmail: String(b.buyer_email || ''),
+    buyerName: String(b.buyer_name || ''),
+    amount: Number(b.amount || BDG_LEAD_PACK_PAYMENT_LINKS.specialPriceUsd),
+    paymentSource: String(b.payment_source || 'square'),
+    externalSourceId: String(b.external_source_id || ''),
+    packSize: b.pack_size ? Number(b.pack_size) : undefined,
+    txDate: b.tx_date ? String(b.tx_date) : undefined,
+    dryRun: Boolean(b.dry_run),
+  });
+  return c.json(res, res.ok ? 200 : 400);
+});
+
+// === Tracked Free 5-Lead Sample Pack Sender ===
+app.post('/api/monetize/send-sample', async (c) => {
+  const b = await c.req.json<{ buyer_id?: number; buyer_email?: string; buyer_name?: string }>().catch(() => ({} as { buyer_id?: number; buyer_email?: string; buyer_name?: string }));
+  let buyerEmail = String(b.buyer_email || '').trim().toLowerCase();
+  let buyerName = String(b.buyer_name || '').trim();
+  let buyerRow: { id: number; sender_email: string; sender_name: string | null; notes: string | null } | null = null;
+
+  if (b.buyer_id) {
+    buyerRow = await c.env.DB.prepare('SELECT id, sender_email, sender_name, notes FROM spam_prospects WHERE id = ? LIMIT 1')
+      .bind(Number(b.buyer_id))
+      .first();
+  } else if (buyerEmail) {
+    buyerRow = await c.env.DB.prepare('SELECT id, sender_email, sender_name, notes FROM spam_prospects WHERE LOWER(TRIM(sender_email)) = ? LIMIT 1')
+      .bind(buyerEmail)
+      .first();
+  }
+  if (buyerRow) {
+    buyerEmail = buyerRow.sender_email.trim().toLowerCase();
+    if (!buyerName) buyerName = String(buyerRow.sender_name || '').trim();
+  }
+  if (!buyerEmail || !buyerEmail.includes('@')) return c.json({ error: 'buyer_email or buyer_id is required' }, 400);
+
+  const apiKey = c.env.BREVO_API_KEY?.trim();
+  if (!apiKey) return c.json({ error: 'BREVO_API_KEY is not configured' }, 400);
+
+  const { rows, csv } = await fetchCompliantLeadPack(c.env.DB, 5, { markExported: true, preferBugs: true });
+  if (rows.length === 0) return c.json({ error: 'No compliant leads available' }, 400);
+
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const fromEmail = c.env.OUTREACH_SENDER_EMAIL || c.env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = c.env.SENDER_NAME || cs.company_name;
+  const csvFileName = `BDG-Free-5-SMB-Sample-Pack.csv`;
+  const greet = buyerName ? buyerName.split(/\s+/)[0] : 'there';
+
+  const textBody = [
+    `Hi ${greet},`,
+    '',
+    `Here is your free 5-company sample pack of live-audited US SMB leads (attached as ${csvFileName}).`,
+    '',
+    `Every row has live-verified website issues and an MX-validated business desk email.`,
+    '',
+    `If your team likes the quality, you can grab our End-of-2026 Special — 30 fresh pre-audited SMB leads for $10 flat (instant CSV delivery right after payment):`,
+    ...buildLeadPackPaymentLines(),
+    '',
+    `Best,`,
+    `Chris Thompson`,
+    `Bootstrap Digital Group | San Jose, CA`,
+    `https://bootstrapdigitalgroup.com`,
+  ].join('\n');
+
+  const htmlBody = `<div style="font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif; font-size: 14px; line-height: 1.55; color: #1e293b;">${textBody
+    .split('\n')
+    .map((l) => (l ? `<p style="margin:0 0 10px 0;">${escapeHtml(l)}</p>` : ''))
+    .join('')}</div>`;
+
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: fromEmail, name: fromName },
+      replyTo: { email: fromEmail, name: fromName },
+      to: [{ email: buyerEmail, ...(buyerName ? { name: buyerName } : {}) }],
+      subject: `Your Free 5-Company SMB Sample Pack — Bootstrap Digital Group`,
+      htmlContent: htmlBody,
+      textContent: textBody,
+      attachment: [{ name: csvFileName, content: encodeUtf8Base64(csv) }],
+      tags: ['bdg-lead-pack-sample'],
+    }),
+  });
+  const rj = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+  if (!resp.ok) return c.json({ ok: false, error: rj.message || `Brevo HTTP ${resp.status}` }, 502);
+
+  if (buyerRow) {
+    const stamp = `[SAMPLE_SENT ${new Date().toISOString().slice(0, 10)} — 5 leads]`;
+    const nextNotes = [String(buyerRow.notes || '').trim(), stamp].filter(Boolean).join('\n');
+    await c.env.DB.prepare("UPDATE spam_prospects SET notes = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(nextNotes, buyerRow.id)
+      .run();
+  }
+  _monetizeOverviewCache = null;
+
+  return c.json({ ok: true, buyer_email: buyerEmail, leads_sent: rows.length, message_id: rj.messageId || '' });
 });
 
 // === Sites, Domains & SSL Registry (NEED 2) ===
@@ -7997,6 +8417,43 @@ app.post('/api/webhooks/inbound-email', async (c) => {
   const snippet = (subject ? `${subject} — ` : '') + text.slice(0, 260);
   if (!from) return c.json({ error: 'from email is required' }, 400);
 
+  // 0. Real-time Square / PayPal / Zelle $10 Lead Pack payment receipt auto-fulfillment
+  const isPaymentReceiptSender = /(@squareup\.com|@messaging\.squareup\.com|@paypal\.com|@mail\.paypal\.com|zelle|citibank|mercury|relay)/i.test(from + ' ' + subject);
+  if (isPaymentReceiptSender) {
+    const combinedPay = `${subject}\n${text}`;
+    const amtM = combinedPay.match(/\$\s*(10(?:\.00)?|50(?:\.00)?|125(?:\.00)?|149(?:\.00)?)\b/);
+    const isIncomingPay = /(received|you got paid|payment of|paid you|sent you|order|receipt|payment link|completed)/i.test(combinedPay);
+    if (amtM && isIncomingPay) {
+      const amtVal = Number(amtM[1]);
+      // Extract buyer email from body (skip our own & payment provider emails)
+      const allEmails = (combinedPay.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [])
+        .map((e) => e.toLowerCase())
+        .filter((e) => !/(bootstrapdigitalgroup\.com|squareup\.com|paypal\.com|brevo\.com|citi\.com|citibank\.com|zellepay\.com|noreply|no-reply|donotreply|support@|service@)/i.test(e));
+      const buyerEmail = allEmails[0] || '';
+      if (buyerEmail) {
+        const paySource = /square/i.test(from + ' ' + subject)
+          ? 'square'
+          : /paypal/i.test(from + ' ' + subject)
+            ? 'paypal'
+            : 'zelle';
+        const extId = `rcpt-${paySource}-${amtVal}-${buyerEmail}-${new Date().toISOString().slice(0, 10)}`;
+        const fulfill = await fulfillLeadPackSale(c.env, {
+          buyerEmail,
+          amount: amtVal,
+          paymentSource: paySource,
+          externalSourceId: extId,
+        });
+        await recordAutomationRun(c.env.DB, {
+          serviceKey: 'cf-inbound-email-push',
+          status: fulfill.ok ? 'ok' : 'error',
+          durationMs: Date.now() - t0,
+          summary: `lead_pack_sale (${paySource} $${amtVal}): ${buyerEmail} -> ${fulfill.email_delivered ? 'CSV delivered' : fulfill.duplicate ? 'duplicate' : 'logged'}`,
+        });
+        return c.json({ ok: true, action: 'lead_pack_sale', fulfill });
+      }
+    }
+  }
+
   const isOptOut = /\b(unsubscribe|opt[\s-]?out|remove\s+me|stop\s+emailing|do\s+not\s+contact|take\s+me\s+off)\b/i.test(text + ' ' + subject);
   const matchedLead = await c.env.DB.prepare(
     `SELECT id, company_name, root_domain, status, issues_json FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY sent_at DESC, id DESC LIMIT 1`
@@ -9395,6 +9852,7 @@ app.get('/api/monetize/overview', async (c) => {
         SUM(CASE WHEN status = 'counter_offered' THEN 1 ELSE 0 END) AS counter_offered,
         SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) AS replied,
         SUM(CASE WHEN status = 'customer' THEN 1 ELSE 0 END) AS customers,
+        SUM(CASE WHEN notes LIKE '%[SAMPLE_SENT%' THEN 1 ELSE 0 END) AS samples_sent,
         SUM(CASE WHEN status = 'ignored_scam' THEN 1 ELSE 0 END) AS ignored_scams,
         SUM(CASE WHEN pitch_count >= 2 AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS repeat_spammers,
         SUM(CASE WHEN pitch_category = 'seo_backlinks' AND status != 'ignored_scam' THEN 1 ELSE 0 END) AS cat_seo,

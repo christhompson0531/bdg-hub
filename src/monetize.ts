@@ -78,6 +78,26 @@ export function classifyLeadEmailKind(emailRaw: string): '' | 'role_desk' | 'nam
   return 'named_corp';
 }
 
+export const BDG_LEAD_PACK_PAYMENT_LINKS = {
+  square: 'https://square.link/u/KWEjeCnv',
+  paypal: '',
+  zelleTag: 'BootstrapDigital',
+  specialPriceUsd: 10,
+  specialLeadCount: 30,
+};
+
+export function buildLeadPackPaymentLines(paypalUrl = BDG_LEAD_PACK_PAYMENT_LINKS.paypal): string[] {
+  const lines = [
+    `1-Click Checkout ($10 for 30 pre-audited SMB leads — instant CSV emailed after payment):`,
+    `- Card / Apple Pay / Google Pay / Cash App: ${BDG_LEAD_PACK_PAYMENT_LINKS.square}`,
+  ];
+  if (paypalUrl && paypalUrl.trim()) {
+    lines.push(`- PayPal / Venmo: ${paypalUrl.trim()}`);
+  }
+  lines.push(`- Zelle: Send $10 to tag "${BDG_LEAD_PACK_PAYMENT_LINKS.zelleTag}" (include your email in the memo for instant CSV delivery)`);
+  return lines;
+}
+
 export function classifyInboundSpamPitch(opts: {
   senderEmail: string;
   senderName?: string;
@@ -173,34 +193,34 @@ export function classifyInboundSpamPitch(opts: {
 
   const offerMap: Record<SpamPitchCategory, { offer: string; pitchAngle: string; sampleDesc: string }> = {
     seo_backlinks: {
-      offer: 'Verified Local SMB SEO & Technical-Gap Feed ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
+      offer: 'End-of-2026 Special: 30 Pre-Audited SMB Leads for $10 (1-Click Square/Zelle, or Free 5-Pack Test)',
       pitchAngle: 'SEO & search-visibility services',
-      sampleDesc: '50 verified California & US SMB websites (HVAC, dental, plumbing, roofing, legal) pre-audited with slow TTFB, outdated content, and verified MX business desk contacts',
+      sampleDesc: 'verified US & California SMB websites (HVAC, dental, plumbing, roofing, legal) pre-audited with slow TTFB, outdated content, and MX-verified business desk contacts',
     },
     web_bugs_redesign: {
-      offer: 'Pre-Audited SMB Website Bug Reports — Overflow Feed ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
+      offer: 'End-of-2026 Special: 30 Pre-Audited SMB Bug Leads for $10 (1-Click Square/Zelle, or Free 5-Pack Test)',
       pitchAngle: 'website fixes & redesigns',
-      sampleDesc: '40 pre-audited SMB websites with timestamped proof of broken links, missing mobile viewports, slow TTFB (>2.5s), or HTTP/SSL issues that fall outside our own client intake queue',
+      sampleDesc: 'pre-audited SMB websites with timestamped proof of broken links, missing mobile viewports, slow TTFB (>2.5s), or HTTP/SSL issues outside our own client intake queue',
     },
     white_label_dev: {
-      offer: 'Overflow SMB Lead Feed + Approved Partner Subcontract Roster ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
+      offer: 'End-of-2026 Special: 30 Overflow SMB Audit Leads for $10 (1-Click Square/Zelle, or Free 5-Pack Test)',
       pitchAngle: 'white-label web & digital agency work',
-      sampleDesc: 'verified SMB technical-audit overflow leads (sites with confirmed bugs & MX-verified business contacts) plus consideration for our white-label overflow roster',
+      sampleDesc: 'verified SMB technical-audit overflow leads (sites with confirmed bugs & MX-verified business desk contacts) plus consideration for our white-label overflow roster',
     },
     social_ppc_ads: {
-      offer: 'Verified Brick-and-Mortar Local SMB Pack ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
+      offer: 'End-of-2026 Special: 30 Verified Local SMB Leads for $10 (1-Click Square/Zelle, or Free 5-Pack Test)',
       pitchAngle: 'paid ads, branding & social growth',
-      sampleDesc: '60 active, MX-verified local SMBs (dentists, med-spas, HVAC, contractors, chiropractors) whose websites are live and ready for PPC/social growth campaigns',
+      sampleDesc: 'active, MX-verified local SMBs (dentists, med-spas, HVAC, contractors, chiropractors) whose websites are live and ready for PPC/social growth campaigns',
     },
     lead_gen_lists: {
-      offer: 'Freshly Audited SMB Technical-Signal Data Feed ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
+      offer: 'End-of-2026 Special: 30 Audited SMB Signal Leads for $10 (1-Click Square/Zelle, or Free 5-Pack Test)',
       pitchAngle: 'B2B lead generation & prospect data',
       sampleDesc: 'freshly crawled & live-audited SMB company domains with verified technical stack signals (SSL, TTFB latency, mobile readiness, MX validation) and public business desk emails',
     },
     ai_saas_tools: {
-      offer: 'Tech-Ready Local SMB Decision-Desk Pack ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
+      offer: 'End-of-2026 Special: 30 Tech-Ready SMB Leads for $10 (1-Click Square/Zelle, or Free 5-Pack Test)',
       pitchAngle: 'AI & SMB software solutions',
-      sampleDesc: '50 verified high-ticket SMBs (medical, legal, home-service contractors) with active web presence and verified business desk contacts',
+      sampleDesc: 'verified high-ticket SMBs (medical, legal, home-service contractors) with active web presence and MX-verified business desk contacts',
     },
     scam_phishing: {
       offer: 'None',
@@ -208,16 +228,16 @@ export function classifyInboundSpamPitch(opts: {
       sampleDesc: '',
     },
     other_b2b: {
-      offer: 'Verified US SMB Business-Desk & Website Audit Pack ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
+      offer: 'End-of-2026 Special: 30 Audited US SMB Leads for $10 (1-Click Square/Zelle, or Free 5-Pack Test)',
       pitchAngle: 'B2B growth services',
-      sampleDesc: '50 live-audited US small businesses (contractors, clinics, professional firms) with verified website telemetry and MX-validated public business contacts',
+      sampleDesc: 'live-audited US small businesses (contractors, clinics, professional firms) with verified website telemetry and MX-validated public business contacts',
     },
   };
 
   const meta = offerMap[category];
   const greetName = name && !name.includes('@') ? name.split(/\s+/)[0] : 'there';
   const cleanSubj = subj ? subj.replace(/^(re|fwd):\s*/i, '').slice(0, 90) : 'Your outreach to Bootstrap Digital Group';
-  const draftSubject = `Re: ${cleanSubj} — want our overflow SMB leads instead?`;
+  const draftSubject = `Re: ${cleanSubj} — End-of-2026 special: 30 audited SMB leads for $10?`;
   const draftBody = [
     `Hi ${greetName},`,
     '',
@@ -225,9 +245,11 @@ export function classifyInboundSpamPitch(opts: {
     '',
     `That said — since you're actively prospecting for new SMB clients: our automated auditor scans 1,500+ US & California SMB websites every month and packages ${meta.sampleDesc}.`,
     '',
-    `Right now we're running an intro special: 50 pre-audited US/California SMBs (with verified website issues + MX-checked emails) for $50 one-time ($1/lead, normally $125), or $149/mo for a fresh monthly feed.`,
+    `End-of-2026 Flash Special: grab 30 pre-audited US SMB leads (verified website bugs + MX-checked business-desk emails) for $10 flat ($0.33/lead, normally $125 for 50).`,
     '',
-    `Reply "send sample" and I'll shoot over a free 5-company sample pack right away so your team can verify the audit quality first.`,
+    ...buildLeadPackPaymentLines(),
+    '',
+    `Want to test the data quality first? Just reply "5" and I'll send a free 5-company sample pack right away — no strings attached.`,
     '',
     `Best,`,
     `Chris Thompson`,
