@@ -7595,16 +7595,19 @@ app.get('/api/capacities', async (c) => {
   };
   if (d1ReadIdx >= 0) metrics[d1ReadIdx] = d1ReadCard;
   else metrics.push(d1ReadCard);
-  const finalWarn = metrics.filter((m) => Number(m.pct || 0) >= Number(m.warn_pct || 75) && Number(m.pct || 0) < Number(m.crit_pct || 85)).length;
-  const finalCrit = metrics.filter((m) => Number(m.pct || 0) >= Number(m.crit_pct || 85)).length;
+  const visibleMetrics = metrics
+    .filter((m) => !String(m.metric_key || '').startsWith('d1_reads_'))
+    .sort((a, b) => Number(b.pct || 0) - Number(a.pct || 0));
+  const finalWarn = visibleMetrics.filter((m) => Number(m.pct || 0) >= Number(m.warn_pct || 75) && Number(m.pct || 0) < Number(m.crit_pct || 85)).length;
+  const finalCrit = visibleMetrics.filter((m) => Number(m.pct || 0) >= Number(m.crit_pct || 85)).length;
   return c.json({
     ok: true,
-    metrics: metrics.filter((m) => !String(m.metric_key || '').startsWith('d1_reads_')).sort((a, b) => Number(b.pct || 0) - Number(a.pct || 0)),
+    metrics: visibleMetrics,
     summary: {
-      total: metrics.filter((m) => !String(m.metric_key || '').startsWith('d1_reads_')).length,
+      total: visibleMetrics.length,
       warnCount: finalWarn,
       critCount: finalCrit,
-      healthyCount: Math.max(0, metrics.filter((m) => !String(m.metric_key || '').startsWith('d1_reads_')).length - finalWarn - finalCrit),
+      healthyCount: Math.max(0, visibleMetrics.length - finalWarn - finalCrit),
       leadsTotal: Number(leadsCnt?.cnt || 0),
       brevoToday: liveBrevoUsed,
     },
