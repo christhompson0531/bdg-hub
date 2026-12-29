@@ -23,6 +23,7 @@ import { renderDashboardHtml } from './ui';
 
 type AppEnv = Env & {
   FILES?: R2Bucket;
+  AI?: { run: (model: string, input: Record<string, unknown>) => Promise<unknown> };
   API_TOKEN?: string;
   ADMIN_PASSWORD?: string;
   VAULT_ENCRYPTION_KEY?: string;
@@ -4553,7 +4554,7 @@ function detectNonBuyerPitch(subject: string, text: string): { isJunk: boolean; 
   if (/\b(buy|purchase|order\s+(?:a|the|50)|5[\s-]*pack|send\s+(?:a\s+|the\s+|me\s+)?sample|test\s+(?:pack|list|leads)|\$50|\$125|\$149|how\s+much|pricing|overflow\s+(?:smb\s+)?leads|interested\s+in\s+(?:your\s+)?leads|invoice)\b/i.test(combined)) {
     return { isJunk: false, reason: '' };
   }
-  if (/\b(collaborate\s+with\s+you|available\s+for\s+new\s+work|my\s+rates\s+are\s+flexible|here['’]?s\s+my\s+work.{0,20}portfolio|hire\s+me|ai-assisted\s+workflows|long-term\s+design\s+partner|guest\s+post|link\s+exchange|backlink\s+package|white[\s-]*label\s+rates|send\s+you\s+my\s+portfolio)\b/i.test(combined)) {
+  if (/\b(collaborate\s+with\s+you|available\s+for\s+new\s+work|currently\s+looking\s+for\s+work|looking\s+for\s+work|view\s+my\s+portfolio|my\s+rates\s+are\s+flexible|here['’]?s\s+my\s+work.{0,20}portfolio|hire\s+me|ai-assisted\s+workflows|long-term\s+design\s+partner|guest\s+post|link\s+exchange|backlink\s+package|white[\s-]*label\s+rates|send\s+you\s+my\s+portfolio)\b/i.test(combined)) {
     return { isJunk: true, reason: 'vendor_self_pitch' };
   }
   // Long unsolicited SEO/marketing essay with zero buyer intent
@@ -4561,6 +4562,70 @@ function detectNonBuyerPitch(subject: string, text: string): { isJunk: boolean; 
     return { isJunk: true, reason: 'unsolicited_long_pitch' };
   }
   return { isJunk: false, reason: '' };
+}
+
+type AiReplyTriage = {
+  is_real: boolean;
+  sentiment: 'positive' | 'neutral' | 'negative' | 'opt_out' | 'spam_pitch' | 'auto_reply';
+  summary: string;
+  used_ai: boolean;
+};
+
+async function triageInboundReplyWithAI(
+  env: AppEnv,
+  opts: { kind: 'lead' | 'buyer'; from: string; subject: string; text: string }
+): Promise<AiReplyTriage> {
+  const cleanBody = String(opts.text || '').trim().slice(0, 1400);
+  const cleanSubj = String(opts.subject || '').trim().slice(0, 200);
+  const auto = detectAutoReply(cleanSubj, cleanBody);
+  if (auto.isAuto) {
+    return { is_real: false, sentiment: 'auto_reply', summary: `Auto-reply (${auto.reason})`, used_ai: false };
+  }
+  if (opts.kind === 'buyer') {
+    const junk = detectNonBuyerPitch(cleanSubj, cleanBody);
+    if (junk.isJunk) {
+      return { is_real: false, sentiment: 'spam_pitch', summary: `Filtered vendor self-pitch (${junk.reason})`, used_ai: false };
+    }
+  }
+  if (!env.AI || (!cleanBody && !cleanSubj)) {
+    return { is_real: true, sentiment: 'neutral', summary: cleanBody.slice(0, 160) || cleanSubj, used_ai: false };
+  }
+  try {
+    const contextDesc =
+      opts.kind === 'lead'
+        ? 'We sent a cold outreach email to a small business offering to fix website/SSL/SEO bugs.'
+        : 'We sent a counter-offer to an agency offering to sell them pre-audited SMB lead packs ($50 intro / $149/mo).';
+    const prompt =
+      `You are a strict B2B email triage classifier. ${contextDesc}\n` +
+      `Analyze this inbound email reply and return ONLY valid JSON with keys:\n` +
+      `- "is_real": boolean (true ONLY if a real human is responding meaningfully to our outreach/offer; false if spam, unsolicited vendor/freelancer pitching us their services or portfolio, auto-reply/OOO, bounce, or nonsense)\n` +
+      `- "sentiment": one of "positive", "neutral", "negative", "opt_out", "spam_pitch", "auto_reply"\n` +
+      `- "summary": short 1-sentence summary (max 140 chars)\n\n` +
+      `From: ${opts.from}\nSubject: ${cleanSubj}\nBody:\n${cleanBody || '(no body)'}`;
+
+    const raw = (await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
+      messages: [
+        { role: 'system', content: 'Return strictly compact JSON with keys is_real, sentiment, summary. No markdown.' },
+        { role: 'user', content: prompt },
+      ],
+      max_tokens: 160,
+      temperature: 0.1,
+    })) as { response?: string };
+    const respStr = String(raw?.response || '').trim();
+    const jsonMatch = respStr.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]) as { is_real?: unknown; sentiment?: unknown; summary?: unknown };
+      const allowed = new Set(['positive', 'neutral', 'negative', 'opt_out', 'spam_pitch', 'auto_reply']);
+      const sentRaw = String(parsed.sentiment || 'neutral').toLowerCase();
+      const sentiment = (allowed.has(sentRaw) ? sentRaw : 'neutral') as AiReplyTriage['sentiment'];
+      const isReal = Boolean(parsed.is_real) && !['spam_pitch', 'auto_reply', 'opt_out'].includes(sentiment);
+      const summary = String(parsed.summary || cleanBody.slice(0, 140) || cleanSubj).replace(/\s+/g, ' ').trim().slice(0, 160);
+      return { is_real: isReal, sentiment, summary, used_ai: true };
+    }
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'ai_triage_error', error: String(err) }));
+  }
+  return { is_real: true, sentiment: 'neutral', summary: cleanBody.slice(0, 160) || cleanSubj, used_ai: false };
 }
 
 function detectAutoReply(subject: string, text: string): { isAuto: boolean; reason: string } {
@@ -4678,20 +4743,32 @@ app.post('/api/webhooks/lead-reply', async (c) => {
         });
         unsubscribed++;
       } else {
-        const junkCheck = detectNonBuyerPitch(subj, text || rawText);
-        if (junkCheck.isJunk) {
+        const triage = await triageInboundReplyWithAI(c.env, { kind: 'buyer', from: fromEmail, subject: subj, text: text || rawText });
+        if (triage.sentiment === 'opt_out') {
+          await recordLeadOptOut(c.env.DB, {
+            email: fromEmail,
+            rootDomain: buyer.sender_domain,
+            source: 'reply',
+            reason: triage.summary || snippet || 'AI-detected opt-out reply',
+            eventAt: ts,
+          });
+          unsubscribed++;
+          continue;
+        }
+        if (!triage.is_real) {
           await c.env.DB.prepare(
             "UPDATE spam_prospects SET status = CASE WHEN status = 'customer' THEN status ELSE 'ignored_scam' END, reply_snippet = ?, updated_at = datetime('now') WHERE id = ?"
           )
-            .bind(`[filtered:${junkCheck.reason}] ${snippet}`.slice(0, 500), buyer.id)
+            .bind(`[AI: ${triage.sentiment}] ${triage.summary || snippet}`.slice(0, 500), buyer.id)
             .run();
           autoRepliesIgnored++;
           continue;
         }
+        const taggedBuyerSnippet = `[AI: ${triage.sentiment.charAt(0).toUpperCase() + triage.sentiment.slice(1)}] ${triage.summary || snippet}`.slice(0, 500);
         await c.env.DB.prepare(
           "UPDATE spam_prospects SET status = CASE WHEN status = 'customer' THEN status ELSE 'replied' END, replied_at = COALESCE(replied_at, ?), reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END, updated_at = datetime('now') WHERE id = ?"
         )
-          .bind(ts, snippet, snippet, buyer.id)
+          .bind(ts, taggedBuyerSnippet, taggedBuyerSnippet, buyer.id)
           .run();
         await sendBuyerReplyAlertEmail(c.env, c.req.url, {
           buyerId: buyer.id,
@@ -4727,6 +4804,24 @@ app.post('/api/webhooks/lead-reply', async (c) => {
       });
       unsubscribed++;
     } else {
+      const triage = await triageInboundReplyWithAI(c.env, { kind: 'lead', from: fromEmail, subject: subj, text: text || rawText });
+      if (triage.sentiment === 'opt_out') {
+        await recordLeadOptOut(c.env.DB, {
+          leadId: lead.id,
+          email: fromEmail,
+          rootDomain: lead.root_domain,
+          source: 'reply',
+          reason: triage.summary || snippet || 'AI-detected opt-out reply',
+          eventAt: ts,
+        });
+        unsubscribed++;
+        continue;
+      }
+      if (!triage.is_real) {
+        autoRepliesIgnored++;
+        continue;
+      }
+      const taggedLeadSnippet = `[AI: ${triage.sentiment.charAt(0).toUpperCase() + triage.sentiment.slice(1)}] ${triage.summary || snippet}`.slice(0, 500);
       await c.env.DB.prepare(
         `UPDATE leads SET
           status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
@@ -4735,7 +4830,7 @@ app.post('/api/webhooks/lead-reply', async (c) => {
           updated_at = datetime('now')
          WHERE id = ?`
       )
-        .bind(ts, snippet, snippet, lead.id)
+        .bind(ts, taggedLeadSnippet, taggedLeadSnippet, lead.id)
         .run();
       await c.env.DB.prepare(
         `UPDATE lead_outreach_attempts
@@ -4744,7 +4839,7 @@ app.post('/api/webhooks/lead-reply', async (c) => {
            SELECT id FROM lead_outreach_attempts WHERE lead_id = ? AND is_test_mode = 0 ORDER BY sent_at DESC, id DESC LIMIT 1
          )`
       )
-        .bind(snippet.slice(0, 180), lead.id)
+        .bind(taggedLeadSnippet.slice(0, 180), lead.id)
         .run();
       await sendLeadReplyAlertEmail(c.env, c.req.url, {
         leadId: lead.id,
@@ -7738,20 +7833,23 @@ app.post('/api/webhooks/inbound-email', async (c) => {
 
   let action = 'unmatched';
   let matchedBuyerId: number | null = null;
+  let aiSentiment: string | undefined;
   if (matchedLead) {
-    const autoCheck = detectAutoReply(subject, text);
-    if (isOptOut && matchedLead.status !== 'won') {
+    const triage = await triageInboundReplyWithAI(c.env, { kind: 'lead', from, subject, text });
+    aiSentiment = triage.sentiment;
+    if ((isOptOut || triage.sentiment === 'opt_out') && matchedLead.status !== 'won') {
       await recordLeadOptOut(c.env.DB, {
         leadId: matchedLead.id,
         email: from,
         rootDomain: matchedLead.root_domain,
         source: 'reply',
-        reason: snippet.slice(0, 240) || 'Replied with opt-out request',
+        reason: triage.summary || snippet.slice(0, 240) || 'Replied with opt-out request',
       });
       action = 'lead_opt_out';
-    } else if (autoCheck.isAuto) {
-      action = `auto_reply_ignored:${autoCheck.reason}`;
+    } else if (!triage.is_real) {
+      action = `ai_filtered_${triage.sentiment}`;
     } else {
+      const tagged = `[AI: ${triage.sentiment.charAt(0).toUpperCase() + triage.sentiment.slice(1)}] ${triage.summary || snippet}`.slice(0, 500);
       await c.env.DB.prepare(
         `UPDATE leads SET status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
            replied_at = COALESCE(replied_at, datetime('now')),
@@ -7759,9 +7857,10 @@ app.post('/api/webhooks/inbound-email', async (c) => {
            updated_at = datetime('now')
          WHERE id = ?`
       )
-        .bind(snippet, snippet, matchedLead.id)
+        .bind(tagged, tagged, matchedLead.id)
         .run();
-      action = 'lead_replied';
+      _dashActivityCache = null;
+      action = `lead_replied:${triage.sentiment}`;
     }
   } else {
     const matchedBuyer = await c.env.DB.prepare(
@@ -7771,18 +7870,27 @@ app.post('/api/webhooks/inbound-email', async (c) => {
       .first<{ id: number; sender_domain: string; status: string }>();
     if (matchedBuyer) {
       matchedBuyerId = matchedBuyer.id;
-      const autoCheck = detectAutoReply(subject, text);
-      if (isOptOut && matchedBuyer.status !== 'customer') {
+      const triage = await triageInboundReplyWithAI(c.env, { kind: 'buyer', from, subject, text });
+      aiSentiment = triage.sentiment;
+      if ((isOptOut || triage.sentiment === 'opt_out') && matchedBuyer.status !== 'customer') {
         await recordLeadOptOut(c.env.DB, {
           email: from,
           rootDomain: matchedBuyer.sender_domain,
           source: 'reply',
-          reason: snippet.slice(0, 240) || 'Spam buyer replied with opt-out',
+          reason: triage.summary || snippet.slice(0, 240) || 'Spam buyer replied with opt-out',
         });
         action = 'buyer_opt_out';
-      } else if (autoCheck.isAuto) {
-        action = `auto_reply_ignored:${autoCheck.reason}`;
+      } else if (!triage.is_real) {
+        await c.env.DB.prepare(
+          `UPDATE spam_prospects SET status = CASE WHEN status = 'customer' THEN status ELSE 'ignored_scam' END,
+             reply_snippet = ?, updated_at = datetime('now') WHERE id = ?`
+        )
+          .bind(`[AI: ${triage.sentiment}] ${triage.summary || snippet}`.slice(0, 500), matchedBuyer.id)
+          .run();
+        _monetizeOverviewCache = null;
+        action = `ai_filtered_${triage.sentiment}`;
       } else {
+        const tagged = `[AI: ${triage.sentiment.charAt(0).toUpperCase() + triage.sentiment.slice(1)}] ${triage.summary || snippet}`.slice(0, 500);
         await c.env.DB.prepare(
           `UPDATE spam_prospects SET status = CASE WHEN status IN ('customer', 'do_not_contact') THEN status ELSE 'replied' END,
              replied_at = COALESCE(replied_at, datetime('now')),
@@ -7790,10 +7898,11 @@ app.post('/api/webhooks/inbound-email', async (c) => {
              updated_at = datetime('now')
            WHERE id = ?`
         )
-          .bind(snippet, snippet, matchedBuyer.id)
+          .bind(tagged, tagged, matchedBuyer.id)
           .run();
         _monetizeOverviewCache = null;
-        action = 'buyer_replied';
+        _dashActivityCache = null;
+        action = `buyer_replied:${triage.sentiment}`;
       }
     }
   }
@@ -7809,9 +7918,9 @@ app.post('/api/webhooks/inbound-email', async (c) => {
     durationMs: Date.now() - t0,
     triggerType: 'email',
     summary: `${action}: ${from}`,
-    details: { from, raw_from: rawFrom !== from ? rawFrom : undefined, subject: subject.slice(0, 120), action, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId },
+    details: { from, raw_from: rawFrom !== from ? rawFrom : undefined, subject: subject.slice(0, 120), action, ai_sentiment: aiSentiment, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId },
   });
-  return c.json({ ok: true, action, from, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId });
+  return c.json({ ok: true, action, ai_sentiment: aiSentiment, from, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId });
 });
 
 app.get('/api/automations', async (c) => {

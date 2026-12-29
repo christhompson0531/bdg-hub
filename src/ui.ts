@@ -3107,7 +3107,7 @@ async function loadDashboard() {
     { l: 'Leads Found (24h)', v: (k.leadsFound24h || 0).toLocaleString(), s: (k.leadsQualified24h || 0) + ' qualified/approved', c: 'green', fin: false },
     { l: 'Emails Sent (24h)', v: (k.emailsSent24h || 0).toLocaleString(), s: (k.leadEmailsSent24h || 0) + ' outreach · ' + (k.spamEmailsSent24h || 0) + ' buyer offers', c: 'blue', fin: false },
     { l: 'Hot Opens (7d)', v: (k.hotOpens7d || 0).toLocaleString(), s: 'Human-delayed (>=2m) · click to view', c: (k.hotOpens7d || 0) > 0 ? 'amber' : 'blue', fin: false, click: "showTab('leads', null, true); filterHotOpens();" },
-    { l: 'Engaged Prospects (7d)', v: (k.engagedProspects7d || 0).toLocaleString(), s: (k.engagedLeads7d || 0) + ' leads · ' + (k.engagedBuyers7d || 0) + ' buyer offers', c: (k.engagedProspects7d || 0) > 0 ? 'green' : 'blue', fin: false, click: "showTab('leads', null, true); drillLeadTile('replied');" },
+    { l: 'Engaged Prospects (7d)', v: (k.engagedProspects7d || 0).toLocaleString(), s: (k.engagedLeads7d || 0) + ' leads · ' + (k.engagedBuyers7d || 0) + ' buyer offers', c: (k.engagedProspects7d || 0) > 0 ? 'green' : 'blue', fin: false, click: ((k.engagedLeads7d || 0) === 0 && (k.engagedBuyers7d || 0) > 0) ? "showTab('monetize', null, true);" : "showTab('leads', null, true); drillLeadTile('replied');" },
   ];
   renderDashKpis();
 

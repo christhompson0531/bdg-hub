@@ -18,6 +18,9 @@
       "migrations_dir": "migrations"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   // Optional: enable R2 in Cloudflare Dashboard and uncomment to archive PDFs in R2
   // "r2_buckets": [
   //   {
@@ -55,6 +58,9 @@
           "migrations_dir": "migrations"
         }
       ],
+      "ai": {
+        "binding": "AI"
+      },
       "vars": {
         "STAGING_MODE": "true",
         "APP_BASE_URL": "https://cakeboot-staging.bootstrapdigitalgroup.com",
