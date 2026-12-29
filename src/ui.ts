@@ -1125,7 +1125,6 @@ export function renderDashboardHtml(opts: {
           <option value="bdg-nonprofits">BDG Nonprofits &amp; Associations (990)</option>
           <option value="bdg-intent-feeds">BDG High-Intent Feeds (HN / WWR / Remotive)</option>
           <option value="cakeboot-saas-trial">Cakeboot SaaS Trials</option>
-          <option value="bdg-openclaw">BDG Recycled (OpenClaw)</option>
           <option value="scr-dealers">SCR Dealers (Next)</option>
         </select>
         <select id="lead-status-filter" onchange="loadLeads()">
@@ -5792,7 +5791,7 @@ async function loadAutoSendStatus() {
         ? ' · ' + d.followUpsToday + ' follow-up' + (d.followUpsToday === 1 ? '' : 's') + ' · ' + (d.totalSentToday || d.sentToday || 0) + ' total'
         : '';
       const modePart = d.requireApproval ? ' · Manual Approval Gate' : ' · Auto-Approve On';
-      const shortNames = { 'bdg-usa-heartland': 'Heartland', 'bdg-us-industrial': 'Industrial', 'bdg-local': 'Local', 'bdg-openclaw': 'OpenClaw', 'bdg-nonprofits': 'Nonprofits', 'bdg-intent-feeds': 'Intent' };
+      const shortNames = { 'bdg-usa-heartland': 'Heartland', 'bdg-us-industrial': 'Industrial', 'bdg-local': 'Local', 'bdg-nonprofits': 'Nonprofits', 'bdg-intent-feeds': 'Intent' };
       const campPart = Array.isArray(d.activeCampaigns) && d.activeCampaigns.length
         ? d.activeCampaigns.map(c => (shortNames[c.slug] || c.slug) + ' ' + (c.sentToday || 0) + '/' + (c.dailyCap || 0)).join(', ')
         : (d.campaign || 'bdg-local');
