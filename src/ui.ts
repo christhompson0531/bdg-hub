@@ -2080,7 +2080,7 @@ export function renderDashboardHtml(opts: {
       <div class="form-group"><label>Daily Cap</label><input id="camp-cap" type="number" min="1" max="200" value="25" /></div>
     </div>
     <div class="form-group"><label>Target Audience</label><input id="camp-target" placeholder="Who this campaign targets..." /></div>
-    <div class="form-group"><label>Offer / Value Proposition</label><input id="camp-offer" placeholder="e.g. $125/50-SMB pack or $149/mo subscription" /></div>
+    <div class="form-group"><label>Offer / Value Proposition</label><input id="camp-offer" placeholder="e.g. $50 intro / $125 std 50-SMB pack or $149/mo feed" /></div>
     <div class="form-group"><label>Notes</label><textarea id="camp-notes" rows="2" placeholder="Automation details or launch notes..."></textarea></div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button type="button" class="btn btn-ghost" onclick="closeModal('campaign-modal')">Cancel</button>

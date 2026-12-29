@@ -173,32 +173,32 @@ export function classifyInboundSpamPitch(opts: {
 
   const offerMap: Record<SpamPitchCategory, { offer: string; pitchAngle: string; sampleDesc: string }> = {
     seo_backlinks: {
-      offer: 'Verified Local SMB SEO & Technical-Gap Feed ($149/mo or $125/50-SMB Pack)',
+      offer: 'Verified Local SMB SEO & Technical-Gap Feed ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
       pitchAngle: 'SEO & search-visibility services',
       sampleDesc: '50 verified California & US SMB websites (HVAC, dental, plumbing, roofing, legal) pre-audited with slow TTFB, outdated content, and verified MX business desk contacts',
     },
     web_bugs_redesign: {
-      offer: 'Pre-Audited SMB Website Bug Reports — Overflow Feed ($199/mo or $150/40-Site Bug Pack)',
+      offer: 'Pre-Audited SMB Website Bug Reports — Overflow Feed ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
       pitchAngle: 'website fixes & redesigns',
       sampleDesc: '40 pre-audited SMB websites with timestamped proof of broken links, missing mobile viewports, slow TTFB (>2.5s), or HTTP/SSL issues that fall outside our own client intake queue',
     },
     white_label_dev: {
-      offer: 'Overflow SMB Lead Feed + Approved Partner Subcontract Roster ($149/mo)',
+      offer: 'Overflow SMB Lead Feed + Approved Partner Subcontract Roster ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
       pitchAngle: 'white-label web & digital agency work',
       sampleDesc: 'verified SMB technical-audit overflow leads (sites with confirmed bugs & MX-verified business contacts) plus consideration for our white-label overflow roster',
     },
     social_ppc_ads: {
-      offer: 'Verified Brick-and-Mortar Local SMB Pack — Dental, Home Services & Med-Spa ($129/mo)',
+      offer: 'Verified Brick-and-Mortar Local SMB Pack ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
       pitchAngle: 'paid ads, branding & social growth',
       sampleDesc: '60 active, MX-verified local SMBs (dentists, med-spas, HVAC, contractors, chiropractors) whose websites are live and ready for PPC/social growth campaigns',
     },
     lead_gen_lists: {
-      offer: 'Freshly Audited SMB Technical-Signal Data Feed ($199/mo Wholesale)',
+      offer: 'Freshly Audited SMB Technical-Signal Data Feed ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
       pitchAngle: 'B2B lead generation & prospect data',
       sampleDesc: 'freshly crawled & live-audited SMB company domains with verified technical stack signals (SSL, TTFB latency, mobile readiness, MX validation) and public business desk emails',
     },
     ai_saas_tools: {
-      offer: 'Tech-Ready Local SMB Decision-Desk Pack ($149/mo)',
+      offer: 'Tech-Ready Local SMB Decision-Desk Pack ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
       pitchAngle: 'AI & SMB software solutions',
       sampleDesc: '50 verified high-ticket SMBs (medical, legal, home-service contractors) with active web presence and verified business desk contacts',
     },
@@ -208,7 +208,7 @@ export function classifyInboundSpamPitch(opts: {
       sampleDesc: '',
     },
     other_b2b: {
-      offer: 'Verified US SMB Business-Desk & Website Audit Pack ($125/Pack)',
+      offer: 'Verified US SMB Business-Desk & Website Audit Pack ($50 intro / $125 std 50-SMB Pack, or $149/mo)',
       pitchAngle: 'B2B growth services',
       sampleDesc: '50 live-audited US small businesses (contractors, clinics, professional firms) with verified website telemetry and MX-validated public business contacts',
     },
@@ -221,17 +221,17 @@ export function classifyInboundSpamPitch(opts: {
   const draftBody = [
     `Hi ${greetName},`,
     '',
-    `Thanks for reaching out! Bootstrap Digital Group actually runs web engineering, managed cloud, SSL, and AI automation in-house here in Silicon Valley, so we don't need outside ${meta.pitchAngle} for our own site.`,
+    `Thanks for reaching out! Bootstrap Digital Group handles web engineering, cloud, SSL, and AI automation in-house here in Silicon Valley, so we don't need outside ${meta.pitchAngle} for our own site.`,
     '',
-    `That said — since you're actively prospecting for new SMB clients: our automated website auditor scans 1,500+ independent SMB websites every month and uncovers hundreds of real brick-and-mortar businesses that fall outside our core intake capacity.`,
+    `That said — since you're actively prospecting for new SMB clients: our automated auditor scans 1,500+ US & California SMB websites every month and packages ${meta.sampleDesc}.`,
     '',
-    `Instead of cold-guessing which businesses need help, we package ${meta.sampleDesc}.`,
+    `Right now we're running an intro special: 50 pre-audited US/California SMBs (with verified website issues + MX-checked emails) for $50 one-time ($1/lead, normally $125), or $149/mo for a fresh monthly feed.`,
     '',
-    `Would you like me to send over a free 5-company sample pack so you can check the audit quality for your team?`,
+    `Reply "send sample" and I'll shoot over a free 5-company sample pack right away so your team can verify the audit quality first.`,
     '',
     `Best,`,
     `Chris Thompson`,
-    `Bootstrap Digital Group | Santa Clara, CA`,
+    `Bootstrap Digital Group | San Jose, CA`,
     `https://bootstrapdigitalgroup.com`,
   ].join('\n');
 

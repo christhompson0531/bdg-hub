@@ -4341,8 +4341,8 @@ async function sendBuyerReplyAlertEmail(
     : '';
 
   const draftText = wantsSample && sampleRows.length
-    ? `Hi there,\n\nGlad to connect! Here's a fresh rotated 5-lead sample pack from our MX-verified California SMB pool (never recycled from our last sample):\n\n${sampleLines}\n\nFull packs:\n• 50 verified SMB contacts: $125 one-time\n• Ongoing fresh feed: $149/mo\n\nWant me to send over an invoice for your first 50-pack?\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`
-    : `Hi there,\n\nThanks for getting back to me! Happy to share a fresh 5-lead sample pack from our MX-verified Bay Area / California SMB pool so you can verify quality first.\n\nPricing:\n• 50 verified SMB contacts: $125 one-time\n• Monthly fresh feed: $149/mo\n\nJust reply "send sample" and I'll shoot over 5 fresh leads right away.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`;
+    ? `Hi there,\n\nGlad to connect! Here's a fresh rotated 5-lead sample pack from our pre-audited US/California SMB pool (verified website issues + MX-checked emails, never recycled from our last sample):\n\n${sampleLines}\n\nPricing:\n• Intro Special — 50 pre-audited SMBs (verified website bugs + MX-checked emails): $50 one-time (normally $125)\n• Ongoing fresh monthly feed: $149/mo\n\nWant me to send over an invoice for your $50 intro 50-pack?\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`
+    : `Hi there,\n\nThanks for getting back to me! Happy to share a fresh 5-lead sample pack from our pre-audited US/California SMB pool (verified website issues + MX-checked emails) so you can verify quality first.\n\nPricing:\n• Intro Special — 50 pre-audited SMBs (verified website bugs + MX-checked emails): $50 one-time (normally $125)\n• Ongoing fresh monthly feed: $149/mo\n\nJust reply "send sample" and I'll shoot over 5 fresh leads right away.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`;
 
   const cleanText = (info.replyText || '(empty body)').slice(0, 4000);
   const badge = wantsSample ? 'Sample 5-Pack Requested' : 'Buyer Reply';
@@ -4479,7 +4479,7 @@ async function sendLeadReplyAlertEmail(
 function detectNonBuyerPitch(subject: string, text: string): { isJunk: boolean; reason: string } {
   const combined = `${String(subject || '')}\n${String(text || '').slice(0, 4000)}`;
   // Explicit buyer intent always wins so we never drop a real customer
-  if (/\b(buy|purchase|order\s+(?:a|the|50)|5[\s-]*pack|send\s+(?:a\s+|the\s+|me\s+)?sample|test\s+(?:pack|list|leads)|\$125|\$149|how\s+much|pricing|overflow\s+(?:smb\s+)?leads|interested\s+in\s+(?:your\s+)?leads|invoice)\b/i.test(combined)) {
+  if (/\b(buy|purchase|order\s+(?:a|the|50)|5[\s-]*pack|send\s+(?:a\s+|the\s+|me\s+)?sample|test\s+(?:pack|list|leads)|\$50|\$125|\$149|how\s+much|pricing|overflow\s+(?:smb\s+)?leads|interested\s+in\s+(?:your\s+)?leads|invoice)\b/i.test(combined)) {
     return { isJunk: false, reason: '' };
   }
   if (/\b(collaborate\s+with\s+you|available\s+for\s+new\s+work|my\s+rates\s+are\s+flexible|here['’]?s\s+my\s+work.{0,20}portfolio|hire\s+me|ai-assisted\s+workflows|long-term\s+design\s+partner|guest\s+post|link\s+exchange|backlink\s+package|white[\s-]*label\s+rates|send\s+you\s+my\s+portfolio)\b/i.test(combined)) {
@@ -4960,7 +4960,10 @@ app.get('/api/leads', async (c) => {
   }
   if (brevo === 'hot_opens') {
     clauses.push(
-      "(status NOT IN ('replied', 'won', 'do_not_contact', 'archived') AND (brevo_status = 'clicked' OR clicked_at IS NOT NULL OR (SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = leads.id AND be.event_type IN ('opened','proxy_opened','clicked')) >= 2))"
+      "(status NOT IN ('replied', 'won', 'do_not_contact', 'archived', 'dismissed') AND sent_at IS NOT NULL AND (" +
+        "(clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120) OR " +
+        "(SELECT COUNT(*) FROM brevo_events be WHERE be.lead_id = leads.id AND be.event_type IN ('opened','proxy_opened','clicked') AND (julianday(be.event_at) - julianday(leads.sent_at)) * 86400 >= 120) >= 2" +
+      "))"
     );
   } else if (brevo === 'opened') {
     clauses.push("(brevo_status IN ('opened', 'proxy_opened', 'clicked') OR opened_at IS NOT NULL)");
@@ -6062,11 +6065,123 @@ async function runAutoFollowUpBatch(
   return { sentNow: sentLeads.length, sentLeads, errors };
 }
 
+async function runHotOpensFollowUpBatch(
+  env: AppEnv,
+  opts: { maxToSend?: number; minHours?: number; dryRun?: boolean } = {}
+) {
+  if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) {
+    return { skipped: true, reason: 'staging_or_missing_key', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const cs = await getCompanySettings(env.DB, env);
+  if (!cs.outreach_auto_send_enabled) {
+    return { skipped: true, reason: 'disabled', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const maxToSend = Math.max(1, Math.min(15, Math.round(Number(opts.maxToSend ?? 10))));
+  const minHours = Math.max(4, Math.min(168, Math.round(Number(opts.minHours ?? 18))));
+  const { results } = await env.DB.prepare(
+    `SELECT leads.*,
+       (SELECT COUNT(*) FROM brevo_events be
+        WHERE be.lead_id = leads.id
+          AND be.event_type IN ('opened','proxy_opened','clicked')
+          AND (julianday(be.event_at) - julianday(leads.sent_at)) * 86400 >= 120) AS human_open_events
+     FROM leads
+     WHERE status = 'sent'
+       AND COALESCE(outreach_count, 0) = 1
+       AND replied_at IS NULL
+       AND unsubscribed_at IS NULL
+       AND bounced_at IS NULL
+       AND sent_at IS NOT NULL
+       AND sent_at <= datetime('now', ?)
+       AND COALESCE(contact_email, '') != ''
+       AND (
+         (clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120)
+         OR (
+           SELECT COUNT(*) FROM brevo_events be
+           WHERE be.lead_id = leads.id
+             AND be.event_type IN ('opened','proxy_opened','clicked')
+             AND (julianday(be.event_at) - julianday(leads.sent_at)) * 86400 >= 120
+         ) >= 2
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM lead_do_not_contact d
+         WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+            OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+       )
+     ORDER BY
+       (CASE WHEN clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120 THEN 0 ELSE 1 END),
+       human_open_events DESC,
+       revenue_score DESC,
+       sent_at ASC
+     LIMIT ?`
+  )
+    .bind(`-${minHours} hours`, maxToSend)
+    .all<Record<string, unknown>>();
+
+  const candidates = results || [];
+  if (opts.dryRun) {
+    return {
+      dryRun: true,
+      candidates: candidates.map((l) => ({
+        id: Number(l.id),
+        root_domain: String(l.root_domain || ''),
+        email: String(l.contact_email || ''),
+        brevo_status: String(l.brevo_status || ''),
+        human_open_events: Number(l.human_open_events || 0),
+      })),
+    };
+  }
+
+  const reqUrl = env.APP_BASE_URL || 'https://cakeboot.bootstrapdigitalgroup.com';
+  const sentLeads: Array<{ id: number; root_domain: string; email: string; messageId: string }> = [];
+  const errors: Array<{ id: number; root_domain: string; error: string }> = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) await sleepMs(1500);
+    const lead = candidates[i];
+    const id = Number(lead.id);
+    const email = String(lead.contact_email || '').trim().toLowerCase();
+    const rootDomain = String(lead.root_domain || '');
+    const company = String(lead.company_name || rootDomain).trim();
+    const dnc = await lookupDncGuardrail(env.DB, email, rootDomain, id);
+    if (dnc.blocked) continue;
+
+    const origSubject = String(lead.draft_subject || `Quick heads-up on ${rootDomain}`).trim();
+    const subject = origSubject.toLowerCase().startsWith('re:') ? origSubject : `Re: ${origSubject}`;
+    const body = `Hi ${company} team,\n\nQuick follow-up on my note about ${rootDomain} — happy to send over the 2-minute breakdown of what we spotted or knock out the quick fix for you this week if it's on your radar.\n\nNo pressure at all if timing isn't right.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
+
+    const res = await sendLeadOutreachEmail(env, reqUrl, lead, {
+      toEmail: email,
+      subject,
+      message: body,
+      testMode: false,
+      enforceDailyCap: false,
+    });
+    if (res.ok) {
+      sentLeads.push({ id, root_domain: rootDomain, email, messageId: res.messageId || '' });
+    } else {
+      errors.push({ id, root_domain: rootDomain, error: res.error || 'Unknown error' });
+      if (res.rateLimited) break;
+    }
+  }
+
+  return { sentNow: sentLeads.length, sentLeads, errors };
+}
+
 app.post('/api/leads/auto-followup', async (c) => {
   const b = await c.req.json<{ maxToSend?: number; minDays?: number; dryRun?: boolean }>().catch(() => ({} as { maxToSend?: number; minDays?: number; dryRun?: boolean }));
   const res = await runAutoFollowUpBatch(c.env, {
     maxToSend: b.maxToSend,
     minDays: b.minDays,
+    dryRun: Boolean(b.dryRun),
+  });
+  return c.json({ ok: true, ...res });
+});
+
+app.post('/api/leads/hot-opens-followup', async (c) => {
+  const b = await c.req.json<{ maxToSend?: number; minHours?: number; dryRun?: boolean }>().catch(() => ({} as { maxToSend?: number; minHours?: number; dryRun?: boolean }));
+  const res = await runHotOpensFollowUpBatch(c.env, {
+    maxToSend: b.maxToSend,
+    minHours: b.minHours,
     dryRun: Boolean(b.dryRun),
   });
   return c.json({ ok: true, ...res });
@@ -7060,6 +7175,14 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       return { summary: msg, details: r as unknown as Record<string, unknown> };
     });
   }
+  if (key === 'cf-hot-opens-followup') {
+    return runTrackedAutomation(env, key, triggerType, async () => {
+      const r = await runHotOpensFollowUpBatch(env, { maxToSend: 10, minHours: 18 });
+      const sent = 'sentNow' in r ? Number(r.sentNow || 0) : 0;
+      const msg = 'skipped' in r && r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${sent} Hot-Opens follow-ups`;
+      return { summary: msg, details: r as unknown as Record<string, unknown> };
+    });
+  }
   if (key === 'cf-retire-cold-leads') {
     return runTrackedAutomation(env, key, triggerType, async () => {
       const r = await retireStaleNonResponders(env.DB, { minDays: 14 });
@@ -7897,7 +8020,7 @@ app.get('/api/automations/:key/details', async (c) => {
       critical: ph.critical_count,
       accounts: ph.accounts,
     };
-  } else if (key === 'cf-brevo-sync' || key === 'cf-outreach-send' || key === 'cf-day5-followup' || key === 'cf-retire-cold-leads') {
+  } else if (key === 'cf-brevo-sync' || key === 'cf-outreach-send' || key === 'cf-day5-followup' || key === 'cf-hot-opens-followup' || key === 'cf-retire-cold-leads') {
     const [cs, counts, dncCnt] = await Promise.all([
       getCompanySettings(c.env.DB, c.env),
       c.env.DB.prepare(
@@ -9420,10 +9543,10 @@ app.post('/api/spam-buyers/:id/send-sample-5', async (c) => {
     .join('\n');
   const subject = `Your Fresh 5-Lead Sample Pack — Bootstrap Digital Group`;
   const message =
-    `Hi there,\n\nHere is a fresh rotated 5-lead sample pack from our MX-verified California SMB pool:\n\n` +
+    `Hi there,\n\nHere is a fresh rotated 5-lead sample pack from our pre-audited US/California SMB pool (verified website issues + MX-checked emails):\n\n` +
     `${sampleLines}\n\n` +
-    `Full packs:\n• 50 verified SMB contacts: $125 one-time\n• Ongoing fresh feed: $149/mo\n\n` +
-    `Reply if you'd like to grab your first 50-pack!\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`;
+    `Pricing:\n• Intro Special — 50 pre-audited SMBs (verified website bugs + MX-checked emails): $50 one-time ($1/lead, normally $125)\n• Ongoing fresh monthly feed: $149/mo\n\n` +
+    `Reply if you'd like to grab the $50 intro 50-pack!\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA`;
   const isStaging = c.env.STAGING_MODE === 'true';
   const res = await sendSpamBuyerOfferEmail(c.env, c.req.url, row, { subject, message, testMode: isStaging });
   if (!res.ok) return c.json({ error: res.error || 'Send failed' }, (res.status || 502) as 400 | 409 | 429 | 502);
@@ -10901,15 +11024,18 @@ export default {
     const tasks: Promise<unknown>[] = [];
 
     // Check scheduled heavy slots first so cf-brevo-sync yields on :00 spikes (keeps every invocation well under CF's 50-subrequest free limit)
-    const ptParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(now);
+    const ptParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', weekday: 'short', hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(now);
+    const ptWeekday = ptParts.find((p) => p.type === 'weekday')?.value || '';
+    const isPtWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(ptWeekday);
     const ptHour = Number(ptParts.find((p) => p.type === 'hour')?.value || -1);
     const ptMin = Number(ptParts.find((p) => p.type === 'minute')?.value || -1);
 
     const runNightly = now.getUTCHours() === 9 && min < 15;
     const runSitesHealth = now.getUTCHours() % 6 === 0 && min < 15;
     const runGrowthAdvisor = ptHour === 7 && ptMin < 15;
+    const runHotOpens = isPtWeekday && ptHour === 8 && ptMin < 15;
     const runMonthlyDigest = now.getUTCDate() === 1 && now.getUTCHours() === 16 && min < 15;
-    const hasTopSlotJob = runNightly || runSitesHealth || runGrowthAdvisor || runMonthlyDigest;
+    const hasTopSlotJob = runNightly || runSitesHealth || runGrowthAdvisor || runHotOpens || runMonthlyDigest;
 
     if (isTopOrHalf) {
       if (!hasTopSlotJob) {
@@ -10940,6 +11066,9 @@ export default {
     }
     if (runGrowthAdvisor) {
       tasks.push(executeCloudflareAutomation('cf-growth-advisor', env, 'cron'));
+    }
+    if (runHotOpens) {
+      tasks.push(executeCloudflareAutomation('cf-hot-opens-followup', env, 'cron'));
     }
     if (runMonthlyDigest) {
       tasks.push(executeCloudflareAutomation('cf-monthly-digest', env, 'cron'));
