@@ -83,8 +83,8 @@ def main():
     slack = load_env(SLACK_ENV)
     hub_url = hub["BDG_HUB_URL"]
     token = hub["BDG_HUB_API_TOKEN"]
-    general_wh = slack.get("SLACK_WEBHOOK_URL", "")
-    private_wh = slack.get("SLACK_PRIVATE_WEBHOOK_URL", "") or general_wh
+    general_wh = slack.get("SLACK_WEBHOOK") or slack.get("SLACK_WEBHOOK_URL") or ""
+    private_wh = slack.get("SLACK_PRIVATE_WEBHOOK") or slack.get("SLACK_PRIVATE_WEBHOOK_URL") or general_wh
 
     perf = hub_api(hub_url, token, "GET", "/api/campaigns/performance")
     caps = hub_api(hub_url, token, "GET", "/api/capacities")
@@ -137,9 +137,10 @@ def main():
     metrics = {m.get("metric_key"): m for m in (caps.get("metrics") or [])}
     advisories = []
 
-    d1_read_pct = float((metrics.get("cf_d1_daily_reads") or {}).get("pct") or 0)
+    today_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    d1_read_pct = float((metrics.get(f"d1_reads_{today_utc}") or metrics.get("cf_d1_daily_reads") or {}).get("pct") or 0)
     d1_write_pct = float((metrics.get("cf_d1_daily_writes") or {}).get("pct") or 0)
-    if (d1_read_pct >= 75 or d1_write_pct >= 80) and alerts.get("cf_paid_5") != today:
+    if (d1_read_pct >= 85 or d1_write_pct >= 88) and alerts.get("cf_paid_5") != today:
         advisories.append(
             f"⚡ *Upgrade Suggested — Cloudflare Workers Paid ($5/mo):* D1 Reads `{d1_read_pct:.0f}%` / D1 Writes `{d1_write_pct:.0f}%`. Upgrading unlocks 25B reads/mo & 50M writes/mo so Bootpie harvests 24/7 with zero write-brakes."
         )

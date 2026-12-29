@@ -307,8 +307,8 @@ def main():
                 "unit": "rows/day",
                 "pct": round((rows_read / 5000000.0) * 100.0, 2),
                 "reset_note": f"{read_q:,} queries today · resets midnight UTC (4 PM PT)",
-                "warn_pct": 75,
-                "crit_pct": 85,
+                "warn_pct": 85,
+                "crit_pct": 95,
                 "upgrade_hint": "Workers Paid $5/mo unlocks 25B D1 row reads/mo + higher subrequest limits",
                 "source": "cf_graphql",
             })
@@ -341,24 +341,6 @@ def main():
                 "source": "cf_graphql",
             })
             print(f"[CAP] CF D1 GraphQL {today_utc}: {rows_read:,} rowsRead across {read_q:,} queries", flush=True)
-            # Fire 1x/day #general Slack warning if D1 hits 3,000,000 (60% of 5M free cap)
-            d1_alert_flag = "/home/chris/bdg-bridge/.d1_3m_alert_date.txt"
-            last_alert_d = open(d1_alert_flag).read().strip() if os.path.exists(d1_alert_flag) else ""
-            if rows_read >= 3_000_000 and last_alert_d != today_utc:
-                senv = load_env("/home/chris/.config/bootstrap/slack.env")
-                gen_url = (senv.get("SLACK_WEBHOOK") or senv.get("SLACK_WEBHOOK_URL") or "").strip().strip("\"\x27")
-                if gen_url:
-                    msg = f":warning: *Cloudflare D1 Watch — 3M Daily Row Reads Reached*\n• Date (UTC): `{today_utc}`\n• `rowsRead`: *{rows_read:,} / 5,000,000* ({rows_read/50000:.1f}%) across `{read_q:,}` queries\n• Note: Idle BDG brake triggers at *4M*; consider Workers Paid ($5/mo) if this keeps hitting."
-                    try:
-                        urllib.request.urlopen(
-                            urllib.request.Request(gen_url, data=json.dumps({"text": msg}).encode("utf-8"), headers={"Content-Type": "application/json"}),
-                            timeout=10,
-                        )
-                        with open(d1_alert_flag, "w") as df:
-                            df.write(today_utc)
-                        print(f"[CAP] Sent 3M D1 #general warning for {today_utc}", flush=True)
-                    except Exception as _se:
-                        print(f"[CAP WARN] 3M D1 Slack failed: {_se}", flush=True)
     except Exception as e:
         print(f"[CAP WARN] CF D1 GraphQL failed: {e}", flush=True)
 

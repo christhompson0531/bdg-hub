@@ -9285,6 +9285,13 @@ app.post('/api/capacities/report', async (c) => {
     slackSent = sRes.ok;
   }
 
+  // Auto-prune stale prior-day d1_reads_YYYY-MM-DD rows so yesterday's quota never lingers as a false alarm
+  const todayUtcKey = `d1_reads_${new Date().toISOString().slice(0, 10)}`;
+  await c.env.DB.prepare("DELETE FROM capacity_metrics WHERE metric_key LIKE 'd1_reads_%' AND metric_key != ?")
+    .bind(todayUtcKey)
+    .run()
+    .catch(() => {});
+
   _capacitiesCache = null;
   return c.json({ ok: true, upserted: items.length, alertsSent: alerts.length, slackSent });
 });
