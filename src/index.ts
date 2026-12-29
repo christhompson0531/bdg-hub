@@ -5624,6 +5624,112 @@ app.post('/api/webhooks/lead-reply', async (c) => {
 });
 
 // === Lead & Monetization Campaigns (Create, View, Stats) ===
+// === Campaign Conversion Funnel & Auto-Rebalance API (BDG Growth Optimizer) ===
+app.get('/api/campaigns/performance', async (c) => {
+  const [campRes, perfRes, monRow, cs] = await Promise.all([
+    c.env.DB.prepare('SELECT slug, name, status, daily_cap FROM lead_campaigns ORDER BY daily_cap DESC, slug ASC').all<{
+      slug: string;
+      name: string;
+      status: string;
+      daily_cap: number;
+    }>(),
+    c.env.DB.prepare(`
+      SELECT
+        campaign,
+        COUNT(*) AS total_leads,
+        SUM(CASE WHEN status IN ('qualified', 'approved') AND contact_email != '' AND mx_valid = 1 AND unsubscribed_at IS NULL THEN 1 ELSE 0 END) AS queue_ready,
+        SUM(CASE WHEN sent_at IS NOT NULL OR status IN ('sent', 'replied', 'won') THEN 1 ELSE 0 END) AS sent,
+        SUM(CASE WHEN delivered_at IS NOT NULL AND delivered_at != '' THEN 1 ELSE 0 END) AS delivered,
+        SUM(CASE WHEN opened_at IS NOT NULL AND opened_at != '' THEN 1 ELSE 0 END) AS opened,
+        SUM(CASE WHEN clicked_at IS NOT NULL AND clicked_at != '' THEN 1 ELSE 0 END) AS clicked,
+        SUM(CASE WHEN replied_at IS NOT NULL AND replied_at != '' AND status NOT IN ('do_not_contact') THEN 1 ELSE 0 END) AS replied,
+        SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won,
+        SUM(CASE WHEN brevo_status IN ('hard_bounce', 'invalid') OR bounce_type = 'hard' THEN 1 ELSE 0 END) AS hard_bounces
+      FROM leads
+      GROUP BY campaign
+    `).all<Record<string, unknown>>(),
+    c.env.DB.prepare(`
+      SELECT
+        SUM(CASE WHEN status IN ('counter_offered', 'replied', 'customer') THEN 1 ELSE 0 END) AS counter_offered,
+        SUM(CASE WHEN notes LIKE '%[SAMPLE_SENT%' THEN 1 ELSE 0 END) AS samples_sent,
+        SUM(CASE WHEN status = 'replied' THEN 1 ELSE 0 END) AS replied,
+        SUM(CASE WHEN status = 'customer' THEN 1 ELSE 0 END) AS customers,
+        COALESCE(SUM(revenue_earned), 0) AS revenue_earned
+      FROM spam_prospects
+    `).first<Record<string, number>>().catch(() => ({} as Record<string, number>)),
+    getCompanySettings(c.env.DB, c.env),
+  ]);
+
+  const perfBySlug = new Map<string, Record<string, unknown>>();
+  for (const r of perfRes.results || []) {
+    perfBySlug.set(String(r.campaign || ''), r);
+  }
+
+  const campaigns = (campRes.results || []).map((camp) => {
+    const p = perfBySlug.get(camp.slug) || {};
+    const sent = Number(p.sent || 0);
+    const opened = Number(p.opened || 0);
+    const clicked = Number(p.clicked || 0);
+    const replied = Number(p.replied || 0);
+    const won = Number(p.won || 0);
+    const hardBounces = Number(p.hard_bounces || 0);
+    const openRate = sent > 0 ? Number(((opened / sent) * 100).toFixed(1)) : 0;
+    const clickRate = sent > 0 ? Number(((clicked / sent) * 100).toFixed(1)) : 0;
+    const replyRate = sent > 0 ? Number(((replied / sent) * 100).toFixed(2)) : 0;
+    const bounceRate = sent > 0 ? Number(((hardBounces / sent) * 100).toFixed(1)) : 0;
+    const conversionScore = Number((won * 100 + replyRate * 50 + clickRate * 20 + openRate * 2 - bounceRate * 5).toFixed(2));
+    return {
+      slug: camp.slug,
+      name: camp.name,
+      status: camp.status,
+      daily_cap: Number(camp.daily_cap || 0),
+      total_leads: Number(p.total_leads || 0),
+      queue_ready: Number(p.queue_ready || 0),
+      sent,
+      opened,
+      clicked,
+      replied,
+      won,
+      hard_bounces: hardBounces,
+      open_rate: openRate,
+      click_rate: clickRate,
+      reply_rate: replyRate,
+      bounce_rate: bounceRate,
+      conversion_score: conversionScore,
+    };
+  });
+
+  return c.json({
+    ok: true,
+    outreach_daily_budget: Number(cs.outreach_auto_send_daily_cap || 235),
+    spam_daily_budget: Number(cs.spam_auto_send_daily_cap || 45),
+    campaigns,
+    monetization: monRow || {},
+  });
+});
+
+app.post('/api/campaigns/rebalance', async (c) => {
+  const b = await c.req.json<{ allocations?: Record<string, number>; reason?: string }>().catch(() => ({} as { allocations?: Record<string, number>; reason?: string }));
+  const alloc = b.allocations || {};
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const maxBudget = Number(cs.outreach_auto_send_daily_cap || 235);
+  const entries = Object.entries(alloc).filter(([slug, cap]) => slug && slug !== 'bdg-spam-buyers' && Number.isFinite(Number(cap)) && Number(cap) >= 0);
+  if (entries.length === 0) return c.json({ error: 'allocations map is required' }, 400);
+
+  const totalRequested = entries.reduce((sum, [, cap]) => sum + Math.round(Number(cap)), 0);
+  if (totalRequested > maxBudget) {
+    return c.json({ error: `Total allocated (${totalRequested}) exceeds daily outreach budget (${maxBudget})` }, 400);
+  }
+
+  for (const [slug, cap] of entries) {
+    await c.env.DB.prepare('UPDATE lead_campaigns SET daily_cap = ? WHERE slug = ?')
+      .bind(Math.round(Number(cap)), slug)
+      .run();
+  }
+  _campaignsCache = null;
+  return c.json({ ok: true, total_allocated: totalRequested, max_budget: maxBudget, updated: entries.length, reason: String(b.reason || '') });
+});
+
 app.get('/api/campaigns', async (c) => {
   if (_campaignsCache && Date.now() - _campaignsCache.ts < 60_000) {
     return c.json(_campaignsCache.payload);
