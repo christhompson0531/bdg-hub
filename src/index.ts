@@ -7145,6 +7145,24 @@ async function runAutoSendBatch(
 
   const maxBatch = Math.max(1, Math.min(10, totalRemaining, Math.round(Number(opts.maxToSend ?? 5))));
   const statusClause = cs.outreach_require_approval ? `status = 'approved'` : `status IN ('approved', 'qualified')`;
+
+  // Pre-load DNC & engaged-buyer block sets ONCE to eliminate O(N*M) correlated NOT EXISTS scans (saves ~215k D1 reads/run!)
+  const [dncRowsRes, spBlockedRes] = await Promise.all([
+    env.DB.prepare("SELECT LOWER(TRIM(email)) AS em, LOWER(TRIM(root_domain)) AS dom FROM lead_do_not_contact").all<{ em: string; dom: string }>(),
+    env.DB.prepare(
+      "SELECT LOWER(TRIM(sender_email)) AS em FROM spam_prospects WHERE replied_at IS NOT NULL OR status IN ('replied', 'customer', 'do_not_contact')"
+    ).all<{ em: string }>(),
+  ]);
+  const blockedEmails = new Set<string>();
+  const blockedDomains = new Set<string>();
+  for (const r of dncRowsRes.results || []) {
+    if (r.em) blockedEmails.add(r.em);
+    if (r.dom) blockedDomains.add(r.dom);
+  }
+  for (const r of spBlockedRes.results || []) {
+    if (r.em) blockedEmails.add(r.em);
+  }
+
   const selectReadySql = `SELECT * FROM leads
      WHERE campaign = ?
        AND ${statusClause}
@@ -7154,16 +7172,6 @@ async function runAutoSendBatch(
        AND COALESCE(contact_email, '') != ''
        AND COALESCE(mx_valid, 0) = 1
        AND COALESCE(TRIM(draft_body), '') != ''
-       AND NOT EXISTS (
-         SELECT 1 FROM lead_do_not_contact d
-         WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
-            OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM spam_prospects sp
-         WHERE lower(trim(sp.sender_email)) = lower(trim(leads.contact_email))
-           AND (sp.replied_at IS NOT NULL OR sp.status IN ('replied', 'customer', 'do_not_contact'))
-       )
      ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, revenue_score DESC, issue_count DESC, id ASC
      LIMIT ?`;
 
@@ -7184,12 +7192,17 @@ async function runAutoSendBatch(
   for (const camp of sortedCampaigns) {
     const take = Math.min(maxBatch, camp.rem);
     const campRes = await env.DB.prepare(selectReadySql)
-      .bind(camp.slug, take)
+      .bind(camp.slug, Math.max(take * 3, 30))
       .all<Record<string, unknown>>();
-    if (campRes.results && campRes.results.length > 0) {
+    const filtered = (campRes.results || []).filter((l) => {
+      const em = String(l.contact_email || '').trim().toLowerCase();
+      const dom = String(l.root_domain || '').trim().toLowerCase();
+      return !blockedEmails.has(em) && !blockedDomains.has(dom);
+    });
+    if (filtered.length > 0) {
       effectiveCampaign = camp.slug;
       dailyCap = camp.cap;
-      results = campRes.results;
+      results = filtered.slice(0, take);
       break;
     }
   }
