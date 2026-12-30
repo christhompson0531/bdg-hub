@@ -1755,7 +1755,7 @@ app.get('/api/dashboard', async (c) => {
       .first<{ cnt: number; total: number }>(),
     c.env.DB.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(amount),0) as total FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL')
       .first<{ cnt: number; total: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) as total, SUM(CASE WHEN cdn_provider="cloudflare" THEN 1 ELSE 0 END) as cf_cdn, SUM(CASE WHEN uptime_status="down" AND COALESCE(is_inactive, 0) = 0 THEN 1 ELSE 0 END) as down FROM sites')
+    c.env.DB.prepare('SELECT COUNT(*) as total, SUM(CASE WHEN cdn_provider="cloudflare" THEN 1 ELSE 0 END) as cf_cdn, SUM(CASE WHEN uptime_status="down" THEN 1 ELSE 0 END) as down FROM sites WHERE COALESCE(is_inactive, 0) = 0')
       .first<{ total: number; cf_cdn: number; down: number }>(),
     c.env.DB.prepare("SELECT id, name, billing_cadence, recurring_amount, next_billing_date, payment_method, status FROM clients WHERE status IN ('active','retiring') AND next_billing_date IS NOT NULL ORDER BY next_billing_date ASC LIMIT 8")
       .all(),
@@ -9708,7 +9708,7 @@ app.get('/api/ecosystem', async (c) => {
       last_synced_at: string;
     }>(),
     c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as waiting, SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) as sent, SUM(CASE WHEN status='won' THEN 1 ELSE 0 END) as won FROM leads").first<{ total: number; waiting: number; sent: number; won: number }>(),
-    c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN uptime_status='up' AND COALESCE(is_inactive, 0) = 0 THEN 1 ELSE 0 END) as up, SUM(CASE WHEN uptime_status='down' AND COALESCE(is_inactive, 0) = 0 THEN 1 ELSE 0 END) as down FROM sites").first<{ total: number; up: number; down: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN uptime_status='up' THEN 1 ELSE 0 END) as up, SUM(CASE WHEN uptime_status='down' THEN 1 ELSE 0 END) as down FROM sites WHERE COALESCE(is_inactive, 0) = 0").first<{ total: number; up: number; down: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status IN ('unpaid','closed','invoiced') THEN 1 ELSE 0 END) as open_cnt FROM invoices WHERE is_deleted=0").first<{ total: number; open_cnt: number }>(),
     c.env.DB.prepare("SELECT SUM(CASE WHEN is_billable=1 AND billed_invoice_id IS NULL THEN 1 ELSE 0 END) as unbilled FROM transactions").first<{ unbilled: number }>(),
     c.env.DB.prepare("SELECT COUNT(*) as active FROM clients WHERE status='active'").first<{ active: number }>(),
