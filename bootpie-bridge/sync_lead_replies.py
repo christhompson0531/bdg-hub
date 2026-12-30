@@ -134,6 +134,7 @@ def main():
         except Exception:
             state = {"seen_ids": []}
     seen = set(state.get("seen_ids") or [])
+    seen_msg_keys = set(state.get("seen_msg_keys") or [])
 
     candidates = []
     for box in ("sales", "info"):
@@ -155,6 +156,7 @@ def main():
     candidates.sort(key=lambda x: x[0])
     batch = []
     newly_seen = []
+    newly_msg_keys = []
 
     for mtime, box, d, fname, base_id in candidates[-60:]:
         content_res = uapi("Fileman", "get_file_content", {"dir": d, "file": fname})
@@ -180,12 +182,32 @@ def main():
         except Exception:
             pass
 
+        # Cross-mailbox dedup (same message mirrored in sales@ and info@)
+        msg_id = (msg.get("Message-ID") or "").strip().lower()
+        msg_key = f"mid:{msg_id}" if msg_id else f"sig:{addr}|{subj[:80].lower()}|{dt_str[:13]}"
+        if msg_key in seen_msg_keys or msg_key in newly_msg_keys:
+            continue
+        newly_msg_keys.append(msg_key)
+
+        # Standard RFC auto-reply / OOO header detection
+        auto_submitted = (msg.get("Auto-Submitted") or "").strip().lower()
+        precedence = (msg.get("Precedence") or "").strip().lower()
+        x_autoreply = (msg.get("X-Autoreply") or "").strip().lower()
+        x_auto_resp = (msg.get("X-Auto-Response-Suppress") or "").strip().lower()
+        is_auto_hdr = (
+            (auto_submitted and auto_submitted != "no")
+            or precedence in ("auto_reply", "junk", "bulk")
+            or x_autoreply in ("yes", "true", "1")
+            or ("all" in x_auto_resp or "oof" in x_auto_resp or "autoreply" in x_auto_resp)
+        )
+
         batch.append(
             {
                 "from_email": addr,
                 "subject": subj[:240],
                 "body_text": body_txt,
                 "received_at": dt_str,
+                "auto_reply": is_auto_hdr,
             }
         )
 
@@ -211,9 +233,11 @@ def main():
                 }
             )
 
-    if newly_seen:
+    if newly_seen or newly_msg_keys:
         merged = list(state.get("seen_ids") or []) + newly_seen
         state["seen_ids"] = merged[-1500:]
+        merged_mk = list(state.get("seen_msg_keys") or []) + newly_msg_keys
+        state["seen_msg_keys"] = merged_mk[-1500:]
         os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
         with open(STATE_PATH, "w", encoding="utf-8") as f:
             json.dump(state, f)

@@ -5768,7 +5768,7 @@ function detectAutoReply(subject: string, text: string): { isAuto: boolean; reas
   if (/^(automatic\s+reply|auto[\s-]*reply|auto[\s-]*response|autoreply|out\s+of\s+(?:the\s+)?office|ooo\b|vacation\s+(?:reply|response|auto)|away\s+from\s+(?:the\s+)?office|delivery\s+status\s+notification|undeliverable|returned\s+mail|mail\s+delivery\s+(?:failed|subsystem)|postmaster)/i.test(s)) {
     return { isAuto: true, reason: 'auto_reply_subject' };
   }
-  if (/\b(this\s+is\s+an\s+automated\s+(?:reply|response|message|email)|auto[\s-]*generated\s+(?:reply|response|message)|please\s+do\s+not\s+reply\s+to\s+this\s+(?:email|message)|out\s+of\s+(?:the\s+)?office|away\s+from\s+(?:the\s+)?office|currently\s+out\s+of\s+(?:the\s+)?office|on\s+vacation\s+until|office\s+(?:is|will\s+be)\s+closed|closed\s+for\s+(?:the\s+)?holidays?|closed\s+(?:till|until)\s+(?:the\s+)?(?:first|1st|jan|monday|tuesday|next|\d)|will\s+be\s+closed\s+(?:till|until|through|from)|reopen(?:s|ing)?\s+(?:on\s+)?(?:jan|monday|tuesday|\d)|limited\s+access\s+to\s+email|thank\s+you\s+for\s+(?:emailing|contacting).{0,80}(?:will\s+be\s+closed|out\s+of\s+(?:the\s+)?office|on\s+vacation))\b/i.test(t)) {
+  if (/\b(this\s+is\s+an\s+automated\s+(?:reply|response|message|email)|auto[\s-]*generated\s+(?:reply|response|message)|please\s+do\s+not\s+reply\s+to\s+this\s+(?:email|message)|out\s+of\s+(?:the\s+)?office|away\s+from\s+(?:the\s+)?office|currently\s+out\s+of\s+(?:the\s+)?office|on\s+vacation\s+until|office\s+(?:is|will\s+be)\s+closed|closed\s+for\s+(?:the\s+)?holidays?|closed\s+(?:till|until)\s+(?:the\s+)?(?:first|1st|jan|monday|tuesday|next|\d)|will\s+be\s+closed\s+(?:till|until|through|from)|will\s+return\s+(?:on\s+)?(?:jan|monday|tuesday|\d)|back\s+in\s+(?:the\s+)?office|reopen(?:s|ing)?\s+(?:on\s+)?(?:jan|monday|tuesday|\d)|limited\s+access\s+to\s+email|thank\s+you\s+for\s+(?:emailing|contacting).{0,80}(?:will\s+be\s+closed|out\s+of\s+(?:the\s+)?office|on\s+vacation)|happy\s+holidays.{0,120}(?:closed|reopen|return|office))\b/i.test(t)) {
     return { isAuto: true, reason: 'auto_reply_ooo_body' };
   }
   if (/\b(no\s+longer\s+(?:with|at|employed\s+by)|my\s+last\s+day\s+(?:with|at|was|is)|transitioning\s+into\s+a\s+new\s+journey\s+outside|please\s+update\s+your\s+contact\s+to\s+the\s+appropriate\s+person|no\s+longer\s+works?\s+(?:here|at|with)|this\s+(?:email\s+)?(?:address|box|inbox|account)\s+is\s+(?:no\s+longer\s+monitored|inactive|unmonitored))\b/i.test(t)) {
@@ -5838,17 +5838,17 @@ app.post('/api/webhooks/lead-reply', async (c) => {
     // Match by exact contact_email first, then by non-freemail root_domain on a sent lead
     const freemailDomains = new Set(['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'icloud.com', 'aol.com', 'sbcglobal.net', 'comcast.net']);
     let lead = await c.env.DB.prepare(
-      'SELECT id, company_name, root_domain, contact_email, status, issues_json FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY sent_at DESC, id DESC LIMIT 1'
+      'SELECT id, company_name, root_domain, contact_email, status, issues_json, ai_reply_status, replied_at FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY sent_at DESC, id DESC LIMIT 1'
     )
       .bind(fromEmail)
-      .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; issues_json: string }>();
+      .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; issues_json: string; ai_reply_status?: string; replied_at?: string | null }>();
 
     if (!lead && emailDomain && !freemailDomains.has(emailDomain)) {
       lead = await c.env.DB.prepare(
-        'SELECT id, company_name, root_domain, contact_email, status, issues_json FROM leads WHERE LOWER(TRIM(root_domain)) = ? AND sent_at IS NOT NULL ORDER BY sent_at DESC, id DESC LIMIT 1'
+        'SELECT id, company_name, root_domain, contact_email, status, issues_json, ai_reply_status, replied_at FROM leads WHERE LOWER(TRIM(root_domain)) = ? AND sent_at IS NOT NULL ORDER BY sent_at DESC, id DESC LIMIT 1'
       )
         .bind(emailDomain)
-        .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; issues_json: string }>();
+        .first<{ id: number; company_name: string; root_domain: string; contact_email: string; status: string; issues_json: string; ai_reply_status?: string; replied_at?: string | null }>();
     }
 
     if (!lead) {
@@ -6007,18 +6007,38 @@ app.post('/api/webhooks/lead-reply', async (c) => {
       )
         .bind(taggedLeadSnippet.slice(0, 180), lead.id)
         .run();
-      await sendLeadReplyAlertEmail(c.env, c.req.url, {
-        leadId: lead.id,
-        companyName: String(lead.company_name || ''),
-        rootDomain: lead.root_domain,
-        issuesJson: String(lead.issues_json || '[]'),
-        fromEmail,
-        subject: subj,
-        replyText: text || rawText,
-        receivedAt: ts,
-      }).catch((err) => {
-        console.error(JSON.stringify({ event: 'lead_reply_alert_error', error: String(err), leadId: lead.id }));
-      });
+      // Skip forwarding duplicate or already-settled replies (e.g. same reply mirrored across sales@ and info@,
+      // or a reply already triaged/responded to earlier in the day).
+      const priorAiStatus = String(lead.ai_reply_status || '').toLowerCase();
+      const priorRepliedAt = String(lead.replied_at || '');
+      const alreadyTriagedOrSettled = priorAiStatus === 'ready' || priorAiStatus === 'sent' || (Boolean(priorRepliedAt) && priorRepliedAt >= ts);
+      const laterOutboundRow = await c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM lead_outreach_attempts WHERE lead_id = ? AND direction = 'outbound' AND is_test_mode = 0 AND sent_at >= ?`
+      ).bind(lead.id, ts).first<{ cnt: number }>();
+      const alreadyAnswered = Number(laterOutboundRow?.cnt || 0) > 0;
+
+      if (alreadyTriagedOrSettled || alreadyAnswered) {
+        console.log(JSON.stringify({
+          event: 'lead_reply_alert_suppressed_duplicate_or_settled',
+          leadId: lead.id,
+          rootDomain: lead.root_domain,
+          priorAiStatus,
+          alreadyAnswered,
+        }));
+      } else {
+        await sendLeadReplyAlertEmail(c.env, c.req.url, {
+          leadId: lead.id,
+          companyName: String(lead.company_name || ''),
+          rootDomain: lead.root_domain,
+          issuesJson: String(lead.issues_json || '[]'),
+          fromEmail,
+          subject: subj,
+          replyText: text || rawText,
+          receivedAt: ts,
+        }).catch((err) => {
+          console.error(JSON.stringify({ event: 'lead_reply_alert_error', error: String(err), leadId: lead.id }));
+        });
+      }
       replied++;
     }
   }
