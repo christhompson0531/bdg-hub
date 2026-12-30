@@ -6815,8 +6815,8 @@ function openNewLeadModal() {
 }
 
 function filterHotOpens() {
-  const sel = document.getElementById('leads-brevo-filter');
-  const stSel = document.getElementById('leads-status-filter');
+  const sel = document.getElementById('lead-brevo-filter');
+  const stSel = document.getElementById('lead-status-filter');
   if (stSel) stSel.value = 'all';
   if (sel) sel.value = sel.value === 'hot_opens' ? 'all' : 'hot_opens';
   loadLeads();
