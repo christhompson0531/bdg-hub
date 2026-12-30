@@ -102,25 +102,38 @@ def main():
     rebalance_note = "hold (gathering baseline signal)"
     signal_camps = [c for c in active if int(c.get("sent") or 0) >= 20]
     if len(signal_camps) >= 2 and total_queue_ready > 0:
-        floor = 10
-        alloc = {}
-        remaining = max(0, budget - floor * len(active))
+        # Only allocate budget to campaigns that actually have email-ready leads waiting (never starve total daily send!)
+        funded = [c for c in active if int(c.get("queue_ready") or 0) > 0]
+        floor = 10 if len(funded) > 1 else 0
+        alloc = {c["slug"]: 0 for c in active}
+        remaining = max(0, budget - floor * len(funded))
         weights = {}
-        for c in active:
+        for c in funded:
             slug = c["slug"]
             alloc[slug] = floor
             q = int(c.get("queue_ready") or 0)
             score = max(1.0, float(c.get("conversion_score") or 0) + 15.0)
-            weights[slug] = score * (1.0 if q >= 15 else (0.35 if q > 0 else 0.05))
+            weights[slug] = score * (1.0 if q >= 25 else 0.4)
         w_sum = sum(weights.values()) or 1.0
-        for c in active:
+        for c in funded:
             slug = c["slug"]
             share = int(round(remaining * (weights[slug] / w_sum)))
-            alloc[slug] = min(120, alloc[slug] + share)
+            alloc[slug] = min(int(c.get("queue_ready") or 0), alloc[slug] + share)
         diff = budget - sum(alloc.values())
-        if diff != 0 and active:
-            top_slug = max(active, key=lambda x: (int(x.get("queue_ready") or 0) > 20, float(x.get("conversion_score") or 0)))["slug"]
-            alloc[top_slug] = max(floor, alloc[top_slug] + diff)
+        if diff != 0 and funded:
+            for c in sorted(funded, key=lambda x: -(int(x.get("queue_ready") or 0) - alloc[x["slug"]])):
+                slug = c["slug"]
+                room = int(c.get("queue_ready") or 0) - alloc[slug]
+                if diff > 0 and room > 0:
+                    add = min(diff, room)
+                    alloc[slug] += add
+                    diff -= add
+                elif diff < 0 and alloc[slug] > floor:
+                    sub = min(-diff, alloc[slug] - floor)
+                    alloc[slug] -= sub
+                    diff += sub
+                if diff == 0:
+                    break
 
         changed = any(int(c.get("daily_cap") or 0) != alloc.get(c["slug"]) for c in active)
         if changed:
