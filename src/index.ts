@@ -5768,7 +5768,7 @@ function detectAutoReply(subject: string, text: string): { isAuto: boolean; reas
   if (/^(automatic\s+reply|auto[\s-]*reply|auto[\s-]*response|autoreply|out\s+of\s+(?:the\s+)?office|ooo\b|vacation\s+(?:reply|response|auto)|away\s+from\s+(?:the\s+)?office|delivery\s+status\s+notification|undeliverable|returned\s+mail|mail\s+delivery\s+(?:failed|subsystem)|postmaster)/i.test(s)) {
     return { isAuto: true, reason: 'auto_reply_subject' };
   }
-  if (/\b(this\s+is\s+an\s+automated\s+(?:reply|response|message|email)|auto[\s-]*generated\s+(?:reply|response|message)|please\s+do\s+not\s+reply\s+to\s+this\s+(?:email|message)|out\s+of\s+(?:the\s+)?office|away\s+from\s+(?:the\s+)?office|currently\s+out\s+of\s+(?:the\s+)?office|on\s+vacation\s+until|office\s+(?:is|will\s+be)\s+closed|closed\s+for\s+(?:the\s+)?holidays?|limited\s+access\s+to\s+email|thank\s+you\s+for\s+(?:emailing|contacting).{0,80}(?:will\s+be\s+closed|out\s+of\s+(?:the\s+)?office|on\s+vacation))\b/i.test(t)) {
+  if (/\b(this\s+is\s+an\s+automated\s+(?:reply|response|message|email)|auto[\s-]*generated\s+(?:reply|response|message)|please\s+do\s+not\s+reply\s+to\s+this\s+(?:email|message)|out\s+of\s+(?:the\s+)?office|away\s+from\s+(?:the\s+)?office|currently\s+out\s+of\s+(?:the\s+)?office|on\s+vacation\s+until|office\s+(?:is|will\s+be)\s+closed|closed\s+for\s+(?:the\s+)?holidays?|closed\s+(?:till|until)\s+(?:the\s+)?(?:first|1st|jan|monday|tuesday|next|\d)|will\s+be\s+closed\s+(?:till|until|through|from)|reopen(?:s|ing)?\s+(?:on\s+)?(?:jan|monday|tuesday|\d)|limited\s+access\s+to\s+email|thank\s+you\s+for\s+(?:emailing|contacting).{0,80}(?:will\s+be\s+closed|out\s+of\s+(?:the\s+)?office|on\s+vacation))\b/i.test(t)) {
     return { isAuto: true, reason: 'auto_reply_ooo_body' };
   }
   if (/\b(no\s+longer\s+(?:with|at|employed\s+by)|my\s+last\s+day\s+(?:with|at|was|is)|transitioning\s+into\s+a\s+new\s+journey\s+outside|please\s+update\s+your\s+contact\s+to\s+the\s+appropriate\s+person|no\s+longer\s+works?\s+(?:here|at|with)|this\s+(?:email\s+)?(?:address|box|inbox|account)\s+is\s+(?:no\s+longer\s+monitored|inactive|unmonitored))\b/i.test(t)) {
@@ -5969,14 +5969,14 @@ app.post('/api/webhooks/lead-reply', async (c) => {
         `UPDATE leads SET
           status = CASE WHEN status IN ('won', 'do_not_contact') THEN status ELSE 'replied' END,
           replied_at = COALESCE(replied_at, ?),
-          reply_snippet = CASE WHEN ? != '' THEN ? ELSE reply_snippet END,
-          ai_reply_subject = CASE WHEN ? != '' THEN ? ELSE ai_reply_subject END,
-          ai_reply_draft = CASE WHEN ? != '' THEN ? ELSE ai_reply_draft END,
-          ai_reply_sentiment = ?,
-          ai_reply_confidence = ?,
-          ai_reply_status = CASE WHEN ? != '' THEN 'ready' ELSE ai_reply_status END,
-          draft_subject = CASE WHEN ? != '' THEN ? ELSE draft_subject END,
-          draft_body = CASE WHEN ? != '' THEN ? ELSE draft_body END,
+          reply_snippet = CASE WHEN COALESCE(reply_snippet, '') = '' AND ? != '' THEN ? ELSE reply_snippet END,
+          ai_reply_subject = CASE WHEN COALESCE(ai_reply_status, '') NOT IN ('ready', 'sent') AND ? != '' THEN ? ELSE ai_reply_subject END,
+          ai_reply_draft = CASE WHEN COALESCE(ai_reply_status, '') NOT IN ('ready', 'sent') AND ? != '' THEN ? ELSE ai_reply_draft END,
+          ai_reply_sentiment = CASE WHEN COALESCE(ai_reply_status, '') NOT IN ('ready', 'sent') THEN ? ELSE ai_reply_sentiment END,
+          ai_reply_confidence = CASE WHEN COALESCE(ai_reply_status, '') NOT IN ('ready', 'sent') THEN ? ELSE ai_reply_confidence END,
+          ai_reply_status = CASE WHEN COALESCE(ai_reply_status, '') NOT IN ('ready', 'sent') AND ? != '' THEN 'ready' ELSE ai_reply_status END,
+          draft_subject = CASE WHEN COALESCE(ai_reply_status, '') NOT IN ('ready', 'sent') AND ? != '' THEN ? ELSE draft_subject END,
+          draft_body = CASE WHEN COALESCE(ai_reply_status, '') NOT IN ('ready', 'sent') AND ? != '' THEN ? ELSE draft_body END,
           updated_at = datetime('now')
          WHERE id = ?`
       )

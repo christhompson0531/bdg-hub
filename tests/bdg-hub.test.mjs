@@ -101,6 +101,10 @@ test('detectAutoReply catches ticket auto-acks and OOO without blocking human re
     true
   );
   assert.equal(
+    detectAutoReply('Re: Quick note on precisiontoolandmachine.com', 'PTM will be closed till the first of the year 2027. Merry Christmas & Happy New year to you and your family').isAuto,
+    true
+  );
+  assert.equal(
     detectAutoReply(
       'Re: Quick note on rdcpa.com',
       'Hi Chris, thanks for flagging that SSL error! Can you send over a quick quote to fix it this week?'
