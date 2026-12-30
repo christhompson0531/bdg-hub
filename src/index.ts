@@ -4229,6 +4229,40 @@ app.post('/api/marketing/client-reports/:id/send', async (c) => {
   return c.json({ ok: true, id, sent_to: toEmail, message_id: rj.messageId || '' });
 });
 
+// === Finance ACH / Check / Overdue Invoice Reconciliation Status API (fin_bank_ach_sync) ===
+app.get('/api/finance/reconcile-status', async (c) => {
+  const [openRes, autoPaidRow, unbilledRow] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT i.id, i.invoice_no, i.client_id, c.name AS client_name, i.payable_amount, i.status, i.invoice_date, i.due_date, i.paid_at,
+              CASE WHEN i.due_date IS NOT NULL AND i.due_date != '' AND i.due_date < date('now') THEN 1 ELSE 0 END AS is_overdue
+       FROM invoices i
+       LEFT JOIN clients c ON c.id = i.client_id
+       WHERE i.is_deleted = 0 AND i.status IN ('unpaid', 'closed', 'invoiced')
+       ORDER BY is_overdue DESC, i.due_date ASC, i.id ASC`
+    ).all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      "SELECT COUNT(*) AS cnt, ROUND(COALESCE(SUM(amount), 0), 2) AS total FROM transactions WHERE type = 'revenue' AND category = 'client_payment' AND tx_date >= date('now', '-30 days')"
+    ).first<{ cnt: number; total: number }>(),
+    c.env.DB.prepare(
+      "SELECT COUNT(*) AS cnt, ROUND(COALESCE(SUM(amount), 0), 2) AS total FROM transactions WHERE is_billable = 1 AND billed_invoice_id IS NULL"
+    ).first<{ cnt: number; total: number }>(),
+  ]);
+  const open = openRes.results || [];
+  const overdue = open.filter((r) => Number(r.is_overdue || 0) === 1);
+  return c.json({
+    ok: true,
+    open_count: open.length,
+    open_total: Number(open.reduce((s, r) => s + Number(r.payable_amount || 0), 0).toFixed(2)),
+    overdue_count: overdue.length,
+    overdue_invoices: overdue,
+    open_invoices: open,
+    paid_last_30d_count: Number(autoPaidRow?.cnt || 0),
+    paid_last_30d_total: Number(autoPaidRow?.total || 0),
+    unbilled_passthrough_count: Number(unbilledRow?.cnt || 0),
+    unbilled_passthrough_total: Number(unbilledRow?.total || 0),
+  });
+});
+
 // === AI Spam Call & Voicemail Screening Webhook (inbox_turnstile_phone) ===
 app.post('/api/webhooks/call-screen', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
