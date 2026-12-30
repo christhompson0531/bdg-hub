@@ -7143,7 +7143,7 @@ async function runAutoSendBatch(
     };
   }
 
-  const maxBatch = Math.max(1, Math.min(5, totalRemaining, Math.round(Number(opts.maxToSend ?? 3))));
+  const maxBatch = Math.max(1, Math.min(10, totalRemaining, Math.round(Number(opts.maxToSend ?? 5))));
   const statusClause = cs.outreach_require_approval ? `status = 'approved'` : `status IN ('approved', 'qualified')`;
   const selectReadySql = `SELECT * FROM leads
      WHERE campaign = ?
@@ -8527,14 +8527,14 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
   }
   if (key === 'cf-outreach-send') {
     return runTrackedAutomation(env, key, triggerType, async () => {
-      const r = await runAutoSendBatch(env, { maxToSend: 5 });
+      const r = await runAutoSendBatch(env, { maxToSend: 10 });
       const msg = r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${r.sentNow} (${r.campaign}: ${r.sentTodayAfter}/${r.dailyCap} today)`;
       return { summary: msg, details: r as unknown as Record<string, unknown> };
     });
   }
   if (key === 'cf-spam-send') {
     return runTrackedAutomation(env, key, triggerType, async () => {
-      const r = await runSpamBuyerAutoSendBatch(env, { maxToSend: 2 });
+      const r = await runSpamBuyerAutoSendBatch(env, { maxToSend: 4 });
       const msg = r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${r.sentNow} spam-buyer offers (${r.sentTodayAfter}/${r.dailyCap} today)`;
       return { summary: msg, details: r as unknown as Record<string, unknown> };
     });
@@ -11020,7 +11020,7 @@ async function runSpamBuyerAutoSendBatch(
     return { skipped: true, reason: 'daily_cap_reached', dailyCap, sentTodayBefore, sentNow: 0, sentTodayAfter: sentTodayBefore, sentBuyers: [], errors: [] };
   }
 
-  const limit = Math.max(1, Math.min(3, remaining, Math.round(Number(opts.maxToSend ?? 1))));
+  const limit = Math.max(1, Math.min(5, remaining, Math.round(Number(opts.maxToSend ?? 2))));
   const { results } = await env.DB.prepare(
     `SELECT * FROM spam_prospects
      WHERE status = 'qualified_buyer'
