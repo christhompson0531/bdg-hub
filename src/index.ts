@@ -4229,6 +4229,76 @@ app.post('/api/marketing/client-reports/:id/send', async (c) => {
   return c.json({ ok: true, id, sent_to: toEmail, message_id: rj.messageId || '' });
 });
 
+// === AI Spam Call & Voicemail Screening Webhook (inbox_turnstile_phone) ===
+app.post('/api/webhooks/call-screen', async (c) => {
+  if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
+  const b = await c.req.json<{
+    from_number?: string;
+    caller_name?: string;
+    transcript?: string;
+    source?: string;
+  }>().catch(() => ({} as Record<string, unknown>));
+
+  const fromNum = String(b.from_number || '').trim();
+  const callerName = String(b.caller_name || '').trim();
+  const transcript = String(b.transcript || '').trim().slice(0, 1200);
+  if (!fromNum && !transcript) return c.json({ error: 'from_number or transcript is required' }, 400);
+
+  let category = 'real_lead';
+  let allow = true;
+  let confidence = 65;
+  let summary = transcript.slice(0, 140) || `Inbound call from ${fromNum}`;
+
+  const spamRx = /\b(google\s+business\s+listing|verify\s+your\s+google|auto\s+warranty|student\s+loan|merchant\s+services|credit\s+card\s+processing|seo\s+ranking|press\s+1|press\s+2|final\s+notice|tax\s+relief|irs\s+lawsuit|medicare\s+benefits)\b/i;
+  if (spamRx.test(transcript)) {
+    category = 'robocall_spam';
+    allow = false;
+    confidence = 95;
+    summary = 'Blocked known robocall / spam pitch pattern';
+  } else if (c.env.AI && transcript.length >= 15) {
+    try {
+      const raw = (await c.env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
+        messages: [
+          { role: 'system', content: 'Return strictly valid JSON with keys: category (real_lead|existing_client|robocall_spam|sales_pitch), allow (boolean), confidence (0-100), summary (max 120 chars). No markdown.' },
+          { role: 'user', content: `Classify this inbound voicemail/call for Bootstrap Digital Group (Silicon Valley web engineering agency).\nFrom: ${fromNum} (${callerName})\nTranscript: ${transcript}` },
+        ],
+        max_tokens: 180,
+        temperature: 0.1,
+      })) as { response?: string };
+      const m = String(raw?.response || '').match(/\{[\s\S]*\}/);
+      if (m) {
+        const p = JSON.parse(m[0]) as { category?: string; allow?: boolean; confidence?: number; summary?: string };
+        if (p.category) category = String(p.category);
+        if (typeof p.allow === 'boolean') allow = p.allow;
+        if (Number.isFinite(Number(p.confidence))) confidence = Math.max(0, Math.min(100, Math.round(Number(p.confidence))));
+        if (p.summary) summary = String(p.summary).slice(0, 140);
+      }
+    } catch {
+      // keep safe default (allow = true) so real leads are never blocked
+    }
+  }
+
+  if (allow && c.env.SLACK_WEBHOOK_URL?.trim()) {
+    await fetch(c.env.SLACK_WEBHOOK_URL.trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: `📞 *Verified Inbound Call (${category})* from \`${fromNum || 'Unknown'}\`${callerName ? ` (${callerName})` : ''} · conf ${confidence}%\n> ${summary}`,
+      }),
+    }).catch(() => {});
+  }
+
+  await logAudit(c.env.DB, c.req.raw, c.env, {
+    actor: 'system',
+    role: 'system',
+    action: allow ? 'call_screen.allow' : 'call_screen.block',
+    target: fromNum || 'unknown',
+    details: `${category} (${confidence}%): ${summary}`,
+  });
+
+  return c.json({ ok: true, allow, category, confidence, summary });
+});
+
 // === Bank Deposit Auto-Reconciliation Webhook (NEED 10) ===
 app.post('/api/webhooks/payment', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
