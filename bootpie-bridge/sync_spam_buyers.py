@@ -334,7 +334,13 @@ def main():
         if _dir not in sys.path:
             sys.path.insert(0, _dir)
         import hub_telemetry
-        hub_telemetry.report_run("pi-spam-buyers-sync", "success", int((time.monotonic() - _t0) * 1000), json.dumps(_sum)[:180], runtime="bootpie_cron", category="leads")
+        _human = (
+            f"Scanned {_sum['scanned_maildir']} emails · {_sum['candidate_pitches']} pitches "
+            f"({_sum['inserted']} new, {_sum['updated']} updated) · "
+            f"WP inquiries: {_sum['wp_inquiries_inserted']} new/{_sum['wp_inquiries_updated']} upd · "
+            f"Matured released: {_sum['matured_released']}"
+        )
+        hub_telemetry.report_run("pi-spam-buyers-sync", "success", int((time.monotonic() - _t0) * 1000), _human[:180], runtime="bootpie_cron", category="leads")
     except Exception as _te:
         import sys
         print(f"[WARN] telemetry report failed: {_te}", file=sys.stderr)
