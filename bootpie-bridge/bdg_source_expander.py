@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """
-BDG Source & Query Expansion Bot (0 Brave, 0 AI, Pi-3 friendly / Pi-5 ready).
-Runs 3x/day via cron (09:45, 15:45, 21:45 PT):
+BDG Source & Query Expansion Bot (Hourly, dynamic Brave allocator, Pi-3 friendly / Pi-5 ready).
+Runs 1x/hour via cron (45 * * * *):
   1. Rotates across fresh, low-saturation US industrial metros & verticals
      (OpenStreetMap Overpass) plus untapped Federal CMS NPI specialties.
   2. Tracks yield per query bucket; auto-retires any bucket returning 0 fresh
-     sites for 3 consecutive runs (30-day cooldown) so compute never stalls.
-  3. Upserts email-ready, audited leads straight into Cakeboot (bdg-us-industrial
-     or bdg-medical-dental) via POST /api/leads/upsert.
-  4. Banks live domains missing extractable emails (JS-rendered / obfuscated)
-     into /home/chris/bdg-bridge/pi5_enrich_bank.jsonl so the incoming
-     Raspberry Pi 5 (8GB + NVMe) can run Playwright enrichment on day one.
-  5. Posts concise status updates to #bdg Slack and reports telemetry to
-     Cakeboot Automation Health (pi-source-expander).
+     sites for 3 consecutive runs (30-day cooldown).
+  3. Probes homepage + /contact, /contact-us, /about HTML (0 Brave) and strips
+     stray `www.` prefixes from extracted email domains (e.g. info@www.foo.com).
+  4. Dynamic Brave Budget Allocator: reads/updates the shared .brave_quota.json
+     ledger with lead_scanner.py; when monthly surplus allows, uses a small dynamic
+     slice (up to 8/day, 3/run) to find emails on high-ACV domains missing HTML emails.
+     Automatically drops to 0 when the monthly cap is reached and wakes up on the 1st.
+  5. Upserts email-ready audited leads into Cakeboot via POST /api/leads/upsert.
+  6. Banks ALL live unqualified discoveries into pi5_enrich_bank.jsonl with clean
+     reason tags so the incoming Raspberry Pi 5 (8GB + NVMe) has a ready backlog.
+  7. Posts signal-rich updates to #bdg (on finds, retirements, or every 4th run)
+     and reports telemetry to Cakeboot Automation Health (pi-source-expander).
 """
 import argparse
+import calendar
 import datetime
 import json
 import os
@@ -30,12 +35,16 @@ from hub_telemetry import report_run
 
 HUB_ENV = "/home/chris/.config/bootstrap/bdg-hub.env"
 SLACK_ENV = "/home/chris/.config/bootstrap/slack.env"
+BRAVE_KEY_PATH = "/home/chris/.config/bootstrap/brave.key"
+BRAVE_QUOTA_PATH = "/home/chris/bdg-bridge/.brave_quota.json"
 STATE_PATH = "/home/chris/bdg-bridge/.source_expander_state.json"
 PI5_BANK_PATH = "/home/chris/bdg-bridge/pi5_enrich_bank.jsonl"
 
 CTX = ssl._create_unverified_context()
 COOLDOWN_DAYS = 30
 SATURATION_STREAK = 3
+EXPANDER_BRAVE_DAILY_MAX = 8
+EXPANDER_BRAVE_RUN_MAX = 3
 
 # Fresh, affluent/industrial secondary US metros (bbox: south,west,north,east)
 OSM_METROS = [
@@ -77,8 +86,12 @@ EXCLUDED_DOMAINS = (
     "facebook.com", "instagram.com", "yelp.com", "linkedin.com", "twitter.com", "x.com",
     "google.com", "maps.google", "bbb.org", "yellowpages.com", "manta.com", "mapquest.com",
     "amazon.com", "apple.com", "youtube.com", "tiktok.com", "pinterest.com", "wikipedia.org",
-    "indeed.com", "glassdoor.com", "ziprecruiter.com", "gov",
+    "indeed.com", "glassdoor.com", "ziprecruiter.com",
 )
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc)
 
 
 def load_env(path):
@@ -114,12 +127,74 @@ def load_state():
             return json.load(open(STATE_PATH, encoding="utf-8"))
         except Exception:
             pass
-    return {"osm_idx": 0, "npi_idx": 0, "buckets": {}, "runs": 0, "total_banked": 0, "total_upserted": 0}
+    return {"osm_idx": 0, "npi_idx": 0, "buckets": {}, "runs": 0, "total_banked": 0, "total_upserted": 0, "brave_by_day": {}}
 
 
 def save_state(st):
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump(st, f, indent=2)
+
+
+def load_brave_quota():
+    now = utc_now()
+    mk = now.strftime("%Y-%m")
+    default_cap = 990
+    if os.path.exists(BRAVE_QUOTA_PATH):
+        try:
+            q = json.load(open(BRAVE_QUOTA_PATH, encoding="utf-8"))
+            if q.get("month") == mk:
+                return q
+            default_cap = int(q.get("cap", 990) or 990)
+        except Exception:
+            pass
+    return {"month": mk, "used": 0, "cap": default_cap, "by_day": {}}
+
+
+def save_brave_quota(q):
+    with open(BRAVE_QUOTA_PATH, "w", encoding="utf-8") as f:
+        json.dump(q, f, indent=2)
+
+
+def compute_dynamic_brave_allowance(q, st):
+    """Dynamic monthly allocator shared with lead_scanner.py."""
+    now = utc_now()
+    today_key = now.strftime("%Y-%m-%d")
+    used = int(q.get("used", 0))
+    cap = int(q.get("cap", 990))
+    remaining_month = max(0, cap - used)
+    if remaining_month <= 0:
+        return 0, remaining_month, 0
+    days_in_month = calendar.monthrange(now.year, now.month)[1]
+    days_left = max(1, days_in_month - now.day + 1)
+    daily_pace = remaining_month / days_left
+    # Reserve up to 20% of daily pace for expander enrichment, capped at 8/day & 3/run
+    exp_daily_budget = min(EXPANDER_BRAVE_DAILY_MAX, max(1, int(daily_pace * 0.20)))
+    exp_used_today = int((st.get("brave_by_day") or {}).get(today_key, 0))
+    exp_remaining_today = max(0, exp_daily_budget - exp_used_today)
+    return min(EXPANDER_BRAVE_RUN_MAX, exp_remaining_today, remaining_month), remaining_month, exp_daily_budget
+
+
+def brave_email_lookup(api_key, dom):
+    """Search Brave for a business email on the target domain."""
+    if not api_key:
+        return ""
+    query = f'"@{dom}" OR ("{dom}" "contact" "email")'
+    url = f"https://api.search.brave.com/res/v1/web/search?q={urllib.parse.quote(query)}&count=5"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "X-Subscription-Token": api_key,
+            "Accept": "application/json",
+            "User-Agent": "BDG-SourceExpander/1.1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            data = json.loads(r.read().decode("utf-8", errors="replace"))
+        blob = json.dumps(data.get("web", {}).get("results", []))
+        return extract_clean_email(blob, dom)
+    except Exception:
+        return ""
 
 
 def is_bucket_cooled_down(buckets, key):
@@ -128,7 +203,10 @@ def is_bucket_cooled_down(buckets, key):
     if not cd:
         return True
     try:
-        return datetime.datetime.utcnow() >= datetime.datetime.fromisoformat(cd)
+        dt = datetime.datetime.fromisoformat(cd)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return utc_now() >= dt
     except Exception:
         return True
 
@@ -137,12 +215,12 @@ def record_bucket_result(buckets, key, fresh_count):
     info = buckets.get(key) or {"runs": 0, "zero_streak": 0, "total_fresh": 0, "cooldown_until": None}
     info["runs"] = int(info.get("runs", 0)) + 1
     info["total_fresh"] = int(info.get("total_fresh", 0)) + fresh_count
-    info["last_run"] = datetime.datetime.utcnow().isoformat(timespec="seconds")
+    info["last_run"] = utc_now().isoformat(timespec="seconds")
     newly_saturated = False
     if fresh_count == 0:
         info["zero_streak"] = int(info.get("zero_streak", 0)) + 1
         if info["zero_streak"] >= SATURATION_STREAK:
-            info["cooldown_until"] = (datetime.datetime.utcnow() + datetime.timedelta(days=COOLDOWN_DAYS)).isoformat(timespec="seconds")
+            info["cooldown_until"] = (utc_now() + datetime.timedelta(days=COOLDOWN_DAYS)).isoformat(timespec="seconds")
             newly_saturated = True
     else:
         info["zero_streak"] = 0
@@ -171,7 +249,7 @@ def load_existing_bank_domains():
 def fetch_known_hub_domains(hub_url, token):
     req = urllib.request.Request(
         f"{hub_url}/api/leads/domains",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json", "User-Agent": "BDG-SourceExpander/1.0"},
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json", "User-Agent": "BDG-SourceExpander/1.1"},
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
@@ -194,7 +272,7 @@ def root_domain_from_url(url):
         host = urllib.parse.urlparse(u).netloc.lower().split(":")[0]
         if host.startswith("www."):
             host = host[4:]
-        if "." not in host or any(bad in host for bad in EXCLUDED_DOMAINS) or host.endswith(".org"):
+        if "." not in host or any(bad in host for bad in EXCLUDED_DOMAINS) or host.endswith((".org", ".gov", ".edu")):
             return ""
         return host
     except Exception:
@@ -206,27 +284,66 @@ def slugify_org(name):
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
+def normalize_email(raw):
+    e = (raw or "").strip().lower().strip(".,;:'\"()<>")
+    e = re.sub(r"@www\.", "@", e)
+    if not re.match(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$", e):
+        return ""
+    if any(b in e for b in ("example.com", "sentry", "wixpress", "wordpress", "squarespace", "domain.com", ".png", ".jpg", ".webp", ".svg")):
+        return ""
+    return e
+
+
+def extract_clean_email(html, dom):
+    # 1. Exact domain match (allowing optional www. which we strip)
+    m_dom = re.findall(r"[a-zA-Z0-9._%+-]+@(?:www\.)?" + re.escape(dom), html, re.I)
+    for raw in m_dom:
+        e = normalize_email(raw)
+        if e:
+            return e
+    # 2. Mailto links anywhere on page
+    mt = re.findall(r'mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})', html, re.I)
+    for raw in mt:
+        e = normalize_email(raw)
+        if e:
+            return e
+    return ""
+
+
+def fetch_html(url, timeout=5):
+    try:
+        t0 = time.time()
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; BDG-Audit/2.0)"})
+        with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
+            body = r.read(65536).decode("utf-8", errors="ignore")
+            ms = int((time.time() - t0) * 1000)
+            if r.status < 400 and len(body) > 250:
+                return {"url": r.geturl(), "html": body, "ttfb_ms": ms, "https_ok": r.geturl().startswith("https://")}
+    except Exception:
+        return None
+    return None
+
+
 def probe_domain(dom):
     for scheme in ("https", "http"):
-        try:
-            t0 = time.time()
-            req = urllib.request.Request(
-                f"{scheme}://{dom}",
-                headers={"User-Agent": "Mozilla/5.0 (compatible; BDG-Audit/2.0)"},
-            )
-            with urllib.request.urlopen(req, timeout=6, context=CTX) as r:
-                body = r.read(65536).decode("utf-8", errors="ignore")
-                ms = int((time.time() - t0) * 1000)
-                if r.status < 400 and len(body) > 350:
-                    return {
-                        "url": r.geturl(),
-                        "html": body,
-                        "ttfb_ms": ms,
-                        "https_ok": r.geturl().startswith("https://"),
-                    }
-        except Exception:
-            continue
+        res = fetch_html(f"{scheme}://{dom}", timeout=6)
+        if res:
+            return res
     return None
+
+
+def probe_contact_pages(base_url, dom):
+    """Lightweight /contact, /contact-us, /about HTML email probe (0 Brave)."""
+    parsed = urllib.parse.urlparse(base_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    for path in ("/contact", "/contact-us", "/about"):
+        res = fetch_html(origin + path, timeout=5)
+        if not res:
+            continue
+        em = extract_clean_email(res["html"], dom)
+        if em:
+            return em, path
+    return "", ""
 
 
 def analyze_probe(dom, p):
@@ -242,18 +359,16 @@ def analyze_probe(dom, p):
     yr_m = re.search(r"(?:©|&copy;|copyright)\s*(20[01]\d|202[0-3])\b", html, re.I)
     if yr_m:
         issues.append({"code": "stale-copyright", "detail": f"Stale copyright year ({yr_m.group(1)})"})
-    # Extract contact email matching domain
-    emails = re.findall(r"[a-zA-Z0-9._%+-]+@" + re.escape(dom), html, re.I)
-    email = emails[0].lower() if emails else ""
-    if not email:
-        # fallback: mailto anywhere on page
-        mt = re.findall(r'mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})', html, re.I)
-        for m in mt:
-            ml = m.lower()
-            if not any(b in ml for b in ("example.com", "sentry", "wixpress", "wordpress")):
-                email = ml
-                break
+    email = extract_clean_email(html, dom)
     return issues, email
+
+
+def bank_reason(email, issues):
+    if not email and not issues:
+        return "no_email_and_needs_audit"
+    if not email:
+        return "no_email"
+    return "needs_deep_audit"
 
 
 def query_overpass(bbox, tag_filter):
@@ -261,7 +376,7 @@ def query_overpass(bbox, tag_filter):
     data = urllib.parse.urlencode({"data": q}).encode("utf-8")
     for ep in OVERPASS_URLS:
         try:
-            req = urllib.request.Request(ep, data=data, headers={"User-Agent": "BDG-SourceExpander/1.0"}, method="POST")
+            req = urllib.request.Request(ep, data=data, headers={"User-Agent": "BDG-SourceExpander/1.1"}, method="POST")
             with urllib.request.urlopen(req, timeout=28) as r:
                 return (json.loads(r.read().decode("utf-8", errors="replace")).get("elements") or [])
         except Exception:
@@ -279,7 +394,7 @@ def upsert_leads(hub_url, token, leads):
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
-            "User-Agent": "BDG-SourceExpander/1.0",
+            "User-Agent": "BDG-SourceExpander/1.1",
         },
         method="POST",
     )
@@ -309,9 +424,15 @@ def main():
     hub_url = hub["BDG_HUB_URL"].rstrip("/")
     token = hub["BDG_HUB_API_TOKEN"]
     webhook = slack.get("SLACK_WEBHOOK", "")
+    brave_key = open(BRAVE_KEY_PATH, encoding="utf-8").read().strip() if os.path.isfile(BRAVE_KEY_PATH) else ""
 
     st = load_state()
     buckets = st.setdefault("buckets", {})
+    brave_q = load_brave_quota()
+    brave_allowance, brave_remaining_month, brave_daily_alloc = compute_dynamic_brave_allowance(brave_q, st)
+    brave_used_this_run = 0
+    today_key = utc_now().strftime("%Y-%m-%d")
+
     known_doms = fetch_known_hub_domains(hub_url, token)
     bank_doms = load_existing_bank_domains()
 
@@ -320,8 +441,67 @@ def main():
     upserted_leads = []
     banked_leads = []
     probed_count = 0
+    contact_hits = 0
+    brave_email_hits = 0
 
-    # === 1. Pick next non-saturated OSM industrial metro + vertical ===
+    def handle_candidate(name, dom, p, city, nstate, category, campaign, source):
+        nonlocal brave_used_this_run, contact_hits, brave_email_hits
+        issues, email = analyze_probe(dom, p)
+        email_source = "homepage" if email else ""
+        if not email:
+            em_c, cpath = probe_contact_pages(p["url"], dom)
+            if em_c:
+                email = em_c
+                email_source = f"html:{cpath}"
+                contact_hits += 1
+        if not email and brave_key and brave_used_this_run < brave_allowance:
+            em_b = brave_email_lookup(brave_key, dom)
+            brave_used_this_run += 1
+            brave_q["used"] = int(brave_q.get("used", 0)) + 1
+            brave_q.setdefault("by_day", {})[today_key] = int(brave_q.get("by_day", {}).get(today_key, 0)) + 1
+            st.setdefault("brave_by_day", {})[today_key] = int(st.get("brave_by_day", {}).get(today_key, 0)) + 1
+            if em_b:
+                email = em_b
+                email_source = "brave"
+                brave_email_hits += 1
+
+        if email and issues:
+            upserted_leads.append({
+                "company_name": name,
+                "root_domain": dom,
+                "website_url": p["url"],
+                "contact_email": email,
+                "city": city,
+                "state": nstate,
+                "country": "US",
+                "category": category,
+                "campaign": campaign,
+                "source": source,
+                "issues_json": json.dumps(issues),
+                "issue_count": len(issues),
+                "qualification_status": "qualified",
+            })
+            known_doms.add(dom)
+        else:
+            banked_leads.append({
+                "ts": utc_now().isoformat(timespec="seconds"),
+                "company_name": name,
+                "root_domain": dom,
+                "website_url": p["url"],
+                "contact_email": email,
+                "email_source": email_source,
+                "city": city,
+                "state": nstate,
+                "country": "US",
+                "category": category,
+                "campaign": campaign,
+                "source": source,
+                "issues": issues,
+                "reason": bank_reason(email, issues),
+            })
+            bank_doms.add(dom)
+
+    # === 1. Next non-saturated OSM industrial metro + vertical ===
     osm_total = len(OSM_METROS) * len(OSM_VERTICALS)
     osm_choice = None
     for off in range(osm_total):
@@ -352,47 +532,12 @@ def main():
             p = probe_domain(dom)
             if not p:
                 continue
-            issues, email = analyze_probe(dom, p)
             name = (tags.get("name") or dom).strip()[:100]
-            if email and issues:
-                upserted_leads.append({
-                    "company_name": name,
-                    "root_domain": dom,
-                    "website_url": p["url"],
-                    "contact_email": email,
-                    "city": city,
-                    "state": state,
-                    "country": "US",
-                    "category": vname,
-                    "campaign": "bdg-us-industrial",
-                    "source": "source_expander_osm",
-                    "issues_json": json.dumps(issues),
-                    "issue_count": len(issues),
-                    "qualification_status": "qualified",
-                })
-                known_doms.add(dom)
-            else:
-                # Bank for Pi 5 Playwright JS email extraction & deep audit
-                banked_leads.append({
-                    "ts": datetime.datetime.utcnow().isoformat(timespec="seconds"),
-                    "company_name": name,
-                    "root_domain": dom,
-                    "website_url": p["url"],
-                    "contact_email": email,
-                    "city": city,
-                    "state": state,
-                    "country": "US",
-                    "category": vname,
-                    "campaign": "bdg-us-industrial",
-                    "source": "source_expander_osm",
-                    "issues": issues,
-                    "reason": "no_email" if not email else "needs_deep_audit",
-                })
-                bank_doms.add(dom)
+            handle_candidate(name, dom, p, city, state, vname, "bdg-us-industrial", "source_expander_osm")
         if record_bucket_result(buckets, key, fresh):
             newly_saturated.append(key)
 
-    # === 2. Pick next non-saturated Federal CMS NPI specialty + state ===
+    # === 2. Next non-saturated Federal CMS NPI specialty + state ===
     npi_total = len(NPI_STATES) * len(NPI_TAXONOMIES)
     npi_choice = None
     for off in range(npi_total):
@@ -411,7 +556,7 @@ def main():
         url = f"https://npiregistry.cms.hhs.gov/api/?version=2.1&enumeration_type=NPI-2&taxonomy_description={urllib.parse.quote(ntax)}&state={nstate}&limit=30"
         fresh = 0
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "BDG-SourceExpander/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "BDG-SourceExpander/1.1"})
             with urllib.request.urlopen(req, timeout=15) as r:
                 items = (json.loads(r.read().decode("utf-8", errors="replace")).get("results") or [])
         except Exception:
@@ -431,43 +576,9 @@ def main():
             if not p:
                 continue
             fresh += 1
-            issues, email = analyze_probe(dom, p)
             addr = (item.get("addresses") or [{}])[0]
             city = (addr.get("city") or "").title()
-            if email and issues:
-                upserted_leads.append({
-                    "company_name": org.title()[:100],
-                    "root_domain": dom,
-                    "website_url": p["url"],
-                    "contact_email": email,
-                    "city": city,
-                    "state": nstate,
-                    "country": "US",
-                    "category": ntax.lower().replace(" ", "_"),
-                    "campaign": "bdg-medical-dental",
-                    "source": "source_expander_npi",
-                    "issues_json": json.dumps(issues),
-                    "issue_count": len(issues),
-                    "qualification_status": "qualified",
-                })
-                known_doms.add(dom)
-            else:
-                banked_leads.append({
-                    "ts": datetime.datetime.utcnow().isoformat(timespec="seconds"),
-                    "company_name": org.title()[:100],
-                    "root_domain": dom,
-                    "website_url": p["url"],
-                    "contact_email": email,
-                    "city": city,
-                    "state": nstate,
-                    "country": "US",
-                    "category": ntax.lower().replace(" ", "_"),
-                    "campaign": "bdg-medical-dental",
-                    "source": "source_expander_npi",
-                    "issues": issues,
-                    "reason": "no_email" if not email else "needs_deep_audit",
-                })
-                bank_doms.add(dom)
+            handle_candidate(org.title()[:100], dom, p, city, nstate, ntax.lower().replace(" ", "_"), "bdg-medical-dental", "source_expander_npi")
         if record_bucket_result(buckets, key, fresh):
             newly_saturated.append(key)
 
@@ -480,6 +591,8 @@ def main():
             except Exception as e:
                 print(f"upsert warning: {e}", file=sys.stderr)
         banked_n = append_to_pi5_bank(banked_leads)
+        if brave_used_this_run > 0:
+            save_brave_quota(brave_q)
         st["runs"] = int(st.get("runs", 0)) + 1
         st["total_upserted"] = int(st.get("total_upserted", 0)) + upserted_n
         st["total_banked"] = len(bank_doms)
@@ -488,11 +601,13 @@ def main():
     total_bank_now = len(bank_doms)
     saturated_total = sum(1 for v in buckets.values() if v.get("cooldown_until"))
     duration_ms = int((time.time() - t0) * 1000)
+    brave_note = f"brave={brave_used_this_run}/{brave_allowance} (rem_mo={brave_remaining_month}, alloc={brave_daily_alloc}/d)"
 
     summary = (
         f"tested={', '.join(tested_labels)} | probed={probed_count} | "
+        f"contact_hits={contact_hits} | brave_hits={brave_email_hits} | "
         f"qualified_upserted={upserted_n} | banked_pi5={banked_n} (bank_total={total_bank_now}) | "
-        f"saturated_buckets={saturated_total}"
+        f"{brave_note} | saturated={saturated_total}"
     )
     print(f"OK: {summary}")
 
@@ -502,13 +617,16 @@ def main():
         except Exception:
             pass
 
-        if not args.no_slack:
+        # Signal-rich #bdg posting: post when leads found/banked, buckets retired, or every 4th run heartbeat
+        should_post = (upserted_n > 0 or banked_n > 0 or len(newly_saturated) > 0 or (st["runs"] % 4 == 0))
+        if not args.no_slack and should_post:
             sat_note = f"\n• *Retired (30d cooldown):* {', '.join(newly_saturated)}" if newly_saturated else ""
             msg = (
                 f":compass: *Source Expander Update* (`pi-source-expander` · run #{st['runs']})\n"
-                f"• *Buckets tested:* {', '.join(tested_labels)}\n"
-                f"• *Probed:* {probed_count} live domains | *Qualified → Cakeboot:* {upserted_n} | *Banked for Pi 5:* +{banked_n} (**{total_bank_now}** total)\n"
-                f"• *Saturation tracked:* {saturated_total} bucket(s) in 30d cooldown{sat_note}"
+                f"• *Buckets:* {', '.join(tested_labels)}\n"
+                f"• *Probed:* {probed_count} | `/contact` hits: {contact_hits} | Brave email hits: {brave_email_hits}\n"
+                f"• *Qualified → Cakeboot:* {upserted_n} | *Banked for Pi 5:* +{banked_n} (**{total_bank_now}** total)\n"
+                f"• *Brave budget:* `{brave_used_this_run}/{brave_allowance}` this run (`{brave_remaining_month}` left in month · dynamic alloc `{brave_daily_alloc}/day`){sat_note}"
             )
             post_slack(webhook, msg)
 
