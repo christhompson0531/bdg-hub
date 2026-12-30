@@ -260,6 +260,17 @@ def main():
             "n8n_workflow_id": "",
             "notes": "Publishes weekly SEO-optimized engineering & SMB posts with featured images, Yoast meta/tags/schema, and live client uptime brag metrics directly to bootstrapdigitalgroup.com.",
         },
+        {
+            "process_key": "mkt_monthly_client_reports",
+            "department": "sales",
+            "name": "Monthly Client Uptime, Speed & GA4 Report Bot (Draft Queue)",
+            "tool_stack": "Bootpie Cron (bdg_monthly_client_report_bot.py) + /api/marketing/client-reports + Brevo",
+            "autonomy": "approval",
+            "status": "live",
+            "schedule": "2nd of Month 08:30 PT",
+            "n8n_workflow_id": "",
+            "notes": "Generates per-client HTML draft reports with live fleet uptime %, TTFB response speed, SSL status & GA4 tracking verification — queued in Cakeboot for 1-click send.",
+        },
 
         # === 2. FINANCE & BILLING ===
         {

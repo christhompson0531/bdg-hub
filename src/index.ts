@@ -4107,6 +4107,128 @@ app.post('/api/marketing/newsletter-editions', async (c) => {
   return c.json({ ok: true, edition_key: key, status });
 });
 
+// === Monthly Client Site Health, Speed, Uptime & GA4 Report APIs ===
+app.get('/api/marketing/client-report-targets', async (c) => {
+  const [clientsRes, sitesRes] = await Promise.all([
+    c.env.DB.prepare("SELECT id, name, billing_email, billing_cc FROM clients WHERE status = 'active' ORDER BY name ASC").all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT id, client_id, domain, uptime_status, ssl_expires_at, last_checked_at,
+              COALESCE(uptime_checks_total, 0) AS checks_total,
+              COALESCE(uptime_checks_ok, 0) AS checks_ok
+       FROM sites
+       WHERE COALESCE(is_inactive, 0) = 0 AND client_id IS NOT NULL
+       ORDER BY domain ASC`
+    ).all<Record<string, unknown>>(),
+  ]);
+  const sitesByClient = new Map<number, Array<Record<string, unknown>>>();
+  for (const s of sitesRes.results || []) {
+    const cid = Number(s.client_id);
+    if (!sitesByClient.has(cid)) sitesByClient.set(cid, []);
+    sitesByClient.get(cid)!.push(s);
+  }
+  const targets = (clientsRes.results || [])
+    .map((cl) => ({
+      id: Number(cl.id),
+      name: String(cl.name || ''),
+      billing_email: String(cl.billing_email || '').trim(),
+      billing_cc: String(cl.billing_cc || '').trim(),
+      sites: sitesByClient.get(Number(cl.id)) || [],
+    }))
+    .filter((t) => t.sites.length > 0);
+  return c.json({ ok: true, count: targets.length, targets });
+});
+
+app.get('/api/marketing/client-reports', async (c) => {
+  const month = String(c.req.query('month') || '').trim();
+  const stmt = month
+    ? c.env.DB.prepare('SELECT id, report_month, client_id, client_name, recipient_email, subject, metrics_json, status, sent_at, created_at, updated_at FROM client_monthly_reports WHERE report_month = ? ORDER BY client_name ASC').bind(month)
+    : c.env.DB.prepare('SELECT id, report_month, client_id, client_name, recipient_email, subject, metrics_json, status, sent_at, created_at, updated_at FROM client_monthly_reports ORDER BY report_month DESC, client_name ASC LIMIT 50');
+  const { results } = await stmt.all();
+  return c.json({ ok: true, count: (results || []).length, reports: results || [] });
+});
+
+app.post('/api/marketing/client-reports', async (c) => {
+  const b = await c.req.json<{
+    report_month?: string;
+    client_id?: number;
+    client_name?: string;
+    recipient_email?: string;
+    subject?: string;
+    metrics_json?: unknown;
+    html_content?: string;
+    text_content?: string;
+    status?: string;
+  }>().catch(() => ({} as Record<string, unknown>));
+  const reportMonth = String(b.report_month || new Date().toISOString().slice(0, 7)).trim();
+  const clientId = Number(b.client_id || 0);
+  if (!clientId) return c.json({ error: 'client_id is required' }, 400);
+  const metricsStr = typeof b.metrics_json === 'string' ? b.metrics_json : JSON.stringify(b.metrics_json || {});
+  const status = b.status === 'sent' ? 'sent' : 'draft';
+  await c.env.DB.prepare(
+    `INSERT INTO client_monthly_reports (report_month, client_id, client_name, recipient_email, subject, metrics_json, html_content, text_content, status, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(report_month, client_id) DO UPDATE SET
+       client_name = excluded.client_name,
+       recipient_email = COALESCE(NULLIF(excluded.recipient_email, ''), client_monthly_reports.recipient_email),
+       subject = excluded.subject,
+       metrics_json = excluded.metrics_json,
+       html_content = excluded.html_content,
+       text_content = excluded.text_content,
+       status = CASE WHEN client_monthly_reports.status = 'sent' THEN 'sent' ELSE excluded.status END,
+       updated_at = datetime('now')`
+  )
+    .bind(
+      reportMonth,
+      clientId,
+      String(b.client_name || '').trim(),
+      String(b.recipient_email || '').trim().toLowerCase(),
+      String(b.subject || '').trim(),
+      metricsStr,
+      String(b.html_content || ''),
+      String(b.text_content || ''),
+      status
+    )
+    .run();
+  return c.json({ ok: true, report_month: reportMonth, client_id: clientId, status });
+});
+
+app.post('/api/marketing/client-reports/:id/send', async (c) => {
+  const id = Number(c.req.param('id'));
+  const row = await c.env.DB.prepare('SELECT * FROM client_monthly_reports WHERE id = ? LIMIT 1')
+    .bind(id)
+    .first<Record<string, unknown>>();
+  if (!row) return c.json({ error: 'Report not found' }, 404);
+  const body = await c.req.json<{ to_email?: string }>().catch(() => ({} as { to_email?: string }));
+  const toEmail = String(body.to_email || row.recipient_email || '').trim().toLowerCase();
+  if (!toEmail || !toEmail.includes('@')) return c.json({ error: 'Valid recipient email is required' }, 400);
+  const apiKey = c.env.BREVO_API_KEY?.trim();
+  if (!apiKey) return c.json({ error: 'BREVO_API_KEY is not configured' }, 400);
+
+  const cs = await getCompanySettings(c.env.DB, c.env);
+  const fromEmail = c.env.OUTREACH_SENDER_EMAIL || c.env.SENDER_EMAIL || 'info@bootstrapdigitalgroup.com';
+  const fromName = c.env.SENDER_NAME || cs.company_name;
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: fromEmail, name: fromName },
+      replyTo: { email: fromEmail, name: fromName },
+      to: [{ email: toEmail, name: String(row.client_name || '') }],
+      subject: String(row.subject || 'Your Monthly Website Health Report — Bootstrap Digital Group'),
+      htmlContent: String(row.html_content || ''),
+      textContent: String(row.text_content || ''),
+      tags: ['bdg-monthly-client-report', String(row.report_month || '')],
+    }),
+  });
+  const rj = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+  if (!resp.ok) return c.json({ ok: false, error: rj.message || `Brevo HTTP ${resp.status}` }, 502);
+
+  await c.env.DB.prepare("UPDATE client_monthly_reports SET status = 'sent', recipient_email = ?, sent_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+    .bind(toEmail, id)
+    .run();
+  return c.json({ ok: true, id, sent_to: toEmail, message_id: rj.messageId || '' });
+});
+
 // === Bank Deposit Auto-Reconciliation Webhook (NEED 10) ===
 app.post('/api/webhooks/payment', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
