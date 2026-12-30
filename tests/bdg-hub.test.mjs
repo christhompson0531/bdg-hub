@@ -125,3 +125,50 @@ test('Lead Monetization rotating sample 5-pack enforces role_desk only guardrail
   assert.ok(fnMatch, 'pullRotatingSample5Pack not found in src/index.ts');
   assert.ok(fnMatch[0].includes("email_kind = 'role_desk'"), 'pullRotatingSample5Pack must restrict to role_desk emails only');
 });
+
+test('unwrapSrsEmail decodes SRS0/SRS1 envelope senders to real prospect emails', () => {
+  const fnMatch = indexSrc.match(/function unwrapSrsEmail\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'unwrapSrsEmail function not found in src/index.ts');
+  const jsFn = fnMatch[0].replace(/^function unwrapSrsEmail[^\n]*\{/, 'function unwrapSrsEmail(raw) {');
+  const unwrapSrsEmail = new Function(`${jsFn}; return unwrapSrsEmail;`)();
+
+  assert.equal(unwrapSrsEmail('SRS0=395b=KQ=commercialref.com=jason@bootstrapdigitalgroup.com'), 'jason@commercialref.com');
+  assert.equal(unwrapSrsEmail('owner@example.com'), 'owner@example.com');
+});
+
+test('Bounce circuit breaker applies >=3 floor only when <20 sends (prevents premature freeze)', () => {
+  assert.ok(
+    indexSrc.includes('(sent24h < 20 && hard24h >= 3) || (sent24h >= 20 && hard24h / sent24h > 0.05)'),
+    'Expected scale-aware bounce circuit breaker condition in src/index.ts'
+  );
+  assert.ok(
+    !indexSrc.includes('if (hard24h >= 3 || (sent24h >= 20 && hard24h / sent24h > 0.05))'),
+    'Old bare hard24h >= 3 breaker must not return'
+  );
+});
+
+test('Spam Counter-Offer enforces $10 End-of-2026 special, 87% off, Square checkout & free 5-pack CTA', () => {
+  const monetizeSrc = fs.readFileSync(path.join(ROOT, 'src/monetize.ts'), 'utf8');
+  assert.ok(monetizeSrc.includes('https://square.link/u/KWEjeCnv'), 'Missing $10 Square checkout link');
+  assert.ok(monetizeSrc.includes('BootstrapDigital'), 'Missing Zelle tag');
+  assert.ok(monetizeSrc.includes('87% OFF'), 'Missing 87% OFF urgency copy');
+  assert.ok(/reply\s+"5"/i.test(monetizeSrc), 'Missing free 5-lead sample pack CTA');
+});
+
+test('Active site counters exclude inactive/archived/redirected domains', () => {
+  assert.ok(
+    indexSrc.includes("WHERE COALESCE(is_inactive, 0) = 0"),
+    'Site summary queries must exclude inactive sites'
+  );
+  assert.ok(
+    !indexSrc.includes("SELECT COUNT(*) as cnt FROM sites WHERE uptime_status='down'\")"),
+    'Dashboard down-site counter must filter is_inactive = 0'
+  );
+});
+
+test('filterHotOpens uses exact singular DOM filter IDs matching markup', () => {
+  const fnMatch = uiSrc.match(/function filterHotOpens\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'filterHotOpens not found in src/ui.ts');
+  assert.ok(fnMatch[0].includes("getElementById('lead-brevo-filter')"), 'filterHotOpens must target lead-brevo-filter');
+  assert.ok(fnMatch[0].includes("getElementById('lead-status-filter')"), 'filterHotOpens must target lead-status-filter');
+});
