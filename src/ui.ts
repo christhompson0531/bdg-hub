@@ -4018,13 +4018,13 @@ function exportTxCsv() {
 }
 
 function openUnbilledPassThroughs() {
-  showTab('ledger', null, true);
-  const yr = document.getElementById('tx-year-filter'); if (yr) yr.value = '';
-  const mo = document.getElementById('tx-month-filter'); if (mo) mo.value = '';
-  const cat = document.getElementById('tx-cat-filter'); if (cat) cat.value = '';
-  const tp = document.getElementById('tx-type-filter'); if (tp) tp.value = '';
+  const s = document.getElementById('ledger-search'); if (s) s.value = '';
+  const yr = document.getElementById('tx-year-filter'); if (yr) yr.value = 'all';
+  const mo = document.getElementById('tx-month-filter'); if (mo) mo.value = 'all';
+  const cat = document.getElementById('tx-cat-filter'); if (cat) cat.value = 'all';
+  const tp = document.getElementById('tx-type-filter'); if (tp) tp.value = 'all';
   const b = document.getElementById('tx-billable-only'); if (b) b.checked = true;
-  loadTransactions();
+  showTab('ledger', null, true);
 }
 
 async function loadTransactions() {
