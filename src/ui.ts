@@ -3121,7 +3121,7 @@ async function loadDashboard() {
     { l: yrLabel + ' Revenue', v: fmt(k.revenue), s: k.revenueCount + ' deposits', c: 'green', fin: true },
     { l: yrLabel + ' Expenses', v: fmt(k.expenses), s: 'Contractors: ' + fmt(k.contractorTotal), c: 'amber', fin: true },
     { l: yrLabel + ' Net Profit', v: fmt(k.net), s: 'Margin: ' + k.marginPct + '%', c: 'blue', fin: true },
-    { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledPassThroughTotal), s: k.unbilledPassThroughCount + ' item(s) to invoice', c: k.unbilledPassThroughCount ? 'red' : 'green', fin: true },
+    { l: 'Unbilled Pass-Throughs', v: fmt(k.unbilledPassThroughTotal), s: k.unbilledPassThroughCount + ' item(s) to invoice · click to verify', c: k.unbilledPassThroughCount ? 'red' : 'green', fin: true, click: "openUnbilledPassThroughs();" },
     { l: 'Open Invoices', v: fmt(k.unpaidTotal), s: k.unpaidCount + ' unpaid/closed/invoiced', c: 'amber', fin: true },
     { l: 'Tracked Sites', v: k.sitesTotal, s: k.sitesCloudflareCdn + ' on Cloudflare CDN', c: 'blue', fin: false },
     { l: 'Leads Found (24h)', v: (k.leadsFound24h || 0).toLocaleString(), s: (k.leadsQualified24h || 0) + ' qualified/approved', c: 'green', fin: false },
@@ -3988,6 +3988,16 @@ function exportTxCsv() {
     ['Date', 'Type', 'Category', 'Description', 'Payment Source', 'Amount', 'Billable'],
     rows.map(t => [t.tx_date, t.type, t.category, t.description, t.payment_source, Number(t.amount || 0).toFixed(2), t.is_billable ? 'Yes' : 'No'])
   );
+}
+
+function openUnbilledPassThroughs() {
+  showTab('ledger', null, true);
+  const yr = document.getElementById('tx-year-filter'); if (yr) yr.value = '';
+  const mo = document.getElementById('tx-month-filter'); if (mo) mo.value = '';
+  const cat = document.getElementById('tx-cat-filter'); if (cat) cat.value = '';
+  const tp = document.getElementById('tx-type-filter'); if (tp) tp.value = '';
+  const b = document.getElementById('tx-billable-only'); if (b) b.checked = true;
+  loadTransactions();
 }
 
 async function loadTransactions() {
@@ -7457,14 +7467,14 @@ async function loadEcosystem() {
 
   const interrupts = [
     { t: 'Qualified Leads to Approve', v: (t.leadsWaitingApproval || 0) + ' ready', c: t.leadsWaitingApproval ? 'amber' : 'green' },
-    { t: 'Unbilled Client Pass-Throughs', v: (t.unbilledPassThroughs || 0) + ' flagged', c: t.unbilledPassThroughs ? 'red' : 'green' },
+    { t: 'Unbilled Client Pass-Throughs', v: (t.unbilledPassThroughs || 0) + ' flagged', c: t.unbilledPassThroughs ? 'red' : 'green', click: 'openUnbilledPassThroughs();' },
     { t: 'Domains Flagged Down', v: (t.sitesDown || 0) + ' legacy/down', c: t.sitesDown ? 'amber' : 'green' },
     { t: 'Open Invoices (Awaiting Pay)', v: (t.openInvoices || 0) + ' open', c: 'blue' },
     { t: 'Money / Spend / DNS Guard', v: '1-Click Approval', c: 'amber' },
     { t: 'Live Client Emails', v: 'Preview + Approve', c: 'amber' },
   ];
   document.getElementById('eco-interrupts').innerHTML = interrupts.map(x =>
-    '<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px">' +
+    '<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px' + (x.click ? ';cursor:pointer' : '') + '"' + (x.click ? ' onclick="' + x.click + '"' : '') + '>' +
     '<div style="color:var(--muted);font-size:11px">' + x.t + '</div>' +
     '<div class="' + x.c + '" style="font-weight:700;margin-top:2px">' + x.v + '</div></div>'
   ).join('');
