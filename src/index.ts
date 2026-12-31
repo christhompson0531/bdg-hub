@@ -3668,6 +3668,7 @@ app.patch('/api/transactions/:id', async (c) => {
       client_id = CASE WHEN ? = 1 THEN ? ELSE client_id END,
       payment_source = COALESCE(NULLIF(?, ''), payment_source),
       is_billable = COALESCE(?, is_billable),
+      pass_through_verified = CASE WHEN ? = 1 THEN ? WHEN ? = 1 THEN 1 ELSE pass_through_verified END,
       notes = COALESCE(?, notes)
      WHERE id = ?`
   )
@@ -3681,6 +3682,9 @@ app.patch('/api/transactions/:id', async (c) => {
       nextClientId,
       b.payment_source !== undefined ? String(b.payment_source).trim() : null,
       b.is_billable !== undefined ? (b.is_billable ? 1 : 0) : null,
+      b.pass_through_verified !== undefined ? 1 : 0,
+      b.pass_through_verified ? 1 : 0,
+      hasClientId ? 1 : 0,
       b.notes !== undefined ? String(b.notes).trim() : null,
       id
     )
@@ -9431,7 +9435,7 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
           "SELECT COUNT(*) as closed_cnt, ROUND(COALESCE(SUM(payable_amount),0),2) as closed_amt FROM invoices WHERE is_deleted=0 AND status = 'closed'"
         ).first<{ closed_cnt: number; closed_amt: number }>(),
         env.DB.prepare(
-          'SELECT COUNT(*) as cnt FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL AND COALESCE(client_id, 0) = 0'
+          'SELECT COUNT(*) as cnt FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL AND COALESCE(pass_through_verified, 0) = 0'
         ).first<{ cnt: number }>(),
         env.DB.prepare(
           `SELECT

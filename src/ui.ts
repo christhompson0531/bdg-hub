@@ -3940,7 +3940,17 @@ function renderTransactionsTable() {
     (t.is_billable && !t.billed_invoice_id ? ' <span class="badge b-billable">Billable</span>' : '') + '</td>' +
     '<td>' + esc(fmtLabel(t.category)) + '</td><td>' + esc(t.description) +
     (t.type === 'expense'
-      ? ('<div style="font-size:11px;color:var(--muted);margin-top:2px;">Assigned: ' + (t.client_id ? ('<strong style="color:var(--accent)">' + esc(t.client_name || ((clientsList || []).find(c => Number(c.id) === Number(t.client_id))?.name) || ('Client #' + t.client_id)) + '</strong>') : 'BDG') + '</div>')
+      ? (() => {
+          const custName = t.client_id ? (t.client_name || ((clientsList || []).find(c => Number(c.id) === Number(t.client_id))?.name) || ('Client #' + t.client_id)) : 'BDG';
+          const needsVerify = Boolean(t.is_billable && !t.billed_invoice_id && !Number(t.pass_through_verified || 0));
+          if (needsVerify) {
+            return '<div style="font-size:11px;color:var(--muted);margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+              '<span>Assigned: <strong style="color:#f59e0b">' + esc(custName) + '?</strong></span>' +
+              '<button type="button" class="btn btn-sm btn-ghost" style="padding:1px 7px;font-size:11px;color:#34d399;border-color:rgba(52,211,153,.45)" title="Confirm customer assignment" onclick="confirmPassThrough(' + t.id + ')">✓ Confirm</button>' +
+              '</div>';
+          }
+          return '<div style="font-size:11px;color:var(--muted);margin-top:2px;">Assigned: ' + (t.client_id ? ('<strong style="color:var(--accent)">' + esc(custName) + '</strong>') : 'BDG') + '</div>';
+        })()
       : '') +
     '</td><td>' + esc(fmtLabel(t.payment_source)) + '</td>' +
     '<td><strong>' + fmtVis(t.amount) + '</strong></td>' +
@@ -3950,6 +3960,20 @@ function renderTransactionsTable() {
     '</div></td></tr>'
   ).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No transactions match these filters.</td></tr>';
   renderPager('tx-pager', rows.length, txPage, txPerPage, 'setTxPage', 'setTxPerPage');
+}
+
+async function confirmPassThrough(id) {
+  const res = await fetch('/api/transactions/' + id, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pass_through_verified: true }),
+  });
+  if (res.ok) {
+    toast('Customer assignment confirmed');
+    await loadTransactions();
+  } else {
+    toast('Failed to confirm assignment', false);
+  }
 }
 
 async function deleteTx(id) {
