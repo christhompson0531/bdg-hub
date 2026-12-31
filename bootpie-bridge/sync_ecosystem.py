@@ -173,6 +173,17 @@ def main():
             "notes": "Scores campaigns by open/click/reply/won conversions, auto-promotes winners via /api/campaigns/rebalance, and posts deduped Cloudflare ($5/mo) & Brevo (20k) upgrade advisories. 2027 Goal: >=5% reply rate, 1st paid pack before Jan 1, scale to 667/day once proven.",
         },
         {
+            "process_key": "sales_source_expander",
+            "department": "sales",
+            "name": "Hourly Source & Query Expander + Pi 5 Enrich Bank",
+            "tool_stack": "Bootpie Cron (bdg_source_expander.py) + OSM Overpass + CMS NPI + Dynamic Brave + #bdg",
+            "autonomy": "autopilot",
+            "status": "live",
+            "schedule": "Hourly (:45)",
+            "n8n_workflow_id": "",
+            "notes": "Rotates untapped US industrial metros & CMS NPI specialties with 30d saturation cooldowns, probes /contact HTML, allocates dynamic Brave email-lookup budget, upserts qualified leads, and banks JS/un-enriched sites into pi5_enrich_bank.jsonl.",
+        },
+        {
             "process_key": "sales_npi_medical_scout",
             "department": "sales",
             "name": "Federal CMS NPI Medical & Dental Lead Scout (0 Brave)",

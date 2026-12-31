@@ -7230,14 +7230,14 @@ function renderFlowSvg(t, a) {
     '<path d="M 0 1 L 10 5 L 0 9 z" fill="' + c + '" /></marker>'
   ).join('') + '</defs>';
 
-  return '<svg viewBox="0 0 1180 510" style="width:100%;min-width:900px;height:auto;display:block">' + defs +
+  return '<svg viewBox="0 0 1180 636" style="width:100%;min-width:900px;height:auto;display:block">' + defs +
     // Track 1: Leads -> Clients -> Revenue (GREEN)
     '<text x="12" y="18" fill="#10b981" font-size="11" font-weight="700" letter-spacing="0.06em">1. SALES, LEADS &amp; REVENUE PIPELINE</text>' +
-    box(12, 28, 195, 74, 'Lead Scout & Auditor', 'OSM · Brave · 6-Pt Audit + Retry', '#10b981', (t.leadsAudited || 0) + ' audited · 0 dupes', 'sales_lead_scout') +
+    box(12, 28, 195, 74, 'Lead Scout & Auditor', 'OSM · NPI · Expander · Dynamic Brave', '#10b981', (t.leadsAudited || 0) + ' audited · 0 dupes', 'sales_lead_scout') +
     arrow('M 207 65 L 245 65', '#10b981', 'upsert', 226, 58) +
     box(247, 28, 195, 74, 'Cakeboot SaaS Trials', 'try.cakeboot.com · *.cakeboot', '#10b981', '30d Sandbox · Auto-Lead', 'sales_cakeboot_saas_trials') +
     arrow('M 442 65 L 480 65', '#10b981', 'tag', 461, 58) +
-    box(482, 28, 195, 74, 'Brevo Outreach & DNC', 'Day-5 Follow-Up · 5% Guard', '#10b981', (t.leadsWaitingApproval || 0) + ' queue · ' + (t.leadsSent || 0) + ' sent', 'sales_outreach_brevo') +
+    box(482, 28, 195, 74, 'Brevo Outreach & DNC', '297/300 Cap · Hot Opens · 5% Guard', '#10b981', (t.leadsWaitingApproval || 0) + ' queue · ' + (t.leadsSent || 0) + ' sent', 'sales_outreach_brevo') +
     arrow('M 677 65 L 715 65', '#10b981', 'won', 696, 58) +
     box(717, 28, 200, 74, 'Clients & Edge Invoices', 'Unpaid→Closed→Invoiced→Paid', '#10b981', (t.activeClients || 0) + ' clients · ' + (t.invoicesTotal || 0) + ' inv', 'fin_edge_invoicing') +
     arrow('M 917 65 L 955 65', '#10b981', 'pay', 936, 58) +
@@ -7247,7 +7247,7 @@ function renderFlowSvg(t, a) {
     '<text x="12" y="142" fill="#f59e0b" font-size="11" font-weight="700" letter-spacing="0.06em">2. EXPENSES, PASS-THROUGHS &amp; TAX LEDGER LOOP</text>' +
     box(12, 152, 210, 74, 'Card Audit & Bills', 'CF Mon Audit · Chase · Namecheap', '#f59e0b', '62d Card Expiry Guard', 'fin_payment_audit') +
     arrow('M 222 189 L 270 189', '#f59e0b', 'parse', 246, 182) +
-    box(272, 152, 210, 74, 'Finance Bridge (bootpie)', 'n8n 10:30 PM + $27.25/mo Home', '#f59e0b', 'Deduplicated API', 'fin_bridge_backup') +
+    box(272, 152, 210, 74, 'Finance Bridge (bootpie)', 'Chase · SBIC · Square · $27.25 Home', '#f59e0b', 'Deduplicated API', 'fin_bridge_backup') +
     arrow('M 482 189 L 530 189', '#f59e0b', 'POST', 506, 182) +
     box(532, 152, 210, 74, 'BDG Hub D1 Ledger', 'Single Source of Truth (Edge)', '#f59e0b', '2026 Exp: ' + (isDashHidden() ? '••••••' : fmt(t.expenses2026)), 'del_bdg_hub_edge') +
     arrow('M 742 189 L 790 189', '#f59e0b', 'flag', 766, 182) +
@@ -7259,23 +7259,33 @@ function renderFlowSvg(t, a) {
 
     // Track 3: Hosting, Uptime, SSL & AI Self-Healing (BLUE)
     '<text x="12" y="268" fill="#3b82f6" font-size="11" font-weight="700" letter-spacing="0.06em">3. SITES, HOSTING, SSL &amp; AI SELF-HEALING AUTOPILOT</text>' +
-    box(12, 278, 235, 74, '22 Managed Domains', '14 CF Zones · 15-Yr Origin CA', '#3b82f6', (t.sitesUp || 0) + ' up · ' + (t.sitesDown || 0) + ' legacy/down', 'del_client_sites_scr') +
-    arrow('M 247 315 L 295 315', '#3b82f6', '2m idle', 271, 308) +
+    box(12, 278, 235, 74, '20 Managed Domains', '14 CF Zones · 15-Yr Origin CA', '#3b82f6', (t.sitesUp || 0) + ' up · ' + (t.sitesDown || 0) + ' down', 'del_client_sites_scr') +
+    arrow('M 247 315 L 295 315', '#3b82f6', '5,700+/d', 271, 308) +
     box(297, 278, 235, 74, '2-Min Uptime & SSL', 'bootpie Python + Free LE Renew', '#3b82f6', '~6s Check · Live D1 Sync', 'ops_uptime_monitor') +
     arrow('M 532 315 L 580 315', '#3b82f6', '2 fails', 556, 308) +
     box(582, 278, 250, 74, 'AI Site Self-Healer', 'cPanel UAPI · Safe Rollback', '#3b82f6', 'Auto-Fix + Slack Alert', 'ops_site_healer') +
     arrow('M 832 315 L 880 315', '#3b82f6', 'hourly', 856, 308) +
-    box(882, 278, 285, 74, 'Automation Watchdog', '17 CF & Pi Services · 1st-Pass Fix', '#3b82f6', 'Hourly CF + /automations', 'ops_automation_watchdog') +
+    box(882, 278, 285, 74, 'Automation Watchdog', '30+ CF & Pi Services · 1st-Pass Fix', '#3b82f6', 'Hourly CF + /automations', 'ops_automation_watchdog') +
 
     // Track 4: Push Inbox, Spam Monetization & AI Context Vault (PURPLE)
     '<text x="12" y="394" fill="#a855f7" font-size="11" font-weight="700" letter-spacing="0.06em">4. PUSH INBOX, SPAM MONETIZATION, VAULT &amp; SAAS</text>' +
-    box(12, 404, 235, 74, 'CF Push Email Router', 'inbound.bdg -> Worker (<1s)', '#a855f7', 'Push + 24h Safety Net', 'inbox_cf_email_push') +
+    box(12, 404, 235, 74, 'CF Push Email Router', 'inbound.bdg + 5m n8n Filter + Dedup', '#a855f7', 'OAuth/OOO & Settled Guard', 'inbox_cf_email_push') +
     arrow('M 247 441 L 295 441', '#a855f7', 'triage', 271, 434) +
-    box(297, 404, 235, 74, 'AI Triage & Spam Buyers', 'Gemini Filter + 15/d Counter-Offer', '#a855f7', '463+ Agency Buyers', 'sales_spam_monetization') +
+    box(297, 404, 235, 74, 'AI Triage & Spam Buyers', 'Gemini Filter + 50/d $10 EOY Offer', '#a855f7', '463+ Agency Buyers · 87% OFF', 'sales_spam_monetization') +
     arrow('M 532 441 L 580 441', '#a855f7', 'vault', 556, 434) +
-    box(582, 404, 250, 74, 'AES-256 Vault & Privacy', '114 Accounts · TOTP · Consent v2', '#a855f7', 'Zero Secrets in Git', 'sec_bitwarden_2fa') +
+    box(582, 404, 250, 74, 'AES-256 Vault & Security', '121+ Entries · Turnstile · Intake', '#a855f7', 'Zero Secrets in Git', 'sec_bitwarden_2fa') +
     arrow('M 832 441 L 880 441', '#a855f7', 'edge', 856, 434) +
     box(882, 404, 285, 74, 'Cakeboot SaaS & Live Map', '*.cakeboot.com · Auto-Synced', '#a855f7', 'Autonomy: ' + (a.score || 0) + '% -> 100%', 'del_cakeboot_saas_platform') +
+
+    // Track 5: Growth Engine, 1-Click Checkout, Marketing & QA (EMERALD/AMBER/BLUE/PURPLE)
+    '<text x="12" y="520" fill="#10b981" font-size="11" font-weight="700" letter-spacing="0.06em">5. GROWTH OPTIMIZER, 1-CLICK CHECKOUT, MARKETING &amp; DAILY QA</text>' +
+    box(12, 530, 255, 74, 'Growth & Source Expander', '7:30 AM Rebalance · 1x/hr Discovery', '#10b981', 'Dynamic Brave · Pi 5 Bank', 'sales_source_expander') +
+    arrow('M 267 567 L 305 567', '#10b981', 'convert', 286, 560) +
+    box(307, 530, 255, 74, 'Square 1-Click & Intake', '$10/$95/$195 · Closed-Loop CSV', '#f59e0b', '/secure-intake · PayPal Ready', 'fin_closed_loop_lead_packs') +
+    arrow('M 562 567 L 600 567', '#f59e0b', 'nurture', 581, 560) +
+    box(602, 530, 265, 74, 'Marketing & Client Reports', 'Weekly Blog · Monthly Newsletter', '#3b82f6', 'GA4 + Uptime + Speed Scorecards', 'mkt_monthly_client_reports') +
+    arrow('M 867 567 L 905 567', '#3b82f6', 'verify', 886, 560) +
+    box(907, 530, 260, 74, 'Daily QA, ACH & CDN Audit', '9/9 QA · 11/11 Tests · AI Calls', '#a855f7', 'ACH Reconcile · Speed Checks', 'ops_automation_watchdog') +
     '</svg>';
 }
 
