@@ -521,11 +521,23 @@ export function renderDashboardHtml(opts: {
         <button type="button" class="btn btn-sm" onclick="loadCapacities()">Refresh</button>
       </div>
     </header>
-    <div class="kpi-grid" style="margin-bottom:16px">
+    <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:12px">
       <div class="card kpi"><div class="kpi-label">Healthy (&lt;75%)</div><div class="kpi-val green" id="cap-kpi-ok">—</div><div class="kpi-sub">Comfortably inside limits</div></div>
       <div class="card kpi"><div class="kpi-label">Watch / Amber</div><div class="kpi-val amber" id="cap-kpi-warn">—</div><div class="kpi-sub">Plan cleanup or upgrade soon</div></div>
       <div class="card kpi"><div class="kpi-label">Critical (≥85%)</div><div class="kpi-val red" id="cap-kpi-crit">—</div><div class="kpi-sub">Auto-alerts #bdg-private (24h dedup)</div></div>
-      <div class="card kpi"><div class="kpi-label">Brevo Sent Today</div><div class="kpi-val" id="cap-kpi-brevo">—</div><div class="kpi-sub">of 300/day free ceiling</div></div>
+    </div>
+    <div class="card" style="padding:14px 16px;margin-bottom:16px;display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+      <div style="flex:0 0 auto;min-width:170px">
+        <div class="kpi-label">Brevo Sent Today</div>
+        <div class="kpi-val" id="cap-kpi-brevo" style="margin:4px 0 2px">—</div>
+        <div class="kpi-sub">of 300/day free ceiling</div>
+      </div>
+      <div style="flex:1;min-width:300px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap">
+          <span style="font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)">Next 7 Days Est. Sends (Touch 1 Tue–Thu Prime-Time · Resumes Jan 5)</span>
+        </div>
+        <div id="cap-brevo-7d" style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px"></div>
+      </div>
     </div>
     <div id="cap-groups-container" style="display:flex;flex-direction:column;gap:16px"></div>
   </section>
@@ -7371,6 +7383,35 @@ async function loadCapacities() {
   document.getElementById('cap-kpi-crit').textContent = s.critCount ?? 0;
   document.getElementById('cap-kpi-brevo').textContent = (s.brevoToday ?? 0) + ' / 300';
   document.getElementById('cap-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+
+  const f7El = document.getElementById('cap-brevo-7d');
+  if (f7El) {
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const now = new Date();
+    const cells = [];
+    for (let i = 1; i <= 7; i++) {
+      const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+      const iso = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
+      const wd = dt.getDay(); // 0=Sun..6=Sat
+      const isWeekday = wd >= 1 && wd <= 5;
+      const isPrimeT1 = wd >= 2 && wd <= 4; // Tue-Thu
+      const afterHold = iso >= '2027-01-05';
+      const t1 = (afterHold && isPrimeT1) ? 140 : 0;
+      const fu = isWeekday ? 30 : 10;
+      const sp = isWeekday ? 15 : 8;
+      const est = Math.min(300, t1 + fu + sp);
+      const tag = !afterHold ? 'Hold + FU' : (isPrimeT1 ? 'T1 + FU' : (isWeekday ? 'FU only' : 'Wknd FU'));
+      const col = t1 > 0 ? 'var(--accent)' : (isWeekday ? 'var(--amber)' : 'var(--muted)');
+      cells.push(
+        '<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:7px 8px;text-align:center">' +
+        '<div style="font-size:11px;color:var(--muted);font-weight:600">' + days[wd] + ' ' + (dt.getMonth() + 1) + '/' + dt.getDate() + '</div>' +
+        '<div style="font-size:16px;font-weight:800;margin:2px 0;color:' + col + '">~' + est + '</div>' +
+        '<div style="font-size:10px;color:var(--muted)">' + tag + '</div>' +
+        '</div>'
+      );
+    }
+    f7El.innerHTML = cells.join('');
+  }
 
   const metrics = d.metrics || [];
   const capSev = (m) => {
