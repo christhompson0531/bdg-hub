@@ -3348,8 +3348,8 @@ async function openClientOverview(id) {
     vaultCard.style.display = 'block';
     document.getElementById('cd-open-vault-btn').onclick = () => openClientVault(c.id);
     document.getElementById('cd-vault-body').innerHTML = (d.vault || []).map(v =>
-      '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px">' +
-      '<div><strong>' + esc(v.account_label) + '</strong><div style="font-size:11px;color:var(--muted)"><code>' + esc(v.username || v.domain) + '</code></div></div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px;cursor:pointer" title="Open in Vault" onclick="openClientVault(' + Number(c.id) + ')">' +
+      '<div><strong style="color:var(--accent)">' + esc(v.account_label) + '</strong><div style="font-size:11px;color:var(--muted)"><code>' + esc(v.username || v.domain) + '</code></div></div>' +
       '<div style="display:flex;gap:4px;align-items:center">' +
       '<span class="badge b-closed">' + esc(fmtLabel(v.category)) + '</span>' +
       (v.has_totp ? '<span class="badge b-up">2FA</span>' : '') +
@@ -4532,6 +4532,10 @@ function openDomainVault(domain) {
 function openClientVault(clientId) {
   pendingVaultClient = String(clientId);
   pendingVaultDomain = null;
+  const vs = document.getElementById('vault-search'); if (vs) vs.value = '';
+  const vc = document.getElementById('vault-cat-filter'); if (vc) vc.value = 'all';
+  const vb = document.getElementById('vault-billing-filter'); if (vb) vb.value = 'all';
+  const vd = document.getElementById('vault-domain-filter'); if (vd) vd.value = 'all';
   document.getElementById('vault-group-by').value = 'client';
   showTab('vault', null, true);
 }
