@@ -9257,7 +9257,7 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
   }
   if (key === 'cf-sites-health') {
     return runTrackedAutomation(env, key, triggerType, async () => {
-      const { results } = await env.DB.prepare('SELECT id, domain FROM sites ORDER BY domain ASC').all<{ id: number; domain: string }>();
+      const { results } = await env.DB.prepare('SELECT id, domain FROM sites WHERE COALESCE(is_inactive, 0) = 0 ORDER BY domain ASC').all<{ id: number; domain: string }>();
       const sites = results || [];
       let up = 0;
       let down = 0;
