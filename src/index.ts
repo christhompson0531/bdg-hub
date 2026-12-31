@@ -7412,6 +7412,22 @@ async function runAutoSendBatch(
       errors: [],
     };
   }
+  // Hold new 1st-contact cold sends until Tuesday, Jan 5, 2027 (7:00 AM ET / 12:00 UTC)
+  // Follow-ups (Touch 2, Hot Opens, Touch 3) stay active.
+  if (!opts.ignoreEnabledFlag && Date.now() < Date.parse('2027-01-05T12:00:00Z')) {
+    const sentTodayBefore = await countLiveOutreachSentToday(env.DB);
+    return {
+      skipped: true,
+      reason: 'holiday_pause_until_2027_01_05_tue',
+      campaign: primaryCampaign,
+      dailyCap: combinedDailyCap,
+      sentTodayBefore,
+      sentNow: 0,
+      sentTodayAfter: sentTodayBefore,
+      sentLeads: [],
+      errors: [],
+    };
+  }
 
   const sentTodayBefore = await countLiveOutreachSentToday(env.DB);
   const { results: sentByCampRows } = await env.DB.prepare(
@@ -7527,6 +7543,11 @@ async function runAutoSendBatch(
       const em = String(l.contact_email || '').trim().toLowerCase();
       const dom = String(l.root_domain || '').trim().toLowerCase();
       if (!em || blockedEmails.has(em) || blockedDomains.has(dom) || seenBatchEmails.has(em)) return false;
+      // Prime-time only for Touch 1: Tue-Thu 7:00-10:59 AM recipient local time
+      if (!opts.ignoreEnabledFlag) {
+        const tz = inferLeadTimezone(String(l.state || ''), String(l.city || ''), String(l.country || 'US'));
+        if (getLocalSendPriority(tz, true) !== 0) return false;
+      }
       seenBatchEmails.add(em);
       return true;
     }).sort((a, b) => {

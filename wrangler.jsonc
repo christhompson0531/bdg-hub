@@ -32,7 +32,8 @@
     "STAGING_MODE": "false",
     "APP_BASE_URL": "https://cakeboot.bootstrapdigitalgroup.com",
     "TURNSTILE_SITEKEY": "0x4AAAAAAG6CU5aIqGph91vE",
-    "TURNSTILE_HOSTNAMES": "cakeboot.bootstrapdigitalgroup.com"
+    "TURNSTILE_HOSTNAMES": "cakeboot.bootstrapdigitalgroup.com",
+    "CALENDLY_URL": "https://calendly.com/bootstrapdigitalgroup/15min"
   },
   "workers_dev": false,
   "preview_urls": false,
