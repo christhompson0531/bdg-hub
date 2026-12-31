@@ -590,6 +590,20 @@ def main():
                 brave_email_hits += 1
 
         if email and issues:
+            try:
+                from lead_scoring import check_mx_doh, compute_lead_score, build_outreach_draft
+                mx_ok = 1 if check_mx_doh(email) else 0
+                rev_score = compute_lead_score(
+                    root_domain=dom,
+                    contact_email=email,
+                    mx_valid=bool(mx_ok),
+                    category=category,
+                    issues=issues,
+                    ttfb_ms=p.get("ttfb_ms"),
+                )
+                d_subj, d_body = build_outreach_draft(dom, name, city, nstate, issues)
+            except Exception:
+                mx_ok, rev_score, d_subj, d_body = 0, 50, "", ""
             upserted_leads.append({
                 "company_name": name,
                 "root_domain": dom,
@@ -603,6 +617,11 @@ def main():
                 "source": source,
                 "issues_json": json.dumps(issues),
                 "issue_count": len(issues),
+                "ttfb_ms": p.get("ttfb_ms"),
+                "mx_valid": mx_ok,
+                "revenue_score": rev_score,
+                "draft_subject": d_subj,
+                "draft_body": d_body,
                 "qualification_status": "qualified",
             })
             known_doms.add(dom)

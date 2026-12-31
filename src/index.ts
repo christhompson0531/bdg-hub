@@ -6645,6 +6645,63 @@ app.post('/api/saas/trial-notify', async (c) => {
   return c.json({ ok: true, slackPosted });
 });
 
+function computeLeadRevenueScore(opts: {
+  rootDomain: string;
+  contactEmail?: string;
+  contactFormUrl?: string;
+  mxValid?: number | boolean;
+  emailKind?: string;
+  category?: string;
+  issuesJson?: string;
+  hasSslIssue?: number | boolean;
+  hasMobileIssue?: number | boolean;
+  staleCopyrightYear?: number | null;
+  ttfbMs?: number | null;
+  brokenLinksCount?: number;
+}): number {
+  let score = 20;
+  const email = String(opts.contactEmail || '').trim().toLowerCase();
+  const root = String(opts.rootDomain || '').trim().toLowerCase();
+  const mx = Boolean(opts.mxValid);
+  if (email && mx) score += 10;
+  else if (email) score += 5;
+  else if (String(opts.contactFormUrl || '').trim()) score += 3;
+
+  if (email && root && (email.endsWith('@' + root) || email.endsWith('.' + root))) score += 5;
+  if (opts.emailKind === 'role_desk') score += 5;
+
+  const cat = String(opts.category || '').toLowerCase();
+  if (/(contractor|plumber|hvac|electrician|roofer|roofing|builder|construction|dentist|clinic|veterinary|doctor|lawyer|attorney|accountant|cpa|car_repair|auto|manufacturing|machinist|welder|landscap|solar|remodel|kitchen|flooring|glass|locksmith|chiropractor|optician|optometrist|orthodontist|architect|engineer|property_management|industrial)/.test(cat)) {
+    score += 10;
+  }
+
+  const codes = new Set<string>();
+  try {
+    const parsed = JSON.parse(String(opts.issuesJson || '[]')) as Array<{ code?: string } | string>;
+    for (const it of parsed) {
+      const c = typeof it === 'string' ? it : String(it?.code || '');
+      if (c) codes.add(c);
+    }
+  } catch {
+    // ignore malformed issues_json
+  }
+  if (opts.hasSslIssue) codes.add('no_https');
+  if (opts.hasMobileIssue) codes.add('no_mobile_viewport');
+  if (opts.staleCopyrightYear && Number(opts.staleCopyrightYear) <= 2024) codes.add('stale_copyright');
+  if (opts.ttfbMs && Number(opts.ttfbMs) > 2500) codes.add('slow_ttfb');
+  if (opts.brokenLinksCount && Number(opts.brokenLinksCount) > 0) codes.add('broken_links');
+
+  if (codes.has('no_https') || codes.has('ssl_error') || codes.has('ssl_expiring')) score += 18;
+  if (codes.has('no_mobile_viewport')) score += 14;
+  if (codes.has('slow_ttfb')) score += 12;
+  if (codes.has('stale_copyright')) score += 10;
+  if (codes.has('mixed_content')) score += 8;
+  if (codes.has('broken_links')) score += 8;
+  if (codes.has('missing_cookie_banner')) score += 5;
+
+  return Math.min(100, Math.max(10, score));
+}
+
 app.post('/api/leads/upsert', async (c) => {
   if (!(await checkWebhookAuth(c.req.raw, c.env))) return c.json({ error: 'Unauthorized' }, 401);
   const body = await c.req.json<{ leads?: Array<Record<string, unknown>> } | Record<string, unknown>>();
@@ -6676,9 +6733,9 @@ app.post('/api/leads/upsert', async (c) => {
       continue;
     }
 
-    const existing = await c.env.DB.prepare('SELECT id, status, brevo_status, contact_email FROM leads WHERE campaign = ? AND root_domain = ?')
+    const existing = await c.env.DB.prepare('SELECT id, status, brevo_status, contact_email, mx_valid, category FROM leads WHERE campaign = ? AND root_domain = ?')
       .bind(campaign, rootDomain)
-      .first<{ id: number; status: string; brevo_status: string; contact_email: string }>();
+      .first<{ id: number; status: string; brevo_status: string; contact_email: string; mx_valid: number; category: string }>();
 
     const isSecondaryRetry =
       Boolean(item.retry_secondary_email) &&
@@ -6728,6 +6785,26 @@ app.post('/api/leads/upsert', async (c) => {
           ? 'bdg_first_look'
           : 'partner_pool';
 
+    const resolvedMxValid = item.mx_valid !== undefined ? (item.mx_valid ? 1 : 0) : Number(existing?.mx_valid || 0);
+    const resolvedCategory = String(item.category || existing?.category || '');
+    const resolvedRevenueScore =
+      item.revenue_score !== undefined
+        ? Number(item.revenue_score)
+        : computeLeadRevenueScore({
+            rootDomain,
+            contactEmail: contactEmailStr || existing?.contact_email || '',
+            contactFormUrl: String(item.contact_form_url || ''),
+            mxValid: resolvedMxValid,
+            emailKind,
+            category: resolvedCategory,
+            issuesJson,
+            hasSslIssue: Boolean(item.has_ssl_issue),
+            hasMobileIssue: Boolean(item.has_mobile_issue),
+            staleCopyrightYear: item.stale_copyright_year ? Number(item.stale_copyright_year) : null,
+            ttfbMs: item.ttfb_ms ? Number(item.ttfb_ms) : null,
+            brokenLinksCount: Number(item.broken_links_count || 0),
+          });
+
     if (!existing) {
       await c.env.DB.prepare(`
         INSERT INTO leads (
@@ -6755,10 +6832,10 @@ app.post('/api/leads/upsert', async (c) => {
           item.stale_copyright_year ? Number(item.stale_copyright_year) : null,
           Number(item.broken_links_count || 0),
           item.ttfb_ms ? Number(item.ttfb_ms) : null,
-          Number(item.revenue_score || 50),
+          resolvedRevenueScore,
           contactEmailStr,
           String(item.contact_form_url || ''),
-          item.mx_valid ? 1 : 0,
+          resolvedMxValid,
           String(item.draft_subject || ''),
           String(item.draft_body || ''),
           computedStatus,
@@ -6790,10 +6867,10 @@ app.post('/api/leads/upsert', async (c) => {
           item.stale_copyright_year ? Number(item.stale_copyright_year) : null,
           Number(item.broken_links_count || 0),
           item.ttfb_ms ? Number(item.ttfb_ms) : null,
-          Number(item.revenue_score || 50),
+          resolvedRevenueScore,
           contactEmailStr,
           String(item.contact_form_url || ''),
-          item.mx_valid ? 1 : 0,
+          resolvedMxValid,
           String(item.draft_subject || ''),
           String(item.draft_body || ''),
           emailKind,
@@ -7418,7 +7495,12 @@ async function runAutoSendBatch(
        AND COALESCE(contact_email, '') != ''
        AND COALESCE(mx_valid, 0) = 1
        AND COALESCE(TRIM(draft_body), '') != ''
-     ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, revenue_score DESC, issue_count DESC, id ASC
+       AND LOWER(TRIM(contact_email)) NOT IN (
+         SELECT LOWER(TRIM(contact_email)) FROM leads
+         WHERE status IN ('sent', 'replied', 'won', 'do_not_contact')
+           AND COALESCE(contact_email, '') != ''
+       )
+     ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END, revenue_score DESC, issue_count DESC, CASE WHEN email_kind = 'role_desk' THEN 0 ELSE 1 END, id ASC
      LIMIT ?`;
 
   // Pick active campaigns sorted by lowest % of their daily_cap used today (balanced round-robin)
@@ -7440,10 +7522,13 @@ async function runAutoSendBatch(
     const campRes = await env.DB.prepare(selectReadySql)
       .bind(camp.slug, Math.max(take * 3, 30))
       .all<Record<string, unknown>>();
+    const seenBatchEmails = new Set<string>();
     const filtered = (campRes.results || []).filter((l) => {
       const em = String(l.contact_email || '').trim().toLowerCase();
       const dom = String(l.root_domain || '').trim().toLowerCase();
-      return !blockedEmails.has(em) && !blockedDomains.has(dom);
+      if (!em || blockedEmails.has(em) || blockedDomains.has(dom) || seenBatchEmails.has(em)) return false;
+      seenBatchEmails.add(em);
+      return true;
     });
     if (filtered.length > 0) {
       effectiveCampaign = camp.slug;

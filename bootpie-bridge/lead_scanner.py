@@ -985,19 +985,29 @@ def audit_lead(candidate, dnc_emails=None):
     contact_email = emails[0] if emails else ""
     mx_valid = check_mx_valid(contact_email) if contact_email else False
 
-    score = 45
-    cat_low = (candidate.get("category") or "").lower()
-    if any(k in cat_low for k in HIGH_VALUE_CATS):
-        score += 20
-    if re.search(r"\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}", html_body):
-        score += 10
-    if re.search(r"years|since\s+19\d{2}|since\s+20[01]\d|licensed|insured|serving", html_body, re.I):
-        score += 10
-    if contact_email and mx_valid:
-        score += 10
-    if len(internal_urls) >= 4:
-        score += 5
-    score = min(100, score)
+    try:
+        from lead_scoring import compute_lead_score
+        score = compute_lead_score(
+            root_domain=root,
+            contact_email=contact_email,
+            contact_form_url=contact_form_url,
+            mx_valid=mx_valid,
+            category=candidate.get("category") or "",
+            issues=issues,
+            has_ssl_issue=bool(has_ssl_issue),
+            has_mobile_issue=bool(has_mobile_issue),
+            stale_copyright_year=stale_year,
+            ttfb_ms=ttfb_ms,
+            broken_links_count=broken_links,
+        )
+    except Exception:
+        score = 45
+        cat_low = (candidate.get("category") or "").lower()
+        if any(k in cat_low for k in HIGH_VALUE_CATS):
+            score += 20
+        if contact_email and mx_valid:
+            score += 10
+        score = min(100, score + min(25, len(issues) * 10))
 
     company = candidate.get("company_name") or root
     if company == root:

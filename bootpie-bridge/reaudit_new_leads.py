@@ -79,6 +79,18 @@ def audit_one(row):
     if not issues:
         return None
 
+    from lead_scoring import check_mx_doh, compute_lead_score, build_outreach_draft
+    mx_ok = check_mx_doh(row["contact_email"]) if row.get("contact_email") else False
+    rev_score = compute_lead_score(
+        root_domain=dom,
+        contact_email=row.get("contact_email") or "",
+        mx_valid=mx_ok,
+        category=row.get("category") or "",
+        issues=issues,
+        ttfb_ms=ttfb,
+    )
+    d_subj, d_body = build_outreach_draft(dom, row.get("company_name") or dom, row.get("city") or "", row.get("state") or "", issues)
+
     return {
         "company_name": row.get("company_name") or dom,
         "root_domain": dom,
@@ -88,6 +100,11 @@ def audit_one(row):
         "source": row.get("source") or "reaudit_2026_12",
         "issues_json": json.dumps(issues),
         "issue_count": len(issues),
+        "ttfb_ms": ttfb,
+        "mx_valid": 1 if mx_ok else 0,
+        "revenue_score": rev_score,
+        "draft_subject": d_subj,
+        "draft_body": d_body,
         "qualification_status": "qualified",
     }
 

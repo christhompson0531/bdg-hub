@@ -109,6 +109,22 @@ def main():
         emails = re.findall(r"[a-zA-Z0-9._%+-]+@" + re.escape(dom), html, re.I)
         contact_email = emails[0].lower() if emails else ""
         addr = (item.get("addresses") or [{}])[0]
+        try:
+            from lead_scoring import check_mx_doh, compute_lead_score, build_outreach_draft
+            mx_ok = 1 if (contact_email and check_mx_doh(contact_email)) else 0
+            rev_score = compute_lead_score(
+                root_domain=dom,
+                contact_email=contact_email,
+                mx_valid=bool(mx_ok),
+                category=tax.lower().replace(" ", "_"),
+                issues=issues,
+                ttfb_ms=ttfb,
+            )
+            d_subj, d_body = build_outreach_draft(dom, org.title()[:100], (addr.get("city") or "").title(), state, issues)
+        except Exception:
+            mx_ok = 1 if contact_email else 0
+            rev_score = min(95, 55 + len(issues) * 12 + (15 if contact_email else 0))
+            d_subj, d_body = "", ""
         found_domains.append({
             "company_name": org.title()[:100],
             "root_domain": dom,
@@ -119,11 +135,13 @@ def main():
             "category": tax.lower().replace(" ", "_"),
             "campaign": "bdg-medical-dental",
             "contact_email": contact_email,
-            "mx_valid": 1 if contact_email else 0,
+            "mx_valid": mx_ok,
             "issue_count": len(issues),
             "issues_json": json.dumps(issues),
             "ttfb_ms": ttfb,
-            "revenue_score": min(95, 55 + len(issues) * 12 + (15 if contact_email else 0)),
+            "revenue_score": rev_score,
+            "draft_subject": d_subj,
+            "draft_body": d_body,
             "status": "qualified" if (contact_email and len(issues) > 0) else "new",
         })
         if len(found_domains) >= 12:
