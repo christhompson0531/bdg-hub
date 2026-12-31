@@ -3910,18 +3910,82 @@ app.post('/secure-intake/:token', async (c) => {
     savedCount++;
   }
 
+  const savedLabels: string[] = [];
+  if (regProvider || regUser || regPass) savedLabels.push(`${regProvider || 'Registrar'} (${regUser || 'saved'})`);
+  if (hostProvider || hostUser || hostPass) savedLabels.push(`${hostProvider || 'Hosting'} (${hostUser || 'saved'})`);
+
+  // Auto-convert lead -> client if linked, and link newly saved domain_secrets to client_id
+  let linkedClientId: number | null = null;
+  if (row.lead_id) {
+    const ld = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(Number(row.lead_id)).first<Record<string, unknown>>();
+    if (ld) {
+      if (ld.converted_client_id) {
+        linkedClientId = Number(ld.converted_client_id);
+      } else {
+        const insCl = await c.env.DB.prepare(
+          `INSERT INTO clients (name, status, billing_email, payment_method, billing_cadence, platform, notes)
+           VALUES (?, 'active', ?, 'ach', 'ad_hoc', ?, ?)`
+        )
+          .bind(
+            String(ld.company_name || company || domain),
+            String(ld.contact_email || row.contact_email || ''),
+            String(ld.category || 'Website'),
+            `Auto-converted on Secure Intake submission (${domain}).`
+          )
+          .run();
+        linkedClientId = Number(insCl.meta.last_row_id);
+        await c.env.DB.prepare("UPDATE leads SET status = 'won', converted_client_id = ?, updated_at = datetime('now') WHERE id = ?")
+          .bind(linkedClientId, Number(row.lead_id))
+          .run();
+      }
+      if (linkedClientId) {
+        await c.env.DB.prepare(
+          "UPDATE domain_secrets SET client_id = ?, updated_at = datetime('now') WHERE client_id IS NULL AND LOWER(domain) = ? AND created_at >= datetime('now', '-5 minutes')"
+        ).bind(linkedClientId, domain).run().catch(() => {});
+      }
+    }
+  }
+
+  const contactFirst = String(row.contact_name || '').trim().split(' ')[0] || 'there';
+  const autoSubj = `Re: ${domain} — Secure Onboarding Received`;
+  const autoBody =
+    `Hi ${contactFirst},\n\n` +
+    `Thank you — we received your secure onboarding details for ${domain} (${savedLabels.join(', ') || 'encrypted in Vault'}), ` +
+    `and we truly appreciate your trust. You are in good hands.\n\n` +
+    `For complete peace of mind: your credentials were encrypted with AES-256-GCM directly into our private Vault ` +
+    `(never stored in plain email), the one-time link is now burned, and we are happy to permanently delete your credentials ` +
+    `whenever you wish.\n\n` +
+    `We are reviewing access now. If your account prompts for a one-time 2FA verification code, feel free to reply with 1 or 2 times ` +
+    `that work for you so we can coordinate the quick handoff.\n\n` +
+    `Best,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
+
   const clientIp = c.req.header('CF-Connecting-IP') || '';
-  await c.env.DB.prepare("UPDATE client_intake_tokens SET submitted_at = datetime('now'), submitted_ip = ? WHERE id = ?")
-    .bind(clientIp, Number(row.id))
+  await c.env.DB.prepare(
+    `UPDATE client_intake_tokens
+     SET submitted_at = datetime('now'), submitted_ip = ?,
+         auto_reply_subject = ?, auto_reply_body = ?,
+         auto_reply_confidence = 92,
+         auto_reply_send_after = datetime('now', '+15 minutes')
+     WHERE id = ?`
+  )
+    .bind(clientIp, autoSubj, autoBody, Number(row.id))
     .run();
 
-  const slackWh = c.env.SLACK_WEBHOOK_URL?.trim();
+  const slackWh = c.env.SLACK_FINANCE_WEBHOOK_URL?.trim() || c.env.SLACK_WEBHOOK_URL?.trim();
   if (slackWh) {
+    const inqLink = row.inquiry_id
+      ? `https://cakeboot.bootstrapdigitalgroup.com/inquiries?id=${Number(row.inquiry_id)}`
+      : 'https://cakeboot.bootstrapdigitalgroup.com/vault';
     await fetch(slackWh, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        text: `🔐 *SECURE CLIENT INTAKE RECEIVED!* *${company}* (\`${domain}\`) submitted ${savedCount} encrypted credential record(s) directly into Cakeboot Vault. One-time link has been burned.`,
+        text:
+          `<!channel> :rotating_light: *CLIENT CREDENTIALS SUBMITTED — ACTION WINDOW (15m)*\n` +
+          `• *Client:* *${company}* (\`${domain}\`)\n` +
+          `• *Saved:* ${savedLabels.join(', ') || `${savedCount} record(s)`} (AES-256-GCM Vault, link burned)\n` +
+          `• *Auto-Reply (92% confidence):* Queued to send in *15 min* unless canceled/edited\n` +
+          `• *Review:* ${inqLink}`,
       }),
     }).catch(() => {});
   }
@@ -5628,6 +5692,21 @@ async function sendLeadReplyAlertEmail(
 
   const cleanText = (info.replyText || '(empty body)').slice(0, 4000);
   const emailSubject = `Lead Reply [${draft.intentLabel}]: ${info.rootDomain}${info.subject ? ` — ${info.subject}` : ''}`;
+  const slackAlertWh = env.SLACK_FINANCE_WEBHOOK_URL?.trim() || env.SLACK_WEBHOOK_URL?.trim();
+  if (slackAlertWh) {
+    const snippet = (info.replyText || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    await fetch(slackAlertWh, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text:
+          `<!channel> :rotating_light: *PROSPECT REPLIED (${draft.intentLabel})*\n` +
+          `• *Prospect:* *${info.companyName || info.rootDomain}* (\`${info.rootDomain}\`) <${info.fromEmail}>\n` +
+          `• *Snippet:* "${snippet}"\n` +
+          `• *Review:* https://cakeboot.bootstrapdigitalgroup.com/leads`,
+      }),
+    }).catch(() => {});
+  }
   const htmlContent = `
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:640px;margin:0 auto;color:#0f172a;line-height:1.5;">
       <div style="background:#0f172a;color:#fff;padding:14px 18px;border-radius:10px 10px 0 0;display:flex;justify-content:space-between;align-items:center;">
@@ -13462,6 +13541,45 @@ app.post('/api/vault/import', async (c) => {
   return c.json({ ok: true, inserted, updated, skipped });
 });
 
+async function processPendingIntakeAutoReplies(env: AppEnv): Promise<{ sent: number }> {
+  if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) return { sent: 0 };
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM client_intake_tokens
+     WHERE submitted_at IS NOT NULL
+       AND auto_reply_sent_at IS NULL
+       AND COALESCE(auto_reply_canceled, 0) = 0
+       AND COALESCE(auto_reply_confidence, 0) >= 85
+       AND auto_reply_send_after IS NOT NULL
+       AND auto_reply_send_after <= datetime('now')
+       AND COALESCE(contact_email, '') != ''
+     LIMIT 5`
+  ).all<Record<string, unknown>>();
+
+  let sent = 0;
+  for (const r of results || []) {
+    const toEmail = String(r.contact_email || '').trim().toLowerCase();
+    const subject = String(r.auto_reply_subject || '').trim();
+    const body = String(r.auto_reply_body || '').trim();
+    if (!toEmail || !subject || !body) continue;
+    const htmlContent = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14.5px;line-height:1.6;color:#0f172a;white-space:pre-wrap;">${escapeHtml(body)}</div>`;
+    const ok = await sendAuthEmailViaBrevo(env, { toEmail, subject, htmlContent, textContent: body });
+    if (ok) {
+      sent++;
+      await env.DB.prepare("UPDATE client_intake_tokens SET auto_reply_sent_at = datetime('now') WHERE id = ?")
+        .bind(Number(r.id))
+        .run();
+      await env.DB.prepare(
+        `INSERT INTO lead_outreach_attempts (lead_id, campaign, root_domain, to_email, from_email, subject, delivery_status, direction, body_text, sent_at)
+         VALUES (?, 'intake-auto-reply', ?, ?, 'info@bootstrapdigitalgroup.com', ?, 'sent', 'outbound', ?, datetime('now'))`
+      )
+        .bind(r.lead_id ? Number(r.lead_id) : null, String(r.domain || ''), toEmail, subject, body)
+        .run()
+        .catch(() => {});
+    }
+  }
+  return { sent };
+}
+
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext): Promise<void> {
@@ -13495,7 +13613,8 @@ export default {
       tasks.push(
         executeCloudflareAutomation('cf-outreach-send', env, 'cron'),
         executeCloudflareAutomation('cf-spam-send', env, 'cron'),
-        runAiAutoReplyBatch(env, { maxToSend: 3 })
+        runAiAutoReplyBatch(env, { maxToSend: 3 }),
+        processPendingIntakeAutoReplies(env)
       );
       if (!runDay5 && !runPaymentAudit) {
         tasks.push(executeCloudflareAutomation('cf-watchdog', env, 'cron'));
