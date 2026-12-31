@@ -13289,8 +13289,8 @@ app.post('/api/vault/:id/totp', async (c) => {
     .bind(id)
     .first<{ id: number; client_id: number | null; domain: string; account_label: string; category: string; totp_secret_enc: string }>();
   if (!row || !row.totp_secret_enc) return c.json({ error: 'No 2FA seed configured for this account' }, 404);
-  if (ctx.effectiveRole !== 'admin' && row.category === 'registrar') {
-    return c.json({ error: 'Access denied: Registrar secrets require Admin role.' }, 403);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director && row.category === 'registrar') {
+    return c.json({ error: 'Access denied: Registrar secrets require Director or Admin role.' }, 403);
   }
   if (!scope.isAll && (!row.client_id || !scope.ids.has(Number(row.client_id)))) {
     await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.totp_denied', target: `${row.domain} / ${row.account_label}` });
@@ -13311,8 +13311,8 @@ app.post('/api/vault/:id/reveal', async (c) => {
     .bind(id)
     .first<{ id: number; client_id: number | null; domain: string; account_label: string; category: string; password_enc: string; notes_enc: string; backup_codes_enc: string; has_totp: number }>();
   if (!row) return c.json({ error: 'Secret not found' }, 404);
-  if (ctx.effectiveRole !== 'admin' && row.category === 'registrar') {
-    return c.json({ error: 'Access denied: Registrar secrets require Admin role.' }, 403);
+  if (ROLE_RANK[ctx.effectiveRole] < ROLE_RANK.director && row.category === 'registrar') {
+    return c.json({ error: 'Access denied: Registrar secrets require Director or Admin role.' }, 403);
   }
   if (!scope.isAll && (!row.client_id || !scope.ids.has(Number(row.client_id)))) {
     await logAudit(c.env.DB, c.req.raw, c.env, { actor: ctx.username, role: ctx.actualRole, action: 'vault.reveal_denied', target: `${row.domain} / ${row.account_label}` });
