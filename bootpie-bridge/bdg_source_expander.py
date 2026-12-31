@@ -871,18 +871,8 @@ def main():
         except Exception as e:
             print(f"[WARN] telemetry report failed: {e}")
 
-        # Signal-rich #bdg posting: post when leads found/banked, buckets retired, or every 4th run heartbeat
-        should_post = (upserted_n > 0 or banked_n > 0 or len(newly_saturated) > 0 or (st["runs"] % 4 == 0))
-        if not args.no_slack and should_post:
-            sat_note = f"\n• *Retired (30d cooldown):* {', '.join(newly_saturated)}" if newly_saturated else ""
-            msg = (
-                f":compass: *Source Expander Update* (`pi-source-expander` · run #{st['runs']})\n"
-                f"• *Buckets:* {', '.join(tested_labels)}\n"
-                f"• *Probed:* {probed_count} | `/contact` hits: {contact_hits} | Brave email hits: {brave_email_hits}\n"
-                f"• *Qualified → Cakeboot:* {upserted_n} | *Banked for Pi 5:* +{banked_n} (**{total_bank_now}** total)\n"
-                f"• *Brave budget:* `{brave_used_this_run}/{brave_allowance}` this run (`{brave_remaining_month}` left in month · dynamic alloc `{brave_daily_alloc}/day`){sat_note}"
-            )
-            post_slack(webhook, msg)
+        # Source Expander daily summary is now rolled into the 7 AM #bdg-private briefing via automation_runs.
+        # Keep #bdg quiet on hourly runs to avoid noise.
 
 
 if __name__ == "__main__":

@@ -9426,14 +9426,13 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       ];
       const motivation = quotes[dayIdx % quotes.length];
 
-      const [fin, inv, unbilled, leadStats, hotOpensRes, saasLeads, downSites, roiRes] = await Promise.all([
+      const [closedInv, unconfirmedPt, leadStats, hotOpensRes, saasLeads, downSites, roiRes, expanderRunsRes] = await Promise.all([
         env.DB.prepare(
-          "SELECT ROUND(COALESCE(SUM(CASE WHEN type='revenue' THEN amount ELSE 0 END),0),2) as rev, ROUND(COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0),2) as exp FROM transactions WHERE tx_date LIKE ?"
-        ).bind(`${year}-%`).first<{ rev: number; exp: number }>(),
+          "SELECT COUNT(*) as closed_cnt, ROUND(COALESCE(SUM(payable_amount),0),2) as closed_amt FROM invoices WHERE is_deleted=0 AND status = 'closed'"
+        ).first<{ closed_cnt: number; closed_amt: number }>(),
         env.DB.prepare(
-          "SELECT COUNT(*) as open_cnt, ROUND(COALESCE(SUM(payable_amount),0),2) as open_amt FROM invoices WHERE is_deleted=0 AND status IN ('unpaid','closed','invoiced')"
-        ).first<{ open_cnt: number; open_amt: number }>(),
-        env.DB.prepare('SELECT COUNT(*) as cnt FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL').first<{ cnt: number }>(),
+          'SELECT COUNT(*) as cnt FROM transactions WHERE is_billable=1 AND billed_invoice_id IS NULL AND COALESCE(client_id, 0) = 0'
+        ).first<{ cnt: number }>(),
         env.DB.prepare(
           `SELECT
              SUM(CASE WHEN status='qualified' THEN 1 ELSE 0 END) as qualified,
@@ -9466,6 +9465,11 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
            WHERE campaign IN ('bdg-usa-heartland','bdg-us-industrial','bdg-local')
            GROUP BY campaign`
         ).all<{ campaign: string; email_ready: number; sent: number; opened: number; clicked: number; replied: number; hard_bounce: number }>(),
+        env.DB.prepare(
+          `SELECT summary FROM automation_runs
+           WHERE service_key = 'pi-source-expander' AND created_at >= datetime('now', '-24 hours')
+           ORDER BY id DESC LIMIT 30`
+        ).all<{ summary: string }>().catch(() => ({ results: [] as Array<{ summary: string }> })),
       ]);
 
       const roiOrder = ['bdg-usa-heartland', 'bdg-us-industrial', 'bdg-local'];
@@ -9534,12 +9538,9 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       }
       const oppLines = opportunities.length ? opportunities : ['  • All sources, quotas, and send caps look well-balanced!'];
 
-      const rev = Number(fin?.rev || 0);
-      const exp = Number(fin?.exp || 0);
-      const net = Number((rev - exp).toFixed(2));
-      const openCnt = Number(inv?.open_cnt || 0);
-      const openAmt = Number(inv?.open_amt || 0);
-      const unbilledCnt = Number(unbilled?.cnt || 0);
+      const closedCnt = Number(closedInv?.closed_cnt || 0);
+      const closedAmt = Number(closedInv?.closed_amt || 0);
+      const unconfirmedPtCnt = Number(unconfirmedPt?.cnt || 0);
       const hotOpens = hotOpensRes.results || [];
       const qualCnt = Number(leadStats?.qualified || 0);
       const repliedCnt = Number(leadStats?.replied || 0);
@@ -9547,10 +9548,33 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
       const saasCnt = Number(saasLeads?.cnt || 0);
       const downCnt = Number(downSites?.cnt || 0);
 
+      // 24h Source & Query Expander rollup
+      const expRows = expanderRunsRes.results || [];
+      let expProbed = 0;
+      let expQual = 0;
+      let expBanked = 0;
+      let expBankTotal = 0;
+      for (const er of expRows) {
+        const sm = String(er.summary || '');
+        const mp = sm.match(/Probed\s+(\d+)/i);
+        const mq = sm.match(/\+(\d+)\s+qualified/i);
+        const mb = sm.match(/\+(\d+)\s+banked\s+\((\d+)\s+in Pi 5 bank\)/i);
+        if (mp) expProbed += Number(mp[1]);
+        if (mq) expQual += Number(mq[1]);
+        if (mb) {
+          expBanked += Number(mb[1]);
+          if (!expBankTotal) expBankTotal = Number(mb[2]);
+        }
+      }
+      const expLine = expRows.length
+        ? `• Source Expander (24h): *${expRows.length}* runs · *${expProbed}* probed · *+${expQual}* qualified · *+${expBanked}* banked (*${expBankTotal}* in Pi 5 bank)`
+        : `• Source Expander (24h): No runs logged`;
+
       const actions: string[] = [];
       if (repliedCnt > 0) actions.push(`*Reply to ${repliedCnt} warm lead response(s)* in Leads & Outreach — fastest path to closed revenue.`);
       if (hotOpens.length > 0) actions.push(`*Follow up with ${hotOpens.length} Hot Open(s)* (opened your pitch 2+ times without replying — send a 2-line personal check-in or call).`);
-      if (openCnt > 0) actions.push(`*Collect $${openAmt.toLocaleString()} across ${openCnt} open invoice(s)*${unbilledCnt > 0 ? ` + bill ${unbilledCnt} unbilled pass-through(s)` : ''}.`);
+      if (closedCnt > 0) actions.push(`*Send ${closedCnt} closed invoice(s) ($${closedAmt.toLocaleString()})* ready for customer delivery.`);
+      if (unconfirmedPtCnt > 0 && actions.length < 3) actions.push(`*Validate & assign ${unconfirmedPtCnt} unconfirmed pass-through charge(s)* to a customer or BDG.`);
       if (qualCnt > 0 && actions.length < 3) actions.push(`*Review ${qualCnt} qualified lead(s)* in the queue (sent ${sent7d} in the last 7d).`);
       if (actions.length < 3) actions.push(`*Promote Cakeboot v2.0 30-day trials* (\`try.cakeboot.com\`) — ${saasCnt} trial lead(s) captured so far.`);
 
@@ -9562,15 +9586,15 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
         `:sunrise: *Good Morning Chris — BDG Daily Growth & Revenue Briefing*`,
         `_${motivation}_`,
         ``,
-        `*1. Cashflow & Quick Wins (${year} YTD)*`,
-        `• Rev: *$${rev.toLocaleString()}* | Exp: *$${exp.toLocaleString()}* | Net: *$${net.toLocaleString()}*`,
-        `• Open Invoices: *${openCnt}* ($${openAmt.toLocaleString()}) | Unbilled Pass-Throughs: *${unbilledCnt}*`,
+        `*1. Actionable Billing (${year})*`,
+        `• Closed Invoices (ready to send): *${closedCnt}* ($${closedAmt.toLocaleString()}) | Unconfirmed Pass-Throughs: *${unconfirmedPtCnt}*`,
         ``,
         `*2. :fire: Hot Opens (2+ Opens / Clicked, No Reply Yet)*`,
         hotLines,
         ``,
         `*3. Pipeline, SaaS & Ops Pulse*`,
         `• Leads: *${qualCnt}* qualified · *${sent7d}* sent (7d) · *${repliedCnt}* replied · *${saasCnt}* Cakeboot SaaS trial leads`,
+        expLine,
         `• Sites: *${downCnt === 0 ? 'All monitored sites healthy' : downCnt + ' site(s) flagged down'}*`,
         ``,
         `*4. Experiment ROI Scoreboard (Brave Spend Gate)*`,
@@ -9596,8 +9620,8 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
         slackPosted = sRes.ok;
       }
       return {
-        summary: `Daily 7 AM briefing: ${hotOpens.length} hot opens, ${openCnt} open inv ($${openAmt}), ${totalEmailReady} email-ready (${runwayDays}d)${slackPosted ? ' -> #bdg-private' : ''}`,
-        details: { revenue: rev, expenses: exp, net, open_invoices: openCnt, open_amount: openAmt, hot_opens: hotOpens.length, qualified: qualCnt, email_ready: totalEmailReady, runway_days: runwayDays, roi_scoreboard: roiRows, slack_posted: slackPosted },
+        summary: `Daily 7 AM briefing: ${hotOpens.length} hot opens, ${closedCnt} closed inv ($${closedAmt}), ${unconfirmedPtCnt} unconfirmed PT, ${totalEmailReady} email-ready (${runwayDays}d)${slackPosted ? ' -> #bdg-private' : ''}`,
+        details: { closed_invoices: closedCnt, closed_amount: closedAmt, unconfirmed_passthroughs: unconfirmedPtCnt, hot_opens: hotOpens.length, qualified: qualCnt, email_ready: totalEmailReady, runway_days: runwayDays, expander_runs_24h: expRows.length, roi_scoreboard: roiRows, slack_posted: slackPosted },
       };
     });
   }
