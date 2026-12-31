@@ -11872,6 +11872,25 @@ async function sendSpamBuyerOfferEmail(
   return { ok: true, sentTo: sendTo, testMode: opts.testMode, unsubscribeUrl: unsubUrl, messageId: respData.messageId || '' };
 }
 
+async function checkEmailDomainHasMx(email: string): Promise<boolean> {
+  const em = String(email || '').trim().toLowerCase();
+  const at = em.lastIndexOf('@');
+  if (at <= 0) return false;
+  const dom = em.slice(at + 1);
+  if (!dom || !dom.includes('.')) return false;
+  try {
+    const res = await fetch(`https://1.1.1.1/dns-query?name=${encodeURIComponent(dom)}&type=MX`, {
+      headers: { Accept: 'application/dns-json' },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return true; // fail open only on DoH HTTP error
+    const data = (await res.json()) as { Status?: number; Answer?: Array<{ type?: number }> };
+    return data.Status === 0 && Array.isArray(data.Answer) && data.Answer.some((a) => a.type === 15);
+  } catch {
+    return true; // fail open on transient network timeout
+  }
+}
+
 async function runSpamBuyerAutoSendBatch(
   env: AppEnv,
   opts: { maxToSend?: number; reqUrl?: string; ignoreEnabledFlag?: boolean } = {}
@@ -11928,7 +11947,7 @@ async function runSpamBuyerAutoSendBatch(
      ORDER BY buyer_fit_score DESC, pitch_count DESC, id ASC
      LIMIT ?`
   )
-    .bind(limit)
+    .bind(limit * 3)
     .all<Record<string, unknown>>();
 
   const sentBuyers: Array<{ id: number; email: string; messageId: string }> = [];
@@ -11936,8 +11955,18 @@ async function runSpamBuyerAutoSendBatch(
   const reqUrl = opts.reqUrl || env.APP_BASE_URL || 'https://cakeboot.bootstrapdigitalgroup.com';
 
   for (let i = 0; i < (results || []).length; i++) {
-    if (i > 0) await sleepMs(1500);
+    if (sentBuyers.length >= limit) break;
     const row = results![i];
+    const em = String(row.sender_email || '').trim().toLowerCase();
+    const hasMx = await checkEmailDomainHasMx(em);
+    if (!hasMx) {
+      await env.DB.prepare("UPDATE spam_prospects SET status = 'do_not_contact', updated_at = datetime('now') WHERE id = ?")
+        .bind(Number(row.id))
+        .run()
+        .catch(() => {});
+      continue;
+    }
+    if (sentBuyers.length > 0) await sleepMs(1500);
     const res = await sendSpamBuyerOfferEmail(env, reqUrl, row, { testMode: false });
     if (res.ok) {
       sentBuyers.push({ id: Number(row.id), email: String(row.sender_email || ''), messageId: res.messageId || '' });
