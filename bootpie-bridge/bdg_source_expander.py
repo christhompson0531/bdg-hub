@@ -865,14 +865,11 @@ def main():
                 "success",
                 duration_ms,
                 summary,
-                name="Source & Query Expander",
                 runtime="bootpie_cron",
                 category="leads",
-                schedule="Hourly (:45)",
-                expected_interval_min=90,
             )
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[WARN] telemetry report failed: {e}")
 
         # Signal-rich #bdg posting: post when leads found/banked, buckets retired, or every 4th run heartbeat
         should_post = (upserted_n > 0 or banked_n > 0 or len(newly_saturated) > 0 or (st["runs"] % 4 == 0))
