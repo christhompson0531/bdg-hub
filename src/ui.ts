@@ -2324,10 +2324,18 @@ export function renderDashboardHtml(opts: {
 
 <!-- Full Message / Detail Viewer Modal (Inquiries & Applicants) -->
 <div class="modal-bg" id="detail-modal">
-  <div class="modal" style="max-width:600px">
-    <h2 id="det-title" style="font-size:18px;margin-bottom:6px;">Details</h2>
-    <div id="det-meta" style="font-size:12px;color:var(--muted);margin-bottom:12px;"></div>
-    <div id="det-body" style="white-space:pre-wrap;font-size:13.5px;line-height:1.6;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);max-height:300px;overflow-y:auto;"></div>
+  <div class="modal" style="max-width:740px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:6px">
+      <h2 id="det-title" style="font-size:18px;margin:0;">Details</h2>
+      <div id="det-actions" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+    </div>
+    <div id="det-meta" style="font-size:12px;color:var(--muted);margin-bottom:10px;"></div>
+    <div id="det-lead-bar" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(59,130,246,.08);border:1px solid rgba(59,130,246,.25);font-size:12px;"></div>
+    <div id="det-body" style="white-space:pre-wrap;font-size:13px;line-height:1.55;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);max-height:180px;overflow-y:auto;"></div>
+    <div id="det-thread-wrap" style="display:none;margin-top:12px;">
+      <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:6px;">Correspondence History</div>
+      <div id="det-thread-list" style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto;padding-right:2px;"></div>
+    </div>
     <div id="det-reply-wrap" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
       <input type="hidden" id="det-reply-inq-id" />
       <div class="form-group" style="margin-bottom:10px;">
@@ -8129,6 +8137,14 @@ function openDetailModal(title, meta, body, inquiryForReply) {
   document.getElementById('det-title').textContent = title || 'Details';
   document.getElementById('det-meta').textContent = meta || '';
   document.getElementById('det-body').textContent = body || '(No message)';
+  const actEl = document.getElementById('det-actions');
+  if (actEl) actEl.innerHTML = '';
+  const leadBar = document.getElementById('det-lead-bar');
+  if (leadBar) { leadBar.style.display = 'none'; leadBar.innerHTML = ''; }
+  const thWrap = document.getElementById('det-thread-wrap');
+  const thList = document.getElementById('det-thread-list');
+  if (thWrap) thWrap.style.display = 'none';
+  if (thList) thList.innerHTML = '';
   const rw = document.getElementById('det-reply-wrap');
   const rb = document.getElementById('det-reply-btn');
   if (rw && rb) {
@@ -8208,10 +8224,64 @@ async function loadInquiries() {
   }
 }
 
-function viewInquiry(id) {
+async function viewInquiry(id) {
   const q = inquiriesCache[id];
   if (!q) return;
   openDetailModal(q.name, [q.email, q.phone, (q.created_at || '').slice(0, 10), 'Status: ' + fmtLabel(q.status)].filter(Boolean).join(' · '), q.requirement || '', q);
+  const actEl = document.getElementById('det-actions');
+  if (actEl) {
+    actEl.innerHTML =
+      (q.status !== 'new' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'new\\');closeModal(\\'detail-modal\\')">Mark New</button>' : '') +
+      (q.status !== 'reviewed' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'reviewed\\');closeModal(\\'detail-modal\\')">Mark Reviewed</button>' : '') +
+      (q.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setInqStatus(' + q.id + ', \\'spam\\');closeModal(\\'detail-modal\\')">Spam</button>' : '');
+  }
+  const thWrap = document.getElementById('det-thread-wrap');
+  const thList = document.getElementById('det-thread-list');
+  if (thWrap && thList) {
+    thWrap.style.display = 'block';
+    thList.innerHTML = '<div style="font-size:12px;color:var(--muted)">Loading correspondence...</div>';
+    try {
+      const d = await fetch('/api/inquiries/' + encodeURIComponent(id) + '/history').then(r => r.json());
+      const leadBar = document.getElementById('det-lead-bar');
+      if (leadBar && d.lead) {
+        leadBar.style.display = 'flex';
+        leadBar.style.justifyContent = 'space-between';
+        leadBar.style.alignItems = 'center';
+        leadBar.style.gap = '8px';
+        leadBar.style.flexWrap = 'wrap';
+        leadBar.innerHTML =
+          '<span>Linked Lead <strong>#' + esc(d.lead.id) + '</strong> · ' + esc(d.lead.root_domain || '') + ' · ' + esc(d.lead.campaign || '') + ' · Score <strong>' + esc(d.lead.revenue_score || 0) + '</strong> (' + esc(fmtLabel(d.lead.status)) + ')</span>' +
+          '<button type="button" class="btn btn-sm btn-ghost" onclick="closeModal(\\'detail-modal\\');showTab(\\'leads\\',null,true);openLeadDetail(' + Number(d.lead.id) + ')">Open Lead Detail &#8599;</button>';
+      }
+      const msgs = d.messages || [];
+      if (!msgs.length) {
+        thList.innerHTML = '<div style="font-size:12px;color:var(--muted)">No email thread logged yet for ' + esc(q.email || 'this inquiry') + '.</div>';
+      } else {
+        thList.innerHTML = msgs.map(m => {
+          const isIn = String(m.direction || '').toLowerCase() === 'inbound';
+          const bg = isIn ? 'rgba(16,185,129,.09)' : 'rgba(59,130,246,.07)';
+          const br = isIn ? 'rgba(16,185,129,.35)' : 'rgba(59,130,246,.25)';
+          const badge = isIn
+            ? '<span class="badge b-up" style="font-size:10px">Inbound Reply</span>'
+            : '<span class="badge b-sent" style="font-size:10px">Outbound' + (m.delivery_status ? ' · ' + esc(m.delivery_status) : '') + '</span>';
+          return '<div style="background:' + bg + ';border:1px solid ' + br + ';border-radius:8px;padding:9px 11px;font-size:12.5px">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap">' +
+              '<div>' + badge + ' <strong style="margin-left:4px">' + esc(m.subject || '(No subject)') + '</strong></div>' +
+              '<span style="font-size:11px;color:var(--muted)">' + esc((m.sent_at || '').replace('T', ' ').slice(0, 16)) + '</span>' +
+            '</div>' +
+            '<div style="font-size:11px;color:var(--muted);margin-bottom:5px">' + esc(m.from_email || '') + ' &rarr; ' + esc(m.to_email || '') + '</div>' +
+            '<div style="white-space:pre-wrap;line-height:1.5;color:var(--text-soft)">' + esc(m.body_text || '(Body not archived)') + '</div>' +
+          '</div>';
+        }).join('');
+        // Pre-fill reply subject to thread nicely with the latest message
+        const lastSubj = String(msgs[msgs.length - 1].subject || '').trim();
+        const subjEl = document.getElementById('det-reply-subject');
+        if (subjEl && lastSubj) subjEl.value = /^re:/i.test(lastSubj) ? lastSubj : ('Re: ' + lastSubj);
+      }
+    } catch {
+      thList.innerHTML = '<div style="font-size:12px;color:var(--muted)">Could not load correspondence history.</div>';
+    }
+  }
 }
 
 async function deleteInquiry(id) {

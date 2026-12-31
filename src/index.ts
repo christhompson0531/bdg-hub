@@ -10874,6 +10874,60 @@ app.get('/api/inquiries', async (c) => {
   });
 });
 
+app.get('/api/inquiries/:id/history', async (c) => {
+  const id = Number(c.req.param('id'));
+  const inq = await c.env.DB.prepare('SELECT * FROM inquiries WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  if (!inq) return c.json({ error: 'Inquiry not found' }, 404);
+
+  const email = String(inq.email || '').trim().toLowerCase();
+  const reqStr = String(inq.requirement || '');
+  const mLead = reqStr.match(/Lead\s*#(\d+)/i);
+  let lead: Record<string, unknown> | null = null;
+  if (mLead) {
+    lead = await c.env.DB.prepare(
+      'SELECT id, company_name, root_domain, campaign, status, revenue_score, issues_json, contact_email FROM leads WHERE id = ?'
+    ).bind(Number(mLead[1])).first<Record<string, unknown>>();
+  }
+  if (!lead && email) {
+    lead = await c.env.DB.prepare(
+      'SELECT id, company_name, root_domain, campaign, status, revenue_score, issues_json, contact_email FROM leads WHERE LOWER(TRIM(contact_email)) = ? ORDER BY id DESC LIMIT 1'
+    ).bind(email).first<Record<string, unknown>>();
+  }
+
+  const leadId = lead ? Number(lead.id) : 0;
+  let messages: Array<Record<string, unknown>> = [];
+  let events: Array<Record<string, unknown>> = [];
+  if (email || leadId > 0) {
+    const [msgRes, evRes] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT id, lead_id, campaign, root_domain, to_email, from_email, subject,
+                delivery_status, status_detail, sent_at,
+                COALESCE(direction, 'outbound') AS direction, COALESCE(body_text, '') AS body_text
+         FROM lead_outreach_attempts
+         WHERE is_test_mode = 0 AND (
+           (? != '' AND LOWER(TRIM(to_email)) = ?)
+           OR (? > 0 AND lead_id = ?)
+         )
+         ORDER BY sent_at ASC, id ASC
+         LIMIT 50`
+      ).bind(email, email, leadId, leadId).all<Record<string, unknown>>().catch(() => ({ results: [] })),
+      leadId > 0
+        ? c.env.DB.prepare(
+            `SELECT event_type, event_at, link_url
+             FROM brevo_events
+             WHERE lead_id = ?
+             ORDER BY event_at DESC, id DESC
+             LIMIT 15`
+          ).bind(leadId).all<Record<string, unknown>>().catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+    ]);
+    messages = msgRes.results || [];
+    events = evRes.results || [];
+  }
+
+  return c.json({ ok: true, inquiry: inq, lead, messages, events });
+});
+
 app.patch('/api/inquiries/:id', async (c) => {
   const id = Number(c.req.param('id'));
   const { status } = await c.req.json<{ status: string }>();
