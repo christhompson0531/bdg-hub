@@ -3098,7 +3098,7 @@ async function reconcilePassThroughCharges(
     if (d) domainToClient.set(d, Number(s.client_id));
   }
 
-  let txQuery = "SELECT id, tx_date, type, category, description, amount, client_id, is_billable, billed_invoice_id FROM transactions WHERE type = 'expense'";
+  let txQuery = "SELECT id, tx_date, type, category, description, amount, client_id, is_billable, billed_invoice_id, COALESCE(pass_through_verified, 0) AS pass_through_verified FROM transactions WHERE type = 'expense'";
   const binds: Array<string | number> = [];
   if (opts.txIds && opts.txIds.length > 0) {
     txQuery += ` AND id IN (${opts.txIds.map(() => '?').join(',')})`;
@@ -3115,6 +3115,7 @@ async function reconcilePassThroughCharges(
     client_id: number | null;
     is_billable: number;
     billed_invoice_id: number | null;
+    pass_through_verified: number;
   }>();
 
   let scanned = 0;
@@ -3129,7 +3130,7 @@ async function reconcilePassThroughCharges(
   for (const tx of txRes.results || []) {
     const baseDesc = stripOldRegistrarTag(tx.description || '');
     const info = detectRegistrarInfo(baseDesc);
-    if (!info) continue;
+    if (!info && !(tx.is_billable && tx.client_id)) continue;
     scanned++;
 
     let matchedClientId: number | null = tx.client_id ? Number(tx.client_id) : null;
@@ -3183,24 +3184,26 @@ async function reconcilePassThroughCharges(
       }
     }
 
-    const domLabel = info.domains.length ? ` · ${info.domains.join(', ')}` : '';
+    const domLabel = info && info.domains.length ? ` · ${info.domains.join(', ')}` : '';
     let tagSuffix = '';
     let newBillable = tx.is_billable ? 1 : 0;
 
-    if (matchedClientId && clientById.has(matchedClientId)) {
-      const clName = clientById.get(matchedClientId)!.name;
-      tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Pass-Through: ${clName}]`;
-      newBillable = 1;
-      matchedClients++;
-    } else if (isInternal) {
-      tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Internal BDG]`;
-      internalCount++;
-    } else {
-      tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Review: Assign Client]`;
-      needsReviewCount++;
+    if (info) {
+      if (matchedClientId && clientById.has(matchedClientId)) {
+        const clName = clientById.get(matchedClientId)!.name;
+        tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Pass-Through: ${clName}]`;
+        newBillable = 1;
+        matchedClients++;
+      } else if (isInternal) {
+        tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Internal BDG]`;
+        internalCount++;
+      } else {
+        tagSuffix = ` [${info.vendor} · ${info.kind}${domLabel} → Review: Assign Client]`;
+        needsReviewCount++;
+      }
     }
 
-    const newDesc = `${baseDesc}${tagSuffix}`;
+    const newDesc = tagSuffix ? `${baseDesc}${tagSuffix}` : (tx.description || baseDesc);
     if (newDesc !== tx.description || (matchedClientId && matchedClientId !== tx.client_id) || newBillable !== tx.is_billable) {
       await db
         .prepare('UPDATE transactions SET description = ?, client_id = COALESCE(?, client_id), is_billable = ? WHERE id = ?')
@@ -3209,9 +3212,11 @@ async function reconcilePassThroughCharges(
       tagged++;
     }
 
-    // Auto-invoice recent unbilled pass-through charges onto oldest open/unpaid invoice (or open a new draft invoice)
+    // Auto-invoice verified unbilled pass-through charges onto the latest unpaid invoice (or open a new one)
+    const isVerified = Boolean(tx.pass_through_verified) || Boolean(opts.txIds && opts.txIds.length > 0);
     if (
       autoInvoice &&
+      isVerified &&
       matchedClientId &&
       newBillable === 1 &&
       !tx.billed_invoice_id &&
@@ -3220,7 +3225,7 @@ async function reconcilePassThroughCharges(
     ) {
       let inv = await db
         .prepare(
-          "SELECT id, invoice_no FROM invoices WHERE client_id = ? AND is_deleted = 0 AND status IN ('draft', 'unpaid', 'open', 'overdue') ORDER BY invoice_date ASC, id ASC LIMIT 1"
+          "SELECT id, invoice_no FROM invoices WHERE client_id = ? AND is_deleted = 0 AND status IN ('draft', 'unpaid', 'open', 'overdue') ORDER BY invoice_date DESC, id DESC LIMIT 1"
         )
         .bind(matchedClientId)
         .first<{ id: number; invoice_no: string }>();
@@ -3247,7 +3252,7 @@ async function reconcilePassThroughCharges(
         createdInvoices++;
       }
 
-      const itemDesc = `${info.vendor} ${info.kind}${domLabel} (pass-through from ${tx.tx_date})`;
+      const itemDesc = baseDesc || `${info?.vendor || 'Pass-Through'} ${info?.kind || 'Charge'}${domLabel} (${tx.tx_date})`;
       await db
         .prepare(
           `INSERT INTO invoice_items (invoice_id, entry_date, description, qty, unit_price, is_taxable, line_total, source_transaction_id)
@@ -3689,7 +3694,15 @@ app.patch('/api/transactions/:id', async (c) => {
       id
     )
     .run();
-  return c.json({ ok: true, id });
+  let invoiced = null;
+  if (b.pass_through_verified) {
+    invoiced = await reconcilePassThroughCharges(c.env.DB, {
+      autoInvoice: true,
+      minDate: '2026-09-01',
+      txIds: [id],
+    });
+  }
+  return c.json({ ok: true, id, invoiced });
 });
 
 app.delete('/api/transactions/:id', async (c) => {
@@ -4955,7 +4968,15 @@ app.patch('/api/sites/:id', async (c) => {
       id
     )
     .run();
-  return c.json({ ok: true, id });
+  let invoiced = null;
+  if (b.pass_through_verified) {
+    invoiced = await reconcilePassThroughCharges(c.env.DB, {
+      autoInvoice: true,
+      minDate: '2026-09-01',
+      txIds: [id],
+    });
+  }
+  return c.json({ ok: true, id, invoiced });
 });
 
 app.delete('/api/sites/:id', async (c) => {

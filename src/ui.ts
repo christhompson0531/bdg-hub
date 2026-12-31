@@ -3969,8 +3969,11 @@ async function confirmPassThrough(id) {
     body: JSON.stringify({ pass_through_verified: true }),
   });
   if (res.ok) {
-    toast('Customer assignment confirmed');
+    const d = await res.json().catch(() => ({}));
+    const act = d.invoiced && d.invoiced.actions && d.invoiced.actions[0];
+    toast(act && act.invoiceNo ? ('Confirmed & added to invoice #' + act.invoiceNo) : 'Customer assignment confirmed');
     await loadTransactions();
+    loadDashboard();
   } else {
     toast('Failed to confirm assignment', false);
   }
