@@ -7529,6 +7529,11 @@ async function runAutoSendBatch(
       if (!em || blockedEmails.has(em) || blockedDomains.has(dom) || seenBatchEmails.has(em)) return false;
       seenBatchEmails.add(em);
       return true;
+    }).sort((a, b) => {
+      const pa = getLocalSendPriority(inferLeadTimezone(String(a.state || ''), String(a.city || ''), String(a.country || 'US')), true);
+      const pb = getLocalSendPriority(inferLeadTimezone(String(b.state || ''), String(b.city || ''), String(b.country || 'US')), true);
+      if (pa !== pb) return pa - pb;
+      return Number(b.revenue_score || 0) - Number(a.revenue_score || 0);
     });
     if (filtered.length > 0) {
       effectiveCampaign = camp.slug;
@@ -7579,6 +7584,114 @@ async function runAutoSendBatch(
   };
 }
 
+function inferLeadTimezone(state?: string | null, city?: string | null, country?: string | null): string {
+  const c = String(country || 'US').trim().toUpperCase();
+  const s = String(state || '').trim().toUpperCase();
+  const ct = String(city || '').trim().toLowerCase();
+  if (c && c !== 'US' && c !== 'USA' && c !== 'UNITED STATES') {
+    if (c === 'CA' || c === 'CANADA') {
+      if (['BC', 'YT'].includes(s)) return 'America/Vancouver';
+      if (['AB', 'NT'].includes(s)) return 'America/Edmonton';
+      if (['MB', 'SK'].includes(s)) return 'America/Winnipeg';
+      return 'America/Toronto';
+    }
+    if (c === 'GB' || c === 'UK') return 'Europe/London';
+    if (c === 'AU') return 'Australia/Sydney';
+    return 'America/Los_Angeles';
+  }
+  const splitCityTz: Record<string, Record<string, string>> = {
+    TX: { 'el paso': 'America/Denver' },
+    FL: { 'pensacola': 'America/Chicago', 'panama city': 'America/Chicago', 'tallahassee': 'America/New_York' },
+    TN: { 'memphis': 'America/Chicago', 'nashville': 'America/Chicago', 'clarksville': 'America/Chicago', 'knoxville': 'America/New_York', 'chattanooga': 'America/New_York' },
+    KY: { 'louisville': 'America/New_York', 'lexington': 'America/New_York', 'bowling green': 'America/Chicago', 'owensboro': 'America/Chicago' },
+    IN: { 'gary': 'America/Chicago', 'evansville': 'America/Chicago' },
+    OR: { 'ontario': 'America/Denver' },
+    ID: { 'coeur d\'alene': 'America/Los_Angeles', 'lewiston': 'America/Los_Angeles' },
+    KS: { 'goodland': 'America/Denver' },
+    NE: { 'scottsbluff': 'America/Denver' },
+    ND: { 'dickinson': 'America/Denver' },
+    SD: { 'rapid city': 'America/Denver' },
+  };
+  if (splitCityTz[s] && splitCityTz[s][ct]) return splitCityTz[s][ct];
+  const stateTz: Record<string, string> = {
+    CT: 'America/New_York', DE: 'America/New_York', FL: 'America/New_York', GA: 'America/New_York',
+    IN: 'America/New_York', KY: 'America/New_York', ME: 'America/New_York', MD: 'America/New_York',
+    MA: 'America/New_York', MI: 'America/New_York', NH: 'America/New_York', NJ: 'America/New_York',
+    NY: 'America/New_York', NC: 'America/New_York', OH: 'America/New_York', PA: 'America/New_York',
+    RI: 'America/New_York', SC: 'America/New_York', VT: 'America/New_York', VA: 'America/New_York',
+    WV: 'America/New_York', DC: 'America/New_York',
+    AL: 'America/Chicago', AR: 'America/Chicago', IL: 'America/Chicago', IA: 'America/Chicago',
+    KS: 'America/Chicago', LA: 'America/Chicago', MN: 'America/Chicago', MS: 'America/Chicago',
+    MO: 'America/Chicago', NE: 'America/Chicago', ND: 'America/Chicago', OK: 'America/Chicago',
+    SD: 'America/Chicago', TN: 'America/Chicago', TX: 'America/Chicago', WI: 'America/Chicago',
+    CO: 'America/Denver', ID: 'America/Denver', MT: 'America/Denver', NM: 'America/Denver',
+    UT: 'America/Denver', WY: 'America/Denver',
+    AZ: 'America/Phoenix',
+    CA: 'America/Los_Angeles', NV: 'America/Los_Angeles', OR: 'America/Los_Angeles', WA: 'America/Los_Angeles',
+    AK: 'America/Anchorage', HI: 'Pacific/Honolulu',
+  };
+  return stateTz[s] || 'America/Los_Angeles';
+}
+
+function getLocalSendPriority(tz: string, preferMidweek: boolean, now = new Date()): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      weekday: 'short',
+      hour: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const wd = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
+    const hr = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
+    const isWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(wd);
+    const isMidweek = ['Tue', 'Wed', 'Thu'].includes(wd);
+    const isMorning = hr >= 7 && hr <= 10;
+    const isBizHours = hr >= 7 && hr <= 16;
+    if (preferMidweek) {
+      if (isMidweek && isMorning) return 0;
+      if (isWeekday && isMorning) return 1;
+      if (isMidweek && isBizHours) return 2;
+      if (isWeekday && isBizHours) return 3;
+      return 4;
+    }
+    if (isWeekday && isMorning) return 0;
+    if (isWeekday && isBizHours) return 1;
+    return 2;
+  } catch {
+    return 2;
+  }
+}
+
+async function generateIssueMitigationNote(env: AppEnv, rootDomain: string, issuesJson: unknown): Promise<string> {
+  let details: string[] = [];
+  try {
+    const parsed = (typeof issuesJson === 'string' ? JSON.parse(issuesJson) : issuesJson) as Array<{ code?: string; detail?: string } | string>;
+    if (Array.isArray(parsed)) {
+      details = parsed.map((x) => (typeof x === 'string' ? x : String(x?.detail || x?.code || ''))).filter(Boolean).slice(0, 3);
+    }
+  } catch {
+    details = [];
+  }
+  const fallback = details.length > 0
+    ? `Specifically, we'd address ${details[0].toLowerCase()}${details.length > 1 ? ` (plus ${details.length - 1} other quick item${details.length > 2 ? 's' : ''})` : ''} without rebuilding your site — typically wrapped up in 24–48 hours with zero downtime.`
+    : `Specifically, we can fix the technical issues we flagged on ${rootDomain} cleanly without a full rebuild — usually within 24–48 hours and zero downtime.`;
+
+  if (!env.AI || details.length === 0) return fallback;
+  try {
+    const prompt = `Write 1-2 short, plain-English, non-salesy sentences (max 45 words total) explaining how a small web agency mitigates these verified issues on ${rootDomain}: ${details.join('; ')}. Do NOT include greetings, signatures, exclamation marks, or hype. Just state the practical fix and zero-downtime approach.`;
+    const raw = (await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
+      prompt,
+      max_tokens: 90,
+      temperature: 0.25,
+    })) as { response?: string };
+    const text = String(raw?.response || '').trim().replace(/^["']|["']$/g, '').replace(/\s+/g, ' ');
+    if (text.length >= 20 && text.length <= 340) return text;
+  } catch {
+    // fall back cleanly
+  }
+  return fallback;
+}
+
 async function runAutoFollowUpBatch(
   env: AppEnv,
   opts: { maxToSend?: number; minDays?: number; dryRun?: boolean } = {}
@@ -7590,7 +7703,7 @@ async function runAutoFollowUpBatch(
   if (!cs.outreach_auto_send_enabled) {
     return { skipped: true, reason: 'disabled', sentNow: 0, sentLeads: [], errors: [] };
   }
-  const maxToSend = Math.max(1, Math.min(10, Math.round(Number(opts.maxToSend ?? 5))));
+  const maxToSend = Math.max(1, Math.min(25, Math.round(Number(opts.maxToSend ?? 15))));
   const minDays = Math.max(3, Math.min(30, Math.round(Number(opts.minDays ?? 5))));
   const { results } = await env.DB.prepare(
     `SELECT * FROM leads
@@ -7617,14 +7730,21 @@ async function runAutoFollowUpBatch(
      ORDER BY (CASE WHEN brevo_status = 'clicked' THEN 0 WHEN brevo_status = 'opened' THEN 1 ELSE 2 END), sent_at ASC
      LIMIT ?`
   )
-    .bind(`-${minDays} days`, maxToSend)
+    .bind(`-${minDays} days`, maxToSend * 3)
     .all<Record<string, unknown>>();
 
-  const candidates = results || [];
+  const candidates = (results || [])
+    .sort((a, b) => {
+      const pa = getLocalSendPriority(inferLeadTimezone(String(a.state || ''), String(a.city || ''), String(a.country || 'US')), false);
+      const pb = getLocalSendPriority(inferLeadTimezone(String(b.state || ''), String(b.city || ''), String(b.country || 'US')), false);
+      if (pa !== pb) return pa - pb;
+      return Number(b.revenue_score || 0) - Number(a.revenue_score || 0);
+    })
+    .slice(0, maxToSend);
   if (opts.dryRun) {
     return {
       dryRun: true,
-      candidates: candidates.map((l) => ({ id: Number(l.id), root_domain: String(l.root_domain || ''), email: String(l.contact_email || ''), brevo_status: String(l.brevo_status || '') })),
+      candidates: candidates.map((l) => ({ id: Number(l.id), root_domain: String(l.root_domain || ''), email: String(l.contact_email || ''), brevo_status: String(l.brevo_status || ''), tz: inferLeadTimezone(String(l.state || ''), String(l.city || ''), String(l.country || 'US')) })),
     };
   }
 
@@ -7642,9 +7762,10 @@ async function runAutoFollowUpBatch(
     const dnc = await lookupDncGuardrail(env.DB, email, rootDomain, id);
     if (dnc.blocked) continue;
 
+    const mitigation = await generateIssueMitigationNote(env, rootDomain, lead.issues_json);
     const origSubject = String(lead.draft_subject || `Quick heads-up on ${rootDomain}`).trim();
     const subject = origSubject.toLowerCase().startsWith('re:') ? origSubject : `Re: ${origSubject}`;
-    const body = `Hi ${company} team,\n\nJust floating this back up in case it got buried — happy to send over the quick 2-minute breakdown for ${rootDomain} or take care of the fix this week if helpful.\n\nNo worries at all if it's not a priority right now.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
+    const body = `Hi ${company} team,\n\nQuick follow-up on my note about ${rootDomain} in case it got buried.\n\n${mitigation}\n\nHappy to share a short 2-minute breakdown or handle it this week — no worries at all if it isn't a priority right now.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
 
     const res = await sendLeadOutreachEmail(env, reqUrl, lead, {
       toEmail: email,
@@ -7675,10 +7796,15 @@ async function runHotOpensFollowUpBatch(
   if (!cs.outreach_auto_send_enabled) {
     return { skipped: true, reason: 'disabled', sentNow: 0, sentLeads: [], errors: [] };
   }
-  const maxToSend = Math.max(1, Math.min(15, Math.round(Number(opts.maxToSend ?? 10))));
-  const minHours = Math.max(4, Math.min(168, Math.round(Number(opts.minHours ?? 18))));
+  const maxToSend = Math.max(1, Math.min(25, Math.round(Number(opts.maxToSend ?? 20))));
+  const minHours = Math.max(4, Math.min(168, Math.round(Number(opts.minHours ?? 24))));
   const { results } = await env.DB.prepare(
     `SELECT leads.*,
+       (CASE WHEN clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120 THEN 1 ELSE 2 END) AS hot_tier,
+       (SELECT COUNT(*) FROM brevo_events be
+        WHERE be.lead_id = leads.id
+          AND be.event_type IN ('opened','clicked')
+          AND (julianday(be.event_at) - julianday(leads.sent_at)) * 86400 >= 120) AS real_open_events,
        (SELECT COUNT(*) FROM brevo_events be
         WHERE be.lead_id = leads.id
           AND be.event_type IN ('opened','proxy_opened','clicked')
@@ -7691,16 +7817,18 @@ async function runHotOpensFollowUpBatch(
        AND unsubscribed_at IS NULL
        AND bounced_at IS NULL
        AND sent_at IS NOT NULL
-       AND sent_at <= datetime('now', ?)
        AND COALESCE(contact_email, '') != ''
        AND (
-         (clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120)
+         (clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120 AND sent_at <= datetime('now', ?))
          OR (
-           SELECT COUNT(*) FROM brevo_events be
-           WHERE be.lead_id = leads.id
-             AND be.event_type IN ('opened','proxy_opened','clicked')
-             AND (julianday(be.event_at) - julianday(leads.sent_at)) * 86400 >= 120
-         ) >= 2
+           sent_at <= datetime('now', '-48 hours')
+           AND (
+             SELECT COUNT(*) FROM brevo_events be
+             WHERE be.lead_id = leads.id
+               AND be.event_type IN ('opened','proxy_opened','clicked')
+               AND (julianday(be.event_at) - julianday(leads.sent_at)) * 86400 >= 120
+           ) >= 2
+         )
        )
        AND NOT EXISTS (
          SELECT 1 FROM lead_do_not_contact d
@@ -7712,17 +7840,23 @@ async function runHotOpensFollowUpBatch(
          WHERE lower(trim(sp.sender_email)) = lower(trim(leads.contact_email))
            AND (sp.replied_at IS NOT NULL OR sp.status IN ('replied', 'customer', 'do_not_contact'))
        )
-     ORDER BY
-       (CASE WHEN clicked_at IS NOT NULL AND (julianday(clicked_at) - julianday(sent_at)) * 86400 >= 120 THEN 0 ELSE 1 END),
-       human_open_events DESC,
-       revenue_score DESC,
-       sent_at ASC
+     ORDER BY hot_tier ASC, real_open_events DESC, human_open_events DESC, revenue_score DESC, sent_at ASC
      LIMIT ?`
   )
-    .bind(`-${minHours} hours`, maxToSend)
+    .bind(`-${minHours} hours`, maxToSend * 3)
     .all<Record<string, unknown>>();
 
-  const candidates = results || [];
+  const candidates = (results || [])
+    .sort((a, b) => {
+      const ta = Number(a.hot_tier || 2);
+      const tb = Number(b.hot_tier || 2);
+      if (ta !== tb) return ta - tb;
+      const pa = getLocalSendPriority(inferLeadTimezone(String(a.state || ''), String(a.city || ''), String(a.country || 'US')), false);
+      const pb = getLocalSendPriority(inferLeadTimezone(String(b.state || ''), String(b.city || ''), String(b.country || 'US')), false);
+      if (pa !== pb) return pa - pb;
+      return Number(b.revenue_score || 0) - Number(a.revenue_score || 0);
+    })
+    .slice(0, maxToSend);
   if (opts.dryRun) {
     return {
       dryRun: true,
@@ -7731,7 +7865,10 @@ async function runHotOpensFollowUpBatch(
         root_domain: String(l.root_domain || ''),
         email: String(l.contact_email || ''),
         brevo_status: String(l.brevo_status || ''),
+        hot_tier: Number(l.hot_tier || 2),
+        real_open_events: Number(l.real_open_events || 0),
         human_open_events: Number(l.human_open_events || 0),
+        tz: inferLeadTimezone(String(l.state || ''), String(l.city || ''), String(l.country || 'US')),
       })),
     };
   }
@@ -7750,9 +7887,14 @@ async function runHotOpensFollowUpBatch(
     const dnc = await lookupDncGuardrail(env.DB, email, rootDomain, id);
     if (dnc.blocked) continue;
 
+    const isTier1Click = Number(lead.hot_tier || 2) === 1;
+    const mitigation = await generateIssueMitigationNote(env, rootDomain, lead.issues_json);
     const origSubject = String(lead.draft_subject || `Quick heads-up on ${rootDomain}`).trim();
     const subject = origSubject.toLowerCase().startsWith('re:') ? origSubject : `Re: ${origSubject}`;
-    const body = `Hi ${company} team,\n\nQuick follow-up on my note about ${rootDomain} — happy to send over the 2-minute breakdown of what we spotted or knock out the quick fix for you this week if it's on your radar.\n\nNo pressure at all if timing isn't right.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
+    const opener = isTier1Click
+      ? `Saw you had a chance to check out my note on ${rootDomain} — wanted to share a quick line on how we'd tackle it:`
+      : `Quick follow-up on my note about ${rootDomain} — in case it's on your radar this week:`;
+    const body = `Hi ${company} team,\n\n${opener}\n\n${mitigation}\n\nHappy to send over the 2-minute breakdown or knock this out for you — no pressure at all if timing isn't right.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
 
     const res = await sendLeadOutreachEmail(env, reqUrl, lead, {
       toEmail: email,
@@ -7771,6 +7913,120 @@ async function runHotOpensFollowUpBatch(
 
   return { sentNow: sentLeads.length, sentLeads, errors };
 }
+
+async function runTouch3EngagedFollowUpBatch(
+  env: AppEnv,
+  opts: { maxToSend?: number; minDays?: number; dryRun?: boolean } = {}
+) {
+  if (env.STAGING_MODE === 'true' || !env.BREVO_API_KEY?.trim()) {
+    return { skipped: true, reason: 'staging_or_missing_key', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const cs = await getCompanySettings(env.DB, env);
+  if (!cs.outreach_auto_send_enabled) {
+    return { skipped: true, reason: 'disabled', sentNow: 0, sentLeads: [], errors: [] };
+  }
+  const maxToSend = Math.max(1, Math.min(20, Math.round(Number(opts.maxToSend ?? 10))));
+  const minDays = Math.max(3, Math.min(30, Math.round(Number(opts.minDays ?? 5))));
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM leads
+     WHERE status = 'sent'
+       AND COALESCE(outreach_count, 0) = 2
+       AND (brevo_status IN ('opened', 'clicked') OR opened_at IS NOT NULL OR clicked_at IS NOT NULL)
+       AND replied_at IS NULL
+       AND COALESCE(TRIM(reply_snippet), '') = ''
+       AND unsubscribed_at IS NULL
+       AND bounced_at IS NULL
+       AND sent_at IS NOT NULL
+       AND sent_at <= datetime('now', ?)
+       AND COALESCE(contact_email, '') != ''
+       AND NOT EXISTS (
+         SELECT 1 FROM lead_do_not_contact d
+         WHERE (d.email != '' AND lower(d.email) = lower(leads.contact_email))
+            OR (d.root_domain != '' AND lower(d.root_domain) = lower(leads.root_domain))
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM spam_prospects sp
+         WHERE lower(trim(sp.sender_email)) = lower(trim(leads.contact_email))
+           AND (sp.replied_at IS NOT NULL OR sp.status IN ('replied', 'customer', 'do_not_contact'))
+       )
+     ORDER BY (CASE WHEN clicked_at IS NOT NULL THEN 0 ELSE 1 END), revenue_score DESC, sent_at ASC
+     LIMIT ?`
+  )
+    .bind(`-${minDays} days`, maxToSend * 3)
+    .all<Record<string, unknown>>();
+
+  const candidates = (results || [])
+    .sort((a, b) => {
+      const pa = getLocalSendPriority(inferLeadTimezone(String(a.state || ''), String(a.city || ''), String(a.country || 'US')), false);
+      const pb = getLocalSendPriority(inferLeadTimezone(String(b.state || ''), String(b.city || ''), String(b.country || 'US')), false);
+      if (pa !== pb) return pa - pb;
+      return Number(b.revenue_score || 0) - Number(a.revenue_score || 0);
+    })
+    .slice(0, maxToSend);
+
+  if (opts.dryRun) {
+    return {
+      dryRun: true,
+      candidates: candidates.map((l) => ({
+        id: Number(l.id),
+        root_domain: String(l.root_domain || ''),
+        email: String(l.contact_email || ''),
+        brevo_status: String(l.brevo_status || ''),
+        tz: inferLeadTimezone(String(l.state || ''), String(l.city || ''), String(l.country || 'US')),
+      })),
+    };
+  }
+
+  const reqUrl = env.APP_BASE_URL || 'https://cakeboot.bootstrapdigitalgroup.com';
+  const calendlyUrl = String((env as unknown as Record<string, unknown>).CALENDLY_URL || '').trim();
+  const scheduleLine = calendlyUrl
+    ? `Or if it's easier, you can grab a quick slot on Calendly whenever works for you: ${calendlyUrl}`
+    : `Or if you'd prefer a quick link to pick a time on Calendly, just reply "link" and I'll send it over.`;
+
+  const sentLeads: Array<{ id: number; root_domain: string; email: string; messageId: string }> = [];
+  const errors: Array<{ id: number; root_domain: string; error: string }> = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0) await sleepMs(1500);
+    const lead = candidates[i];
+    const id = Number(lead.id);
+    const email = String(lead.contact_email || '').trim().toLowerCase();
+    const rootDomain = String(lead.root_domain || '');
+    const company = String(lead.company_name || rootDomain).trim();
+    const dnc = await lookupDncGuardrail(env.DB, email, rootDomain, id);
+    if (dnc.blocked) continue;
+
+    const origSubject = String(lead.draft_subject || `Quick heads-up on ${rootDomain}`).trim();
+    const subject = origSubject.toLowerCase().startsWith('re:') ? origSubject : `Re: ${origSubject}`;
+    const body = `Hi ${company} team,\n\nLast quick note from me on ${rootDomain} — I definitely don't want to crowd your inbox.\n\nIf you'd like to talk through the items we spotted, we're happy to do a brief phone call during your business hours with the founder/director of Bootstrap Digital Group. ${scheduleLine}\n\nWhatever you're most comfortable with — and if now isn't the right time, no problem at all.\n\nBest,\nChris Thompson\nBootstrap Digital Group | San Jose, CA\nhttps://bootstrapdigitalgroup.com`;
+
+    const res = await sendLeadOutreachEmail(env, reqUrl, lead, {
+      toEmail: email,
+      subject,
+      message: body,
+      testMode: false,
+      enforceDailyCap: false,
+    });
+    if (res.ok) {
+      sentLeads.push({ id, root_domain: rootDomain, email, messageId: res.messageId || '' });
+    } else {
+      errors.push({ id, root_domain: rootDomain, error: res.error || 'Unknown error' });
+      if (res.rateLimited) break;
+    }
+  }
+
+  return { sentNow: sentLeads.length, sentLeads, errors };
+}
+
+app.post('/api/leads/touch3-followup', async (c) => {
+  const b = await c.req.json<{ maxToSend?: number; minDays?: number; dryRun?: boolean }>().catch(() => ({} as { maxToSend?: number; minDays?: number; dryRun?: boolean }));
+  const res = await runTouch3EngagedFollowUpBatch(c.env, {
+    maxToSend: b.maxToSend,
+    minDays: b.minDays,
+    dryRun: Boolean(b.dryRun),
+  });
+  return c.json({ ok: true, ...res });
+});
 
 app.post('/api/leads/auto-followup', async (c) => {
   const b = await c.req.json<{ maxToSend?: number; minDays?: number; dryRun?: boolean }>().catch(() => ({} as { maxToSend?: number; minDays?: number; dryRun?: boolean }));
@@ -8897,17 +9153,19 @@ async function executeCloudflareAutomation(key: string, env: AppEnv, triggerType
   }
   if (key === 'cf-day5-followup') {
     return runTrackedAutomation(env, key, triggerType, async () => {
-      const r = await runAutoFollowUpBatch(env, { maxToSend: 5, minDays: 5 });
+      const r = await runAutoFollowUpBatch(env, { maxToSend: 15, minDays: 5 });
+      const r3 = await runTouch3EngagedFollowUpBatch(env, { maxToSend: 10, minDays: 5 });
       const sent = 'sentNow' in r ? Number(r.sentNow || 0) : 0;
-      const msg = 'skipped' in r && r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${sent} Day-5 follow-ups`;
-      return { summary: msg, details: r as unknown as Record<string, unknown> };
+      const sent3 = 'sentNow' in r3 ? Number(r3.sentNow || 0) : 0;
+      const msg = 'skipped' in r && r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${sent} Day-5 Touch-2 + ${sent3} Engaged Touch-3 follow-ups`;
+      return { summary: msg, details: { touch2: r, touch3: r3 } as unknown as Record<string, unknown> };
     });
   }
   if (key === 'cf-hot-opens-followup') {
     return runTrackedAutomation(env, key, triggerType, async () => {
-      const r = await runHotOpensFollowUpBatch(env, { maxToSend: 10, minHours: 18 });
+      const r = await runHotOpensFollowUpBatch(env, { maxToSend: 20, minHours: 24 });
       const sent = 'sentNow' in r ? Number(r.sentNow || 0) : 0;
-      const msg = 'skipped' in r && r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${sent} Hot-Opens follow-ups`;
+      const msg = 'skipped' in r && r.skipped ? `Skipped (${r.reason || 'disabled'})` : `Sent ${sent} Tiered Hot-Opens follow-ups`;
       return { summary: msg, details: r as unknown as Record<string, unknown> };
     });
   }
