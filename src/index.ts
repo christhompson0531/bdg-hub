@@ -9501,7 +9501,7 @@ app.get('/api/automations', async (c) => {
     });
   }
 
-  const [svcRes, stats24Res, stats7dRes] = await Promise.all([
+  const [svcRes, stats24Res, stats7dRes, campRes, campSentRes] = await Promise.all([
     c.env.DB.prepare('SELECT * FROM automation_services ORDER BY runtime ASC, category ASC, name ASC').all<Record<string, unknown>>(),
     c.env.DB.prepare(
       `SELECT service_key,
@@ -9520,6 +9520,14 @@ app.get('/api/automations', async (c) => {
        WHERE created_at >= datetime('now', '-7 days')
        GROUP BY service_key`
     ).all<{ service_key: string; runs_7d: number; errors_7d: number }>(),
+    c.env.DB.prepare(`SELECT slug, name, status, daily_cap FROM lead_campaigns`).all<{ slug: string; name: string; status: string; daily_cap: number }>(),
+    c.env.DB.prepare(
+      `SELECT campaign, COUNT(*) AS sent_today
+       FROM lead_outreach_attempts
+       WHERE direction = 'outbound' AND is_test_mode = 0
+         AND sent_at >= datetime('now', '-8 hours', 'start of day', '+8 hours')
+       GROUP BY campaign`
+    ).all<{ campaign: string; sent_today: number }>(),
   ]);
 
   let runsSql = 'SELECT r.*, s.name as service_name, s.runtime FROM automation_runs r LEFT JOIN automation_services s ON s.service_key = r.service_key WHERE 1=1';
@@ -9579,6 +9587,20 @@ app.get('/api/automations', async (c) => {
   const failingCount = services.filter((s) => s.health_state === 'failing').length;
   const staleCount = services.filter((s) => s.health_state === 'stale').length;
 
+  const sentByCamp = new Map((campSentRes.results || []).map((r) => [String(r.campaign || ''), Number(r.sent_today || 0)]));
+  const campaignStats: Record<string, { name: string; status: string; daily_cap: number; sent_today: number }> = {};
+  let totalCap = 0;
+  let totalSentToday = 0;
+  for (const camp of (campRes.results || [])) {
+    const slug = String(camp.slug || '');
+    const cap = Number(camp.daily_cap || 0);
+    const sent = sentByCamp.get(slug) || 0;
+    campaignStats[slug] = { name: String(camp.name || slug), status: String(camp.status || ''), daily_cap: cap, sent_today: sent };
+    if (String(camp.status || '') === 'active') totalCap += cap;
+    totalSentToday += sent;
+  }
+  campaignStats.__all__ = { name: 'All Active Campaigns', status: 'active', daily_cap: totalCap, sent_today: totalSentToday };
+
   const payload = {
     kpis: {
       totalServices: services.length,
@@ -9590,6 +9612,7 @@ app.get('/api/automations', async (c) => {
       failureRate24h: total24h > 0 ? Number(((errors24h / total24h) * 100).toFixed(1)) : 0,
     },
     services,
+    campaign_stats: campaignStats,
     runs: runsRes.results || [],
     updatedAt: new Date().toISOString(),
   };

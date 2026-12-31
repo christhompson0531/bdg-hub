@@ -7099,12 +7099,43 @@ async function loadAutomations() {
     if (svcKey) svcSel.value = svcKey;
   }
 
+  const campStats = d.campaign_stats || {};
+  const SVC_CAMPAIGN_MAP = {
+    'pi-brave-industrial': 'bdg-us-industrial',
+    'pi-brave-heartland': 'bdg-usa-heartland',
+    'pi-npi-medical-scout': 'bdg-medical-dental',
+    'pi-osm-nightly': 'bdg-local',
+    'pi-opendata-scout': 'bdg-local',
+    'pi-intent-feed-monitor': 'bdg-intent-feeds',
+    'cf-spam-send': 'bdg-spam-buyers',
+    'pi-source-expander': '__all__',
+    'pi-growth-optimizer': '__all__',
+    'pi-deep-crawl-enricher': '__all__',
+    'pi-idle-value-worker': '__all__',
+    'pi-brave-eom-sweeper': '__all__',
+    'pi-upwork-monitor': '__all__',
+  };
+  const SCOUT_CAMPAIGN_KEYS = new Set([
+    'pi-npi-medical-scout', 'pi-source-expander', 'pi-growth-optimizer',
+    'pi-brave-industrial', 'pi-brave-heartland', 'pi-osm-nightly',
+    'pi-opendata-scout', 'pi-brave-eom-sweeper', 'pi-idle-value-worker',
+    'pi-deep-crawl-enricher', 'pi-intent-feed-monitor', 'pi-upwork-monitor',
+  ]);
+
   const renderAutoCard = (s) => {
     const hs = s.health_state || 'unknown';
     const dotColor = hs === 'healthy' ? '#10b981' : hs === 'stale' ? '#f59e0b' : hs === 'failing' ? '#ef4444' : '#94a3b8';
     const badgeCls = hs === 'healthy' ? 'b-up' : hs === 'stale' ? 'b-sent' : hs === 'failing' ? 'b-down' : 'b-archived';
     const rtLabel = s.runtime === 'cloudflare_worker' ? 'Cloudflare Worker' : (s.runtime === 'bootpie_cron' ? 'bootpie Cron' : 'bootpie n8n');
     const isCf = s.runtime === 'cloudflare_worker' && s.category !== 'customer';
+    const campSlug = SVC_CAMPAIGN_MAP[s.service_key];
+    const cs = campSlug ? campStats[campSlug] : null;
+    const campBarHtml = cs
+      ? '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.25);padding:6px 9px;border-radius:7px">' +
+          '<span style="color:var(--muted)">' + esc(campSlug === '__all__' ? 'All Campaigns' : campSlug) + '</span>' +
+          '<span><strong>' + (cs.sent_today || 0) + '</strong> sent today · Budget: <strong>' + (cs.daily_cap || 0) + '/day</strong></span>' +
+        '</div>'
+      : '';
     return '<div class="card" data-svc="' + esc(s.service_key) + '" onclick="openAutomationDetail(this.dataset.svc)" title="Click to inspect monitored targets, telemetry &amp; settings" style="cursor:pointer;padding:14px;border-left:3px solid ' + dotColor + ';display:flex;flex-direction:column;gap:8px;transition:transform .12s,border-color .12s">' +
       '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">' +
         '<div><div style="font-weight:700;font-size:14px">' + esc(s.name) + '</div>' +
@@ -7117,6 +7148,7 @@ async function loadAutomations() {
         '<div><span style="color:var(--muted)">24h Fail:</span> <strong class="' + (s.failure_rate_24h > 0 ? 'red' : 'green') + '">' + s.failure_rate_24h + '%</strong> (' + s.errors_24h + '/' + s.runs_24h + ')</div>' +
         '<div><span style="color:var(--muted)">7d Fail:</span> <strong>' + s.failure_rate_7d + '%</strong> (' + s.errors_7d + '/' + s.runs_7d + ')</div>' +
       '</div>' +
+      campBarHtml +
       (s.last_error ? '<div style="font-size:11.5px;color:#f87171;background:rgba(239,68,68,.1);padding:6px 8px;border-radius:6px;word-break:break-word">Error (' + (s.consecutive_failures || 1) + 'x): ' + esc(s.last_error) + '</div>' : '') +
       (s.last_summary ? '<div style="font-size:12px;color:var(--text-soft);line-height:1.4">' + esc(s.last_summary) + '</div>' : '<div style="font-size:11.5px;color:var(--muted)">No run summary recorded yet.</div>') +
       '<div style="display:flex;gap:8px;margin-top:auto;padding-top:4px">' +
@@ -7135,10 +7167,12 @@ async function loadAutomations() {
   const bdgSvcs = svcs.filter(s => s.category !== 'customer');
   const custSvcs = svcs.filter(s => s.category === 'customer').sort(byFrequency);
   const groups = [
-    { key: 'infra', title: 'Infrastructure & Uptime', desc: 'Sites, self-healing, watchdog, analytics & push email', cats: ['uptime', 'operations', 'inbox'] },
-    { key: 'finance', title: 'Finance, Billing & Growth', desc: 'Invoices, pass-throughs, card audits & daily 7 AM advisor', cats: ['billing'] },
-    { key: 'leads', title: 'Leads & Outreach', desc: 'Auto-send, Day-5 follow-ups, Brevo signals & spam buyers', cats: ['leads'] },
-    { key: 'security', title: 'Security & Backups', desc: 'SSL auto-renewal, security audits & encrypted off-site backups', cats: ['security', 'backups'] },
+    { key: 'infra', title: 'Infrastructure & Uptime', desc: 'Sites, self-healing, watchdog, analytics & push email', match: s => ['uptime', 'operations', 'inbox'].includes(s.category || 'operations') && !SCOUT_CAMPAIGN_KEYS.has(s.service_key) },
+    { key: 'finance', title: 'Finance, Billing & Growth', desc: 'Invoices, ACH reconciliation, pass-throughs, card audits & daily advisor', match: s => ['billing', 'finance'].includes(s.category || '') },
+    { key: 'leads', title: 'Leads & Outreach', desc: 'Auto-send, Day-5 follow-ups, Brevo signals & spam buyers', match: s => (s.category === 'leads') && !SCOUT_CAMPAIGN_KEYS.has(s.service_key) },
+    { key: 'campaigns', title: 'Campaigns & Lead Scouts', desc: 'Active lead discovery bots, growth optimizer, daily email budgets & sent counts', match: s => SCOUT_CAMPAIGN_KEYS.has(s.service_key) || s.category === 'growth' },
+    { key: 'marketing', title: 'Marketing & Client Reports', desc: 'Weekly SEO blog, monthly newsletter & GA4 client scorecards', match: s => s.category === 'marketing' },
+    { key: 'security', title: 'Security & Backups', desc: 'SSL auto-renewal, security audits & encrypted off-site backups', match: s => ['security', 'backups'].includes(s.category || '') },
   ];
   const gridEl = document.getElementById('auto-services-grid');
   if (gridEl) {
@@ -7147,7 +7181,7 @@ async function loadAutomations() {
     gridEl.style.gap = '18px';
     const renderedKeys = new Set();
     const sections = groups.map(g => {
-      const items = bdgSvcs.filter(s => g.cats.includes(s.category || 'operations')).sort(byFrequency);
+      const items = bdgSvcs.filter(s => !renderedKeys.has(s.service_key) && g.match(s)).sort(byFrequency);
       items.forEach(s => renderedKeys.add(s.service_key));
       if (!items.length) return '';
       const okCnt = items.filter(s => s.health_state === 'healthy').length;
