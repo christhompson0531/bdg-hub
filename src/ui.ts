@@ -987,6 +987,7 @@ export function renderDashboardHtml(opts: {
           <option value="new">New</option>
           <option value="reviewing">Reviewing</option>
           <option value="hired">Hired</option>
+          <option value="archived">Archived</option>
           <option value="spam">Flagged Spam</option>
           <option value="all">All Applicants</option>
         </select>
@@ -8252,6 +8253,7 @@ async function loadApplicants() {
     '<td><span class="badge b-' + (a.status === 'spam' ? 'unpaid' : a.status === 'hired' ? 'up' : 'sent') + '">' + esc(fmtLabel(a.status)) + '</span></td>' +
     '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
     '<button class="btn btn-sm btn-ghost" onclick="viewApplicant(' + a.id + ')">View</button>' +
+    '<button class="btn btn-sm btn-ghost" onclick="openApplicantEditModal(' + a.id + ')">Edit</button>' +
     (a.status !== 'reviewing' && a.status !== 'hired' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'reviewing\\')">Review</button>' : '') +
     (IS_ADMIN && a.status !== 'hired' && a.status !== 'spam' ? '<button class="btn btn-sm btn-green" onclick="hireApplicant(' + a.id + ')">Hire &rarr; Team</button>' : '') +
     (a.status !== 'spam' ? '<button class="btn btn-sm btn-ghost" onclick="setAppStatus(' + a.id + ', \\'spam\\')">Spam</button>' : '') +
@@ -8261,6 +8263,89 @@ async function loadApplicants() {
   if (deepId > 0 && applicantsCache[deepId]) {
     deepLinkHandled = true;
     viewApplicant(deepId);
+  }
+}
+
+function openApplicantEditModal(id) {
+  const a = applicantsCache[id];
+  if (!a) return;
+  let modal = document.getElementById('app-edit-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'app-edit-modal';
+    modal.className = 'modal-backdrop';
+    modal.innerHTML =
+      '<div class="modal" style="max-width:560px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">' +
+      '<h2 style="margin:0;font-size:17px">Edit Applicant</h2>' +
+      '<button type="button" class="btn btn-sm btn-ghost" onclick="closeApplicantEditModal()">✕</button>' +
+      '</div>' +
+      '<input type="hidden" id="ae-id" />' +
+      '<div class="split">' +
+      '<div class="form-group"><label>Name</label><input id="ae-name" /></div>' +
+      '<div class="form-group"><label>Status</label><select id="ae-status"><option value="new">New</option><option value="reviewing">Reviewing</option><option value="hired">Hired</option><option value="archived">Archived</option><option value="spam">Spam</option></select></div>' +
+      '</div>' +
+      '<div class="split">' +
+      '<div class="form-group"><label>Email</label><input id="ae-email" /></div>' +
+      '<div class="form-group"><label>Mobile</label><input id="ae-mobile" /></div>' +
+      '</div>' +
+      '<div class="split">' +
+      '<div class="form-group"><label>City</label><input id="ae-city" /></div>' +
+      '<div class="form-group"><label>State</label><input id="ae-state" /></div>' +
+      '</div>' +
+      '<div class="split">' +
+      '<div class="form-group"><label>Profile / LinkedIn URL</label><input id="ae-profile" placeholder="https://linkedin.com/in/..." /></div>' +
+      '<div class="form-group"><label>Schedule</label><input id="ae-schedule" /></div>' +
+      '</div>' +
+      '<div class="form-group"><label>Comment / Notes</label><textarea id="ae-comment" rows="4"></textarea></div>' +
+      '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">' +
+      '<button type="button" class="btn btn-ghost" onclick="closeApplicantEditModal()">Cancel</button>' +
+      '<button type="button" class="btn" onclick="saveApplicantEdit()">Save Changes</button>' +
+      '</div></div>';
+    document.body.appendChild(modal);
+  }
+  document.getElementById('ae-id').value = a.id;
+  document.getElementById('ae-name').value = a.name || '';
+  document.getElementById('ae-status').value = a.status || 'new';
+  document.getElementById('ae-email').value = a.email || '';
+  document.getElementById('ae-mobile').value = a.mobile || '';
+  document.getElementById('ae-city').value = a.city || '';
+  document.getElementById('ae-state').value = a.state || '';
+  document.getElementById('ae-profile').value = a.profile_link || '';
+  document.getElementById('ae-schedule').value = a.schedule || '';
+  document.getElementById('ae-comment').value = a.comment || '';
+  modal.classList.add('open');
+}
+
+function closeApplicantEditModal() {
+  const m = document.getElementById('app-edit-modal');
+  if (m) m.classList.remove('open');
+}
+
+async function saveApplicantEdit() {
+  const id = Number(document.getElementById('ae-id').value);
+  const body = {
+    name: document.getElementById('ae-name').value,
+    status: document.getElementById('ae-status').value,
+    email: document.getElementById('ae-email').value,
+    mobile: document.getElementById('ae-mobile').value,
+    city: document.getElementById('ae-city').value,
+    state: document.getElementById('ae-state').value,
+    profile_link: document.getElementById('ae-profile').value,
+    schedule: document.getElementById('ae-schedule').value,
+    comment: document.getElementById('ae-comment').value,
+  };
+  const res = await fetch('/api/applicants/' + id, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (res.ok) {
+    closeApplicantEditModal();
+    toast('Applicant updated');
+    loadApplicants();
+  } else {
+    toast('Failed to update applicant', false);
   }
 }
 

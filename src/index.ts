@@ -10980,10 +10980,37 @@ app.get('/api/applicants', async (c) => {
 
 app.patch('/api/applicants/:id', async (c) => {
   const id = Number(c.req.param('id'));
-  const { status } = await c.req.json<{ status: string }>();
-  if (!['new', 'reviewing', 'hired', 'spam', 'archived'].includes(status)) return c.json({ error: 'Invalid status' }, 400);
-  await c.env.DB.prepare('UPDATE applicants SET status = ? WHERE id = ?').bind(status, id).run();
-  return c.json({ ok: true, id, status });
+  const b = await c.req.json<Record<string, unknown>>();
+  if (b.status !== undefined && !['new', 'reviewing', 'hired', 'spam', 'archived'].includes(String(b.status))) {
+    return c.json({ error: 'Invalid status' }, 400);
+  }
+  await c.env.DB.prepare(
+    `UPDATE applicants SET
+      status = COALESCE(?, status),
+      name = COALESCE(NULLIF(?, ''), name),
+      email = COALESCE(?, email),
+      mobile = COALESCE(?, mobile),
+      city = COALESCE(?, city),
+      state = COALESCE(?, state),
+      profile_link = COALESCE(?, profile_link),
+      schedule = COALESCE(?, schedule),
+      comment = COALESCE(?, comment)
+     WHERE id = ?`
+  )
+    .bind(
+      b.status !== undefined ? String(b.status) : null,
+      b.name !== undefined ? String(b.name).trim() : null,
+      b.email !== undefined ? String(b.email).trim().toLowerCase() : null,
+      b.mobile !== undefined ? String(b.mobile).trim() : null,
+      b.city !== undefined ? String(b.city).trim() : null,
+      b.state !== undefined ? String(b.state).trim() : null,
+      b.profile_link !== undefined ? sanitizeHttpUrl(b.profile_link) : null,
+      b.schedule !== undefined ? String(b.schedule).trim() : null,
+      b.comment !== undefined ? String(b.comment).trim() : null,
+      id
+    )
+    .run();
+  return c.json({ ok: true, id, status: b.status });
 });
 
 app.post('/api/applicants/:id/hire', async (c) => {
