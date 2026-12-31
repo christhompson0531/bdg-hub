@@ -168,7 +168,7 @@ export function renderCakebootTransactionalEmail(opts: {
                   <td valign="middle">
                     <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                       <tr>
-                        <td width="30" height="30" align="center" valign="middle" bgcolor="#2563eb" style="width:30px;height:30px;background-color:#2563eb;border-radius:8px;color:#fde047;font-weight:800;font-size:15px;line-height:30px;">&#9889;</td>
+                        <td width="36" height="30" align="center" valign="middle" style="width:36px;height:30px;"><img src="https://bootstrapdigitalgroup.com/wp-content/uploads/2021/04/f-logo-1-150x100.png" alt="BDG" width="36" height="24" style="display:block;border:0;outline:none;text-decoration:none;border-radius:4px;" /></td>
                         <td style="padding-left:10px;color:#f8fafc;font-size:15.5px;font-weight:700;letter-spacing:-0.01em;">${company}${envBadge}</td>
                       </tr>
                     </table>
