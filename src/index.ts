@@ -9031,6 +9031,20 @@ app.post('/api/leads/:id/convert', async (c) => {
   await c.env.DB.prepare("UPDATE leads SET status = 'won', converted_client_id = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(clientId, id)
     .run();
+  // Link any credentials previously submitted via secure intake for this lead/domain
+  const rootDom = String(lead.root_domain || '').trim().toLowerCase();
+  if (rootDom) {
+    await c.env.DB.prepare(
+      `UPDATE domain_secrets SET client_id = ?, updated_at = datetime('now')
+       WHERE client_id IS NULL AND (
+         notes_enc != '' OR account_label LIKE '%(Client Intake)%'
+       ) AND id IN (
+         SELECT ds.id FROM domain_secrets ds
+         JOIN client_intake_tokens cit ON (cit.lead_id = ? OR LOWER(cit.domain) = ?)
+         WHERE ds.client_id IS NULL AND ds.created_at >= cit.created_at
+       )`
+    ).bind(clientId, id, rootDom).run().catch(() => {});
+  }
   const leadEmail = String(lead.contact_email || '').trim().toLowerCase();
   if (leadEmail && leadEmail.includes('@')) {
     await autoSubscribeNewsletter(c.env.DB, {
