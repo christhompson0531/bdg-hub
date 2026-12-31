@@ -304,7 +304,11 @@ def main():
             print(f"Slack post error: {e}", file=sys.stderr)
 
     elapsed = time.time() - t0
-    report_telemetry(up_count, len(URLS), elapsed, len(alerts), list(site_map.values()))
+    last_d1_sync = float(state.get("last_d1_sync", 0))
+    if alerts or (now - last_d1_sync) >= 900 or args.force:
+        report_telemetry(up_count, len(URLS), elapsed, len(alerts), list(site_map.values()))
+        state["last_d1_sync"] = time.time()
+        save_state(state)
     print(f"[uptime_check] {up_count}/{len(URLS)} up in {elapsed:.2f}s (alerts={len(alerts)})")
     return 0
 
