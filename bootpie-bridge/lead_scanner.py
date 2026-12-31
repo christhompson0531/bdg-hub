@@ -242,11 +242,17 @@ CHAIN_DOMAINS = {
     "trustpilot.com", "glassdoor.com", "reddit.com", "quora.com", "medium.com",
 }
 JUNK_EMAIL_DOMAINS = {
-    "example.com", "sentry.io", "sentry.wixpress.com", "wixpress.com", "wix.com",
-    "squarespace.com", "wordpress.org", "w3.org", "schema.org", "googleapis.com",
-    "googleusercontent.com", "cloudflare.com", "gravatar.com", "godaddy.com",
-    "namecheap.com", "domain.com", "email.com", "yoursite.com", "yourdomain.com",
-    "company.com", "test.com", "latofonts.com", "fontawesome.com", "bootstrap.com",
+    "example.com", "sentry.io", "sentry.wixpress.com", "sentry-next.wixpress.com",
+    "wixpress.com", "wix.com", "squarespace.com", "wordpress.org", "w3.org",
+    "schema.org", "googleapis.com", "googleusercontent.com", "cloudflare.com",
+    "gravatar.com", "godaddy.com", "namecheap.com", "domain.com", "email.com",
+    "yoursite.com", "yourdomain.com", "company.com", "test.com", "latofonts.com",
+    "fontawesome.com", "bootstrap.com",
+}
+JUNK_EMAILS = {
+    "impallari@gmail.com", "micah@micahrich.com", "contact@sansoxygen.com",
+    "hello@rfuenzalida.com", "mymail@mailservice.com", "xe.iaso@techaro.lol",
+    "info@weomedia.com",
 }
 HIGH_VALUE_CATS = (
     "contractor", "plumber", "hvac", "electrician", "roofer", "roofing", "builder",
@@ -465,10 +471,14 @@ def extract_emails(html_text, root_domain, dnc_emails=None):
     clean = []
     for em in raw:
         em = em.strip().lower().strip(".")
-        if em in dnc_emails:
+        if em in dnc_emails or em in JUNK_EMAILS:
             continue
         local, _, dom = em.partition("@")
-        if not local or not dom or dom in JUNK_EMAIL_DOMAINS:
+        if not local or not dom:
+            continue
+        if any(dom == jd or dom.endswith("." + jd) for jd in JUNK_EMAIL_DOMAINS):
+            continue
+        if dom.startswith("sentry.") or (re.fullmatch(r"[0-9a-f]{32}", local) and "sentry" in dom):
             continue
         if any(em.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js", ".woff", ".ttf")):
             continue

@@ -320,7 +320,12 @@ def normalize_email(raw):
     e = re.sub(r"@www\.", "@", e)
     if not re.match(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$", e):
         return ""
-    if any(b in e for b in ("example.com", "sentry", "wixpress", "wordpress", "squarespace", "domain.com", ".png", ".jpg", ".webp", ".svg")):
+    if any(b in e for b in (
+        "example.com", "sentry", "wixpress", "wordpress", "squarespace", "domain.com",
+        "impallari@gmail.com", "micahrich.com", "sansoxygen.com", "rfuenzalida.com",
+        "mymail@mailservice.com", "techaro.lol", "weomedia.com",
+        ".png", ".jpg", ".webp", ".svg",
+    )):
         return ""
     return e
 
