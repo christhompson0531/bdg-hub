@@ -12695,7 +12695,7 @@ async function getManagedClientScope(
   db: D1Database,
   ctx: { username: string; effectiveRole: AppRole; authMethod: string }
 ): Promise<{ isAll: boolean; ids: Set<number> }> {
-  if (ctx.effectiveRole === 'admin' || ctx.authMethod === 'bearer') {
+  if (ROLE_RANK[ctx.effectiveRole] >= ROLE_RANK.director || ctx.authMethod === 'bearer') {
     return { isAll: true, ids: new Set<number>() };
   }
   const email = String(ctx.username || '').trim().toLowerCase();
@@ -12858,7 +12858,7 @@ app.post('/api/vault/group-status', async (c) => {
 
 app.get('/api/vault', async (c) => {
   const ctx = await resolveRequestRole(c.req.raw, c.env);
-  const isVaultAdmin = ctx.effectiveRole === 'admin';
+  const isVaultAdmin = ROLE_RANK[ctx.effectiveRole] >= ROLE_RANK.director;
   const isPartnerOnly = ctx.effectiveRole === 'partner';
   const scope = await getManagedClientScope(c.env.DB, ctx);
   const domain = (c.req.query('domain') || '').trim().toLowerCase();
