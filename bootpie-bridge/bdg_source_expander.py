@@ -36,7 +36,9 @@ from hub_telemetry import report_run
 HUB_ENV = "/home/chris/.config/bootstrap/bdg-hub.env"
 SLACK_ENV = "/home/chris/.config/bootstrap/slack.env"
 BRAVE_KEY_PATH = "/home/chris/.config/bootstrap/brave.key"
+GOOGLE_PLACES_KEY_PATH = "/home/chris/.config/bootstrap/google_places.key"
 BRAVE_QUOTA_PATH = "/home/chris/bdg-bridge/.brave_quota.json"
+PLACES_QUOTA_PATH = "/home/chris/bdg-bridge/.places_quota.json"
 STATE_PATH = "/home/chris/bdg-bridge/.source_expander_state.json"
 PI5_BANK_PATH = "/home/chris/bdg-bridge/pi5_enrich_bank.jsonl"
 
@@ -45,6 +47,9 @@ COOLDOWN_DAYS = 30
 SATURATION_STREAK = 3
 EXPANDER_BRAVE_DAILY_MAX = 8
 EXPANDER_BRAVE_RUN_MAX = 3
+PLACES_DAILY_CAP = 100
+PLACES_MONTHLY_CAP = 2800  # Safely inside Google's $200/mo free tier credit
+PLACES_RUN_MAX = 2         # 2 text searches/hour = up to 40 real websites/hour!
 
 # Fresh, affluent/industrial secondary US metros (bbox: south,west,north,east)
 OSM_METROS = [
@@ -76,6 +81,30 @@ OSM_VERTICALS = [
 # Untapped CMS NPI specialties & states
 NPI_STATES = ["MI", "KS", "OK", "SC", "PA", "AL", "IN", "IA", "WI", "MO", "KY", "TN", "UT", "MN", "NE"]
 NPI_TAXONOMIES = ["Orthodontist", "Endodontist", "Oral Surgery", "Dermatology", "Audiologist", "Prosthodontist"]
+
+# Public zero-key Socrata Open-Data business/contractor license registries
+SOCRATA_FEEDS = [
+    ("tx_tdlr", "TX TDLR Contractors", "https://data.texas.gov/resource/7358-krk7.json", "TX", "bdg-us-industrial", "tx_contractor"),
+    ("chi_biz", "Chicago Business Licenses", "https://data.cityofchicago.org/resource/r5kz-chrr.json", "IL", "bdg-usa-heartland", "local_business"),
+]
+
+# Google Places API (New) Text Search queries (high-ACV industrial & medical)
+PLACES_QUERIES = [
+    ("CNC machine shop", "bdg-us-industrial", "cnc_machine_shop"),
+    ("metal fabrication shop", "bdg-us-industrial", "metal_fabrication"),
+    ("commercial HVAC contractor", "bdg-us-industrial", "commercial_hvac"),
+    ("hydraulic repair service", "bdg-us-industrial", "hydraulic_repair"),
+    ("industrial electrical contractor", "bdg-us-industrial", "industrial_electric"),
+    ("tool and die shop", "bdg-us-industrial", "tool_and_die"),
+    ("independent dental practice", "bdg-medical-dental", "dentist"),
+    ("chiropractor clinic", "bdg-medical-dental", "chiropractor"),
+]
+PLACES_CITIES = [
+    "Grand Rapids, MI", "Wichita, KS", "Tulsa, OK", "Greenville, SC",
+    "Allentown, PA", "Huntsville, AL", "Rockford, IL", "Akron, OH",
+    "Dayton, OH", "Knoxville, TN", "Louisville, KY", "Fort Wayne, IN",
+    "Omaha, NE", "Des Moines, IA", "Boise, ID", "Spokane, WA",
+]
 
 OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
@@ -384,6 +413,65 @@ def query_overpass(bbox, tag_filter):
     return []
 
 
+def load_places_quota():
+    now = utc_now()
+    mk = now.strftime("%Y-%m")
+    if os.path.exists(PLACES_QUOTA_PATH):
+        try:
+            q = json.load(open(PLACES_QUOTA_PATH, encoding="utf-8"))
+            if q.get("month") == mk:
+                return q
+        except Exception:
+            pass
+    return {"month": mk, "used": 0, "by_day": {}}
+
+
+def save_places_quota(q):
+    with open(PLACES_QUOTA_PATH, "w", encoding="utf-8") as f:
+        json.dump(q, f, indent=2)
+
+
+def query_google_places(api_key, text_query):
+    """Calls Google Places API (New) Text Search with minimal field mask for websiteUri."""
+    if not api_key:
+        return []
+    url = "https://places.googleapis.com/v1/places:searchText"
+    payload = json.dumps({"textQuery": text_query, "maxResultCount": 20}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "X-Goog-Api-Key": api_key,
+            "X-Goog-FieldMask": "places.displayName,places.websiteUri,places.formattedAddress",
+            "User-Agent": "BDG-SourceExpander/1.2",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8", errors="replace"))
+        return data.get("places") or []
+    except Exception:
+        return []
+
+
+def query_socrata_businesses(feed_id, base_url, offset):
+    """Pulls real licensed businesses from zero-key public Socrata datasets."""
+    if feed_id == "tx_tdlr":
+        # Filter for corporate/LLC commercial names rather than individual surnames
+        where = "business_name like '%LLC%' OR business_name like '%INC%' OR business_name like '%SERVICE%' OR business_name like '%HEATING%' OR business_name like '%ELECTRIC%'"
+        url = f"{base_url}?$where={urllib.parse.quote(where)}&$limit=35&$offset={offset}"
+    else:
+        url = f"{base_url}?$limit=35&$offset={offset}"
+    req = urllib.request.Request(url, headers={"User-Agent": "BDG-SourceExpander/1.2"})
+    try:
+        with urllib.request.urlopen(req, timeout=18) as r:
+            return json.loads(r.read().decode("utf-8", errors="replace")) or []
+    except Exception:
+        return []
+
+
 def upsert_leads(hub_url, token, leads):
     if not leads:
         return 0
@@ -425,12 +513,15 @@ def main():
     token = hub["BDG_HUB_API_TOKEN"]
     webhook = slack.get("SLACK_WEBHOOK", "")
     brave_key = open(BRAVE_KEY_PATH, encoding="utf-8").read().strip() if os.path.isfile(BRAVE_KEY_PATH) else ""
+    places_key = open(GOOGLE_PLACES_KEY_PATH, encoding="utf-8").read().strip() if os.path.isfile(GOOGLE_PLACES_KEY_PATH) else ""
 
     st = load_state()
     buckets = st.setdefault("buckets", {})
     brave_q = load_brave_quota()
+    places_q = load_places_quota()
     brave_allowance, brave_remaining_month, brave_daily_alloc = compute_dynamic_brave_allowance(brave_q, st)
     brave_used_this_run = 0
+    places_used_this_run = 0
     today_key = utc_now().strftime("%Y-%m-%d")
 
     known_doms = fetch_known_hub_domains(hub_url, token)
@@ -582,6 +673,73 @@ def main():
         if record_bucket_result(buckets, key, fresh):
             newly_saturated.append(key)
 
+    # === 3. Next Public Socrata Open-Data Contractor / Business License Feed (0 Brave, 0 API key) ===
+    s_idx = int(st.get("socrata_idx", 0))
+    feed_id, feed_label, feed_url, feed_state, feed_camp, feed_cat = SOCRATA_FEEDS[s_idx % len(SOCRATA_FEEDS)]
+    s_offset = (s_idx // len(SOCRATA_FEEDS)) * 35 % 3500
+    st["socrata_idx"] = s_idx + 1
+    s_key = f"socrata|{feed_id}|{s_offset}"
+    if is_bucket_cooled_down(buckets, s_key):
+        tested_labels.append(f"{feed_label} (@{s_offset})")
+        rows = query_socrata_businesses(feed_id, feed_url, s_offset)
+        fresh = 0
+        seen_local = set()
+        for row in rows:
+            raw_name = (row.get("doing_business_as_name") or row.get("business_name") or row.get("legal_name") or "").strip()
+            slug = slugify_org(raw_name)
+            if len(slug) < 5 or len(slug) > 28:
+                continue
+            dom = f"{slug}.com"
+            if dom in seen_local or dom in known_doms or dom in bank_doms:
+                continue
+            seen_local.add(dom)
+            probed_count += 1
+            p = probe_domain(dom)
+            if not p:
+                continue
+            fresh += 1
+            city = (row.get("city") or row.get("business_county") or "").strip().title()
+            rstate = (row.get("state") or feed_state).strip().upper()[:2]
+            handle_candidate(raw_name.title()[:100], dom, p, city, rstate, feed_cat, feed_camp, f"source_expander_{feed_id}")
+        if record_bucket_result(buckets, s_key, fresh):
+            newly_saturated.append(s_key)
+
+    # === 4. Google Places API (New) — hard-capped inside $200/mo free tier ===
+    places_day_used = int((places_q.get("by_day") or {}).get(today_key, 0))
+    places_mo_used = int(places_q.get("used", 0))
+    if places_key and places_day_used < PLACES_DAILY_CAP and places_mo_used < PLACES_MONTHLY_CAP:
+        p_total = len(PLACES_CITIES) * len(PLACES_QUERIES)
+        for _ in range(min(PLACES_RUN_MAX, PLACES_DAILY_CAP - places_day_used, PLACES_MONTHLY_CAP - places_mo_used)):
+            p_idx = int(st.get("places_idx", 0)) % p_total
+            st["places_idx"] = p_idx + 1
+            pcity = PLACES_CITIES[p_idx % len(PLACES_CITIES)]
+            pq_txt, pcamp, pcat = PLACES_QUERIES[(p_idx // len(PLACES_CITIES)) % len(PLACES_QUERIES)]
+            p_key = f"places|{pcity}|{pcat}"
+            if not is_bucket_cooled_down(buckets, p_key):
+                continue
+            tested_labels.append(f"Places `{pcity}` ({pcat})")
+            places_items = query_google_places(places_key, f"{pq_txt} in {pcity}")
+            places_used_this_run += 1
+            places_q["used"] = int(places_q.get("used", 0)) + 1
+            places_q.setdefault("by_day", {})[today_key] = int(places_q.get("by_day", {}).get(today_key, 0)) + 1
+            fresh = 0
+            seen_local = set()
+            city_only, state_only = [x.strip() for x in pcity.split(",", 1)]
+            for pl in places_items:
+                dom = root_domain_from_url(pl.get("websiteUri") or "")
+                if not dom or dom in seen_local or dom in known_doms or dom in bank_doms:
+                    continue
+                seen_local.add(dom)
+                fresh += 1
+                probed_count += 1
+                p = probe_domain(dom)
+                if not p:
+                    continue
+                disp = ((pl.get("displayName") or {}).get("text") or dom).strip()[:100]
+                handle_candidate(disp, dom, p, city_only, state_only, pcat, pcamp, "source_expander_places")
+            if record_bucket_result(buckets, p_key, fresh):
+                newly_saturated.append(p_key)
+
     upserted_n = 0
     banked_n = 0
     if not args.dry_run:
@@ -593,6 +751,8 @@ def main():
         banked_n = append_to_pi5_bank(banked_leads)
         if brave_used_this_run > 0:
             save_brave_quota(brave_q)
+        if places_used_this_run > 0:
+            save_places_quota(places_q)
         st["runs"] = int(st.get("runs", 0)) + 1
         st["total_upserted"] = int(st.get("total_upserted", 0)) + upserted_n
         st["total_banked"] = len(bank_doms)
