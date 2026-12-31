@@ -7396,9 +7396,9 @@ async function loadCapacities() {
       const isWeekday = wd >= 1 && wd <= 5;
       const isPrimeT1 = wd >= 2 && wd <= 4; // Tue-Thu
       const afterHold = iso >= '2027-01-05';
-      const t1 = (afterHold && isPrimeT1) ? 140 : 0;
-      const fu = isWeekday ? 30 : 10;
-      const sp = isWeekday ? 15 : 8;
+      const t1 = (afterHold && isPrimeT1) ? 232 : 0;
+      const fu = isWeekday ? 35 : 10;
+      const sp = isWeekday ? 18 : 8;
       const est = Math.min(300, t1 + fu + sp);
       const tag = !afterHold ? 'Hold + FU' : (isPrimeT1 ? 'T1 + FU' : (isWeekday ? 'FU only' : 'Wknd FU'));
       const col = t1 > 0 ? 'var(--accent)' : (isWeekday ? 'var(--amber)' : 'var(--muted)');
