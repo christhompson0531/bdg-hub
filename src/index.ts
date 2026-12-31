@@ -3128,6 +3128,7 @@ async function reconcilePassThroughCharges(
   const actions: Array<{ txId: number; description: string; status: string; invoiceNo?: string }> = [];
 
   for (const tx of txRes.results || []) {
+    if (!opts.txIds?.length && tx.tx_date < minDate) continue;
     const baseDesc = stripOldRegistrarTag(tx.description || '');
     const info = detectRegistrarInfo(baseDesc);
     if (!info && !(tx.is_billable && tx.client_id)) continue;
