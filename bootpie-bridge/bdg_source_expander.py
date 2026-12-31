@@ -601,19 +601,30 @@ def main():
     total_bank_now = len(bank_doms)
     saturated_total = sum(1 for v in buckets.values() if v.get("cooldown_until"))
     duration_ms = int((time.time() - t0) * 1000)
-    brave_note = f"brave={brave_used_this_run}/{brave_allowance} (rem_mo={brave_remaining_month}, alloc={brave_daily_alloc}/d)"
-
+    tested_short = ", ".join(
+        t.replace("OSM `", "").replace("CMS NPI `", "NPI ").replace("`", "")
+        for t in tested_labels
+    )
     summary = (
-        f"tested={', '.join(tested_labels)} | probed={probed_count} | "
-        f"contact_hits={contact_hits} | brave_hits={brave_email_hits} | "
-        f"qualified_upserted={upserted_n} | banked_pi5={banked_n} (bank_total={total_bank_now}) | "
-        f"{brave_note} | saturated={saturated_total}"
+        f"{tested_short} · Probed {probed_count} ({contact_hits} /contact, {brave_email_hits} Brave)"
+        f" · +{upserted_n} qualified · +{banked_n} banked ({total_bank_now} in Pi 5 bank)"
+        f" · Brave {brave_used_this_run}/{brave_allowance} ({brave_remaining_month} mo left)"
     )
     print(f"OK: {summary}")
 
     if not args.dry_run:
         try:
-            report_run("pi-source-expander", "ok", duration_ms, summary)
+            report_run(
+                "pi-source-expander",
+                "success",
+                duration_ms,
+                summary,
+                name="Source & Query Expander",
+                runtime="bootpie_cron",
+                category="leads",
+                schedule="Hourly (:45)",
+                expected_interval_min=90,
+            )
         except Exception:
             pass
 

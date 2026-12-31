@@ -9423,6 +9423,21 @@ app.post('/api/webhooks/inbound-email', async (c) => {
     }
   }
 
+  const prettyAction =
+    action === 'unmatched'
+      ? `Non-lead inbound (${from})`
+      : action === 'lead_opt_out'
+        ? `Lead opt-out processed (${from})`
+        : action === 'buyer_opt_out'
+          ? `Buyer opt-out processed (${from})`
+          : action.startsWith('ai_filtered_')
+            ? `Filtered ${action.replace('ai_filtered_', '')} (${from})`
+            : action.startsWith('lead_replied:')
+              ? `Lead reply → ${matchedLead?.root_domain || from} (${aiSentiment || 'triaged'})`
+              : action.startsWith('buyer_replied:')
+                ? `Buyer reply (${aiSentiment || 'triaged'}) from ${from}`
+                : `${action}: ${from}`;
+
   await recordAutomationRun(c.env.DB, {
     serviceKey: 'cf-inbound-email-push',
     name: 'Inbound Email Push Router',
@@ -9433,7 +9448,7 @@ app.post('/api/webhooks/inbound-email', async (c) => {
     status: 'success',
     durationMs: Date.now() - t0,
     triggerType: 'email',
-    summary: `${action}: ${from}`,
+    summary: prettyAction,
     details: { from, raw_from: rawFrom !== from ? rawFrom : undefined, subject: subject.slice(0, 120), action, ai_sentiment: aiSentiment, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId },
   });
   return c.json({ ok: true, action, ai_sentiment: aiSentiment, from, lead_id: matchedLead?.id ?? null, buyer_id: matchedBuyerId });
