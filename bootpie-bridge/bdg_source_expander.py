@@ -86,6 +86,8 @@ NPI_TAXONOMIES = ["Orthodontist", "Endodontist", "Oral Surgery", "Dermatology", 
 SOCRATA_FEEDS = [
     ("tx_tdlr", "TX TDLR Contractors", "https://data.texas.gov/resource/7358-krk7.json", "TX", "bdg-us-industrial", "tx_contractor"),
     ("chi_biz", "Chicago Business Licenses", "https://data.cityofchicago.org/resource/r5kz-chrr.json", "IL", "bdg-usa-heartland", "local_business"),
+    ("ny_corps", "NY Active Corporations", "https://data.ny.gov/resource/n9v6-gdp6.json", "NY", "bdg-us-industrial", "ny_corp"),
+    ("la_biz", "LA Active Businesses", "https://data.lacity.org/resource/6rrh-rzua.json", "CA", "bdg-local", "la_business"),
 ]
 
 # Google Places API (New) Text Search queries (high-ACV industrial & medical)
@@ -472,6 +474,32 @@ def query_socrata_businesses(feed_id, base_url, offset):
         return []
 
 
+def query_usaspending_contractors(page):
+    """Pulls US small-to-mid federal contract recipients ($25k-$500k) via free USASpending API."""
+    url = "https://api.usaspending.gov/api/v2/search/spending_by_award/"
+    payload = {
+        "filters": {
+            "award_type_codes": ["A", "B", "C", "D"],
+            "recipient_locations": [{"country": "USA"}],
+            "award_amounts": [{"lower_bound": 25000, "upper_bound": 500000}],
+        },
+        "fields": ["Recipient Name", "Award Amount", "Place of Performance State Code"],
+        "limit": 30,
+        "page": page,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "BDG-SourceExpander/1.3"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=18) as r:
+            return (json.loads(r.read().decode("utf-8", errors="replace")).get("results") or [])
+    except Exception:
+        return []
+
+
 def upsert_leads(hub_url, token, leads):
     if not leads:
         return 0
@@ -685,7 +713,13 @@ def main():
         fresh = 0
         seen_local = set()
         for row in rows:
-            raw_name = (row.get("doing_business_as_name") or row.get("business_name") or row.get("legal_name") or "").strip()
+            raw_name = (
+                row.get("doing_business_as_name")
+                or row.get("business_name")
+                or row.get("current_entity_name")
+                or row.get("legal_name")
+                or ""
+            ).strip()
             slug = slugify_org(raw_name)
             if len(slug) < 5 or len(slug) > 28:
                 continue
@@ -698,11 +732,39 @@ def main():
             if not p:
                 continue
             fresh += 1
-            city = (row.get("city") or row.get("business_county") or "").strip().title()
-            rstate = (row.get("state") or feed_state).strip().upper()[:2]
+            city = (row.get("city") or row.get("dos_process_city") or row.get("business_county") or "").strip().title()
+            rstate = (row.get("state") or row.get("dos_process_state") or feed_state).strip().upper()[:2]
             handle_candidate(raw_name.title()[:100], dom, p, city, rstate, feed_cat, feed_camp, f"source_expander_{feed_id}")
         if record_bucket_result(buckets, s_key, fresh):
             newly_saturated.append(s_key)
+
+    # === 3b. USASpending Federal Small Contractors ($25k-$500k US awards, 0 API key) ===
+    usa_page = (int(st.get("usa_page", 1)) - 1) % 100 + 1
+    st["usa_page"] = usa_page + 1
+    u_key = f"usaspending|p{usa_page}"
+    if is_bucket_cooled_down(buckets, u_key):
+        tested_labels.append(f"USASpending (p{usa_page})")
+        u_rows = query_usaspending_contractors(usa_page)
+        fresh = 0
+        seen_local = set()
+        for row in u_rows:
+            raw_name = str(row.get("Recipient Name") or "").strip()
+            slug = slugify_org(raw_name)
+            if len(slug) < 5 or len(slug) > 28:
+                continue
+            dom = f"{slug}.com"
+            if dom in seen_local or dom in known_doms or dom in bank_doms:
+                continue
+            seen_local.add(dom)
+            probed_count += 1
+            p = probe_domain(dom)
+            if not p:
+                continue
+            fresh += 1
+            ustate = str(row.get("Place of Performance State Code") or "US").strip().upper()[:2]
+            handle_candidate(raw_name.title()[:100], dom, p, "", ustate, "federal_contractor", "bdg-us-industrial", "source_expander_usaspending")
+        if record_bucket_result(buckets, u_key, fresh):
+            newly_saturated.append(u_key)
 
     # === 4. Google Places API (New) — hard-capped inside $200/mo free tier ===
     places_day_used = int((places_q.get("by_day") or {}).get(today_key, 0))
